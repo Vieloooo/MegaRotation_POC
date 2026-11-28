@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T00:14 巡检：K3 守卫修订 b353 待验，G4 冷编译持续
+
+先读state/dispatch；紧凑wait_threads用6登记ID/原cursor仍6s超时，原生delta读取成功，更新原turn cursor。FS01/FS04两活跃，其余四个正常completed等待。lead保存Ultra本轮已核；由本轮父聊天明确登记的活跃内部子任务再读元数据，FS01 Tester=6.2-sol/high、FS04 Verifier=6.2-sol/xhigh。default沿lead明确ACK/项目配置，子agent实际服务档接口限制如前，不尝试绕过。heartbeat进程实见，snapshot/wake exit0继续。
+
+FS01 50a/clean继续首次release依赖编译，owner报告推进GFR及Commonware storage/P2P、暂未报错，但六项回归尚未开始、SUT未启动。只读稀疏Delivered→native archive→worker/journal核查未见额外physical+1守卫，未扩大源码写入。冷编译是正常进度，不作为无可见提交/off-track，也不把编译进展记成测试通过。FS05继续等已验binary/recipe。
+
+FS04已观察新候选b353fe7faba2648e075abb076892b12bf4d530b6，clean，增量仅frozen_delivery.py、intake.py及test_prefix.py（三个自有文件）。四项源证据/时间/cut守卫有限修订进入精确SHA复核，内部Verifier活跃；原6e/独立反例及原始包保留，未收到新同SHA Tester收口/正式报告，FS06不提前补位。原K3 h14/r2未命中与wholeF1 INCONCLUSIVE不变。
+
+当前2/5，无明确off-track，无HALT或用户介入项；没有重复建任务、未知聊天改动或恢复停止/HUMAN_REVIEW。继续原排程：G4六回归/binary/固定短场景→FS05原K3；b353独立与Tester交付→FS06窄消费。工作未完，monitor.enabled=true。
+
 ## 2026-11-29T00:12 巡检：K3 checker 四项守卫窄修，G4 等待运行结果
 
 先读state/dispatch；紧凑wait_threads用登记6ID/原cursor仍6s超时，原生delta与heartbeat读取正常，更新原turn cursor。FS01、FS04两活跃，其余四个正常completed等待；lead Ultra本轮元数据核实，default沿明确ACK，内部6.2角色及实际tier接口限制保留。没有新任务/未知聊天操作，未恢复HUMAN_REVIEW或用户停止聊天。
