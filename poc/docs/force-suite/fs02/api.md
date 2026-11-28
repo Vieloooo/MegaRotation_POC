@@ -1,6 +1,6 @@
 # FS02 接线说明 · FS01-R1
 
-共享 DTO 取自 FS01-R1 `899e7698e3a99a86063fc08b51c139c2ffdf6946`，本分支对应 `f0afd2c9806f53786f9e572f1b7033b783b328b2`。以下 Rust 调用按开发工作树读取，最终候选须复核函数签名。Python port 按 `a4f32603a08f3a213ccfe8adc8039fa6160d38c2`。行为与边界见 [FS02-C v1](task-contract.md)。
+共享 DTO 取自 FS01-R1 `899e7698e3a99a86063fc08b51c139c2ffdf6946`，本分支对应 `f0afd2c9806f53786f9e572f1b7033b783b328b2`。以下 Rust 调用对应已编译并完成独立静态复核的候选 `adf96aa687f737ba36135dd5aecf24de2c13fdc2`。Python port 同属该候选；约定组件与实际 Authority 运行范围见 [测试报告](test-report.md)。行为与边界见 [FS02-C v1](task-contract.md)。
 
 ## 在 Hub 内安装
 
