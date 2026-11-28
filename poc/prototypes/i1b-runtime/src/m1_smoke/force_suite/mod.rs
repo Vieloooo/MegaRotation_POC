@@ -3,6 +3,7 @@ pub(in crate::m1_smoke) mod config;
 pub(in crate::m1_smoke) mod evidence;
 pub(in crate::m1_smoke) mod events;
 pub(in crate::m1_smoke) mod g1;
+pub(in crate::m1_smoke) mod g1_delivery;
 pub mod governance;
 pub mod policy;
 pub mod probe;

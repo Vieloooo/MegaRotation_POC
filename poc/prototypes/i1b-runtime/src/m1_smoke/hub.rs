@@ -29,7 +29,8 @@ use super::{
     public::{Public, Submitted, initial_descriptor},
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
-        types::{L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
+        g1_delivery::{BatchSourceSide, DReaderSide},
+        types::{DeliveryEvent, DeliveryStage, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
@@ -109,6 +110,12 @@ enum Event {
     SuiteSignerSign(u8, u64),
     SuitePrepareTx(u64),
     SuiteGovernancePoll,
+    SuiteDeliveryL1(usize, u64),
+    SuiteDeliveryOrdering(usize, Arc<FinalizedBlock>),
+    SuiteDeliveryCapture(usize),
+    SuiteTryDa(usize),
+    SuiteBatchPrepare,
+    SuiteSignerDerived(u8, DeliveryEvent),
     CloseProbe(u32, p::Work),
     OfflineRegion,
     Heartbeat,
@@ -1412,7 +1419,9 @@ impl Hub {
         let item = RowAcceptance { height, accept_seq:self.trace_seq, accepted_us:self.now.tick,
             source_ref:public_bytes, physical_ancestry_ref:ancestry };
         let entries = &mut self.suite.as_mut().expect("Force mode").delivery_inputs.accepts;
-        check(entries.insert(height,item).is_none(), "Force G acceptance was recorded twice")
+        check(entries.insert(height,item).is_none(), "Force G acceptance was recorded twice")?;
+        for role in 0..2 { self.schedule(self.now.tick,Event::SuiteDeliveryCapture(role))?; }
+        Ok(())
     }
 
     fn record_delivery(
@@ -1614,6 +1623,8 @@ impl Hub {
                 self.schedule(input.batch.tick_us, Event::SuiteFault(input))?;
             }
             self.schedule(0, Event::SuiteDeliverL1(0))?;
+            self.suite_schedule_delivery_l1(0)?;
+            self.schedule(100_000,Event::SuiteBatchPrepare)?;
             self.schedule(10 * SECOND, Event::Heartbeat)?;
             self.schedule(0, Event::SuiteProbeRound(0))?;
             self.schedule(100_000, Event::SuiteGovernancePoll)?;
@@ -1901,7 +1912,9 @@ impl Hub {
                     let suite=self.suite.as_mut().expect("Force mode");
                     suite.included.insert(slot,block.clone());
                     let release=suite.governance.receipt(block,false,self.now.tick,&mut suite.evidence)?;
+                    let delivery=suite.delivery_inputs.leaf.as_ref().map(|leaf|leaf.observe_inclusion(&mined,self.now.tick,self.now.tick,&mut suite.delivery_inputs.next_event_id)).transpose()?.flatten();
                     self.suite_release(release)?;
+                    if let Some(delivery)=delivery { self.suite_record_delivery_event(&delivery)?; }
                     self.log("L1Included", None, json!({"height":slot,"block":block}))?;
                 }
                 Event::SuiteFinalize(slot) => {
@@ -1913,10 +1926,13 @@ impl Hub {
                     let suite=self.suite.as_mut().expect("Force mode");
                     let block=suite.included.get(&slot).ok_or_else(||problem("finalized Force block missing"))?;
                     let release=suite.governance.receipt(block,true,self.now.tick,&mut suite.evidence)?;
+                    let delivery=suite.delivery_inputs.leaf.as_ref().map(|leaf|leaf.observe_finality(&finalized,&mut suite.delivery_inputs.next_event_id)).transpose()?.flatten();
                     self.suite_release(release)?;
+                    if let Some(delivery)=delivery { self.suite_record_delivery_event(&delivery)?; }
                     self.suite_advertise_l1(slot)?;
                     self.log("L1Finalized", None, json!({"height":slot}))?;
                     self.schedule(self.now.tick, Event::SuiteDeliverL1(slot))?;
+                    self.suite_schedule_delivery_l1(slot)?;
                 }
                 Event::SuiteDeliverL1(height) => {
                     let covered = self.public.public_l1().finalized_tip().map(|tip| tip.height);
@@ -2003,6 +2019,12 @@ impl Hub {
                 }
                 Event::SuitePrepareTx(id) => {
                     let suite=self.suite.as_mut().expect("Force mode");
+                    if !suite.l1.lane_available(L1Lane::Governance) {
+                        suite.evidence.record(self.now.tick,"l1-driver","governance","GovernanceNonceWait",&json!({"request_id":id}),TraceOutcome::Wait)?;
+                        let retry=self.now.tick+suite.clocks.governance_poll_us;
+                        self.schedule(retry,Event::SuitePrepareTx(id))?;
+                        continue;
+                    }
                     let release=suite.governance.prepare_due(id,suite.l1.next_nonce,self.now.tick,&mut suite.evidence)?;
                     self.suite_release(release)?;
                 }
@@ -2017,6 +2039,15 @@ impl Hub {
                     let period=suite.clocks.governance_poll_us;
                     self.suite_release(release)?;
                     self.schedule(self.now.tick+period,Event::SuiteGovernancePoll)?;
+                }
+                Event::SuiteDeliveryL1(role,height) => self.suite_deliver_l1_role(role,height)?,
+                Event::SuiteDeliveryOrdering(role,row) => self.suite_deliver_ordering_role(role,row)?,
+                Event::SuiteDeliveryCapture(role) => self.suite_capture_delivery_source(role)?,
+                Event::SuiteTryDa(role) => self.suite_try_da(role)?,
+                Event::SuiteBatchPrepare => self.suite_prepare_batch()?,
+                Event::SuiteSignerDerived(signer,event) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    suite.governance.receive_derived(signer,&event,self.now.tick,&mut suite.evidence)?;
                 }
                 Event::L1(event) => self.run_l1(event)?,
                 Event::M4Batch(height)=>self.m4_batch(height)?,
@@ -2491,11 +2522,278 @@ impl Hub {
         let row=Arc::new(row);
         let suite=self.suite.as_mut().expect("Force mode");
         let delays=suite.clocks.signer_reader_delivery_us;
+        let batch_delays=suite.clocks.public_reader_delivery_us;
         for (signer,_) in delays.iter().enumerate() {
             suite.governance.advertise_espresso(signer as u8,self.now.tick,&row,&mut suite.evidence)?;
         }
         for (signer,delay) in delays.into_iter().enumerate(){
             self.schedule(self.now.tick+delay,Event::SuiteSignerOrdering(signer as u8,Arc::clone(&row)))?;
+        }
+        for (role,delay) in batch_delays.into_iter().enumerate() {
+            self.schedule(self.now.tick+delay,Event::SuiteDeliveryOrdering(role,Arc::clone(&row)))?;
+        }
+        Ok(())
+    }
+
+    fn suite_schedule_delivery_l1(&mut self, height:u64) -> M1Result<()> {
+        let clocks=&self.suite.as_ref().expect("Force mode").clocks;
+        let [batcher, certifier]=clocks.public_reader_delivery_us;
+        let [a,b]=clocks.delivery_reader_delivery_us;
+        for (role, delay) in [batcher,certifier,a,b].into_iter().enumerate() {
+            self.schedule(self.now.tick+delay,Event::SuiteDeliveryL1(role,height))?;
+        }
+        Ok(())
+    }
+
+    fn suite_deliver_l1_role(&mut self, role:usize, height:u64) -> M1Result<()> {
+        let name=g1::DELIVERY_READERS[role];
+        let next=self.suite.as_ref().expect("Force mode").delivery_inputs.visible_l1[role].map_or(0,|h|h+1);
+        for index in next..=height {
+            let suite=self.suite.as_mut().expect("Force mode");
+            let key=format!("b{index}");
+            if !suite.faults.service(Service::L1Reader)
+                || !suite.faults.reader(name,ReaderStream::L1Control,&key)
+                || !suite.faults.reader(name,ReaderStream::L1Batch,&key) {
+                suite.evidence.record(self.now.tick,"l1-driver",name,"DeliveryL1Unavailable",&json!({"height":index}),TraceOutcome::Wait)?;
+                break;
+            }
+            let block=suite.l1.deliver(name,index)?;
+            check(block.domain()==suite.l1.gateway.domain() && block.reader()==name && block.height()==index,
+                "Force delivery L1 block does not belong to this named gateway reader")?;
+            suite.evidence.record(self.now.tick,"l1-driver",name,"DeliveryL1Visible",block.verified_block(),TraceOutcome::Committed)?;
+            if index==0 {
+                suite.delivery_inputs.start_leaf(&self.root,&self.public.inputs,&suite.l1,&block)?;
+            }
+            let inputs=&mut suite.delivery_inputs;
+            let mut emitted=Vec::new();
+            if role<2 {
+                inputs.sources[role].receive_l1(&block,&self.public.inputs)?;
+                inputs.cursors[role]=match suite.l1.cursor(name,index)? {
+                    Ok(cursor)=>Some(cursor),
+                    Err(batch_services::accepted_view::ReadError::Wait(_))=>None,
+                    Err(error)=>return Err(error.into()),
+                };
+                if role==0 {
+                    for accepted in block.accepted() {
+                        let position=accepted.position();
+                        let submission=accepted.submission();
+                        let accepted_path=self.root.join("inbox-accepted").join(format!("{:08}-{:04}-{:04}.json",position.block,position.tx,position.log));
+                        durable_file(&accepted_path,&serde_json::to_vec(&json!({"reader":name,"position":position,
+                            "rpc_log_index":accepted.rpc_log_index(),"visible_us":self.now.tick,
+                            "first_height":submission.first_height,"last_height":submission.last_height,"accepted":accepted}))?)?;
+                        inputs.inbox_height=submission.last_height;
+                    }
+                    inputs.batcher_prefix.push(block);
+                    if inputs.batch_in_flight.is_some() {
+                        let seq=inputs.service_grant(&self.root,self.now.tick,"BatchReconcile",&json!({"reader":name,"through":index}))?;
+                        match inputs.leaf.as_mut().expect("Force leaf opened").reconcile(seq,&inputs.batcher_prefix) {
+                            Ok(Some(terminal)) => {
+                                suite.evidence.record(self.now.tick,"batcher","hub","BatchReconciled",&json!({"terminal":terminal,"height":index}),TraceOutcome::Committed)?;
+                                inputs.batch_in_flight=None;
+                                let reserved=inputs.leaf.as_ref().expect("Force leaf opened").reserved_terms();
+                                suite.l1.batch_reservation(reserved)?;
+                            }
+                            Ok(None) => return Err(problem("released Force batch lost its durable outbox")),
+                            Err(batch_services::accepted_view::ReadError::Wait(reason)) => {
+                                suite.evidence.record(self.now.tick,"batcher","hub","BatchReconcileWait",&json!({"height":index,"reason":reason}),TraceOutcome::Wait)?;
+                            }
+                            Err(error)=>return Err(error.into()),
+                        }
+                    }
+                }
+            } else {
+                let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
+                emitted=leaf.receive_block(d_reader_side(role),&block,self.now.tick,&mut inputs.next_event_id)?;
+                for accepted in block.accepted() {
+                    let position=accepted.position();
+                    let commitment=accepted.commitment();
+                    check(inputs.pending_da.insert((role,position),commitment).is_none(),"Force D received duplicate accepted data position")?;
+                }
+            }
+            inputs.visible_l1[role]=Some(index);
+            let da_delay=suite.clocks.rpc_one_way_us;
+            for event in emitted { self.suite_record_delivery_event(&event)?; }
+            if role<2 { self.suite_capture_delivery_source(role)?; }
+            else { self.schedule(self.now.tick+da_delay,Event::SuiteTryDa(role))?; }
+        }
+        Ok(())
+    }
+
+    fn suite_deliver_ordering_role(&mut self,role:usize,row:Arc<FinalizedBlock>) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        let name=g1::DELIVERY_READERS[role];
+        let q=row.proposal.q;
+        if !suite.faults.reader(name,ReaderStream::Espresso,&format!("q{q}")) {
+            suite.evidence.record_at(row.finalized_at_us.0,self.now.tick,"ordering",name,"DeliveryOrderingUnavailable",
+                &json!({"q":q}),TraceOutcome::Wait)?;
+            return Ok(());
+        }
+        let raw=checked(sim_espresso::encode_finalized(SOURCE,&row))?;
+        suite.evidence.record_at(row.finalized_at_us.0,self.now.tick,"ordering",name,"DeliveryOrderingVisible",
+            &json!({"q":q,"raw":raw}),TraceOutcome::Committed)?;
+        suite.delivery_inputs.sources[role].receive_espresso((*row).clone(),self.now.tick)?;
+        self.suite_capture_delivery_source(role)
+    }
+
+    fn suite_capture_delivery_source(&mut self, role:usize) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        let inputs=&mut suite.delivery_inputs;
+        let Some(leaf)=inputs.leaf.as_mut() else{return Ok(())};
+        let commits=inputs.sources[role].advance(&self.public)?;
+        inputs.pending_g[role].extend(commits);
+        let name=g1::DELIVERY_READERS[role];
+        let mut emitted=Vec::new();
+        while let Some(commit)=inputs.pending_g[role].front() {
+            let chain=poc_viewer_gfr::chain(&commit.state);
+            let position=chain.pc.ok_or_else(||problem("Force delivery commit missing exact position"))?;
+            let gpos=poc_types::hex(&checked(poc_viewer_gfr::encode_position(position))?);
+            let rows=chain.entries[commit.first_new_row..].iter().map(|row| {
+                let height=row.block.virtual_block.metadata.height;
+                inputs.accepts.get(&height).cloned()
+            }).collect::<Option<Vec<_>>>();
+            let Some(rows)=rows else {
+                suite.evidence.record(self.now.tick,"gfr",name,"ExactGMaterialWait",&json!({"gpos":gpos}),TraceOutcome::Wait)?;
+                break;
+            };
+            let source=if role==0 { BatchSourceSide::Batcher } else { BatchSourceSide::Certifier };
+            let first_height=chain.entries.first().map(|row|row.block.virtual_block.metadata.height);
+            let last_height=chain.entries.last().map(|row|row.block.virtual_block.metadata.height);
+            let path=self.root.join("g-commits").join(format!("{name}-{gpos}.json"));
+            let out=match leaf.capture(source,chain,commit.coverage,&[],self.now.tick,&rows,&mut inputs.next_event_id) {
+                Ok(out)=>out,
+                Err(batch_services::accepted_view::ReadError::Wait(reason))=>{
+                    suite.evidence.record(self.now.tick,"gfr",name,"ExactGCaptureWait",&json!({"gpos":gpos,"reason":reason}),TraceOutcome::Wait)?;
+                    break;
+                }
+                Err(error)=>return Err(error.into()),
+            };
+            durable_file(&path,&serde_json::to_vec(&json!({"reader":name,"record_position":position,"gpos":gpos,
+                "control_coverage":commit.coverage,"first_height":first_height,"last_height":last_height,
+                "local_visible_us":self.now.tick,"new_acceptances":rows.iter().map(|row|json!({
+                    "height":row.height,"hub_accept_seq":row.accept_seq,"tick_us":row.accepted_us,
+                    "source_ref":row.source_ref,"physical_ancestry_ref":row.physical_ancestry_ref})).collect::<Vec<_>>() }))?)?;
+            emitted.extend(out);
+            inputs.pending_g[role].pop_front();
+        }
+        for event in emitted { self.suite_record_delivery_event(&event)?; }
+        Ok(())
+    }
+
+    fn suite_try_da(&mut self,role:usize) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        let inputs=&mut suite.delivery_inputs;
+        let tick=self.now.tick;
+        let reader=g1::DELIVERY_READERS[role];
+        let allowed=suite.faults.service(Service::Da);
+        let work=inputs.pending_da.iter().filter(|((side,_),_)|*side==role)
+            .map(|(&key,&commitment)|(key,commitment)).collect::<Vec<_>>();
+        let mut events=Vec::new();
+        for (key,commitment) in work {
+            if !allowed || !suite.faults.reader(reader,ReaderStream::Da,&poc_types::hex(commitment.as_bytes())) {
+                suite.evidence.record(tick,"da",reader,"DeliveryDaUnavailable",&json!({"position":key.1,"commitment":commitment}),TraceOutcome::Wait)?;
+                continue;
+            }
+            let seq=inputs.service_grant(&self.root,tick,"RetrieveVerifiedDa",&json!({"reader":reader,"position":key.1,"commitment":commitment}))?;
+            let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
+            leaf.set_da_available(true);
+            let data=match leaf.retrieve_da(seq,commitment) {
+                Ok(data)=>data,
+                Err(batch_services::accepted_view::ReadError::Wait(reason))=>{
+                    suite.evidence.record(tick,"da",reader,"DeliveryDaWait",&json!({"position":key.1,"reason":reason}),TraceOutcome::Wait)?;
+                    continue;
+                }
+                Err(error)=>return Err(error.into()),
+            };
+            events.push(leaf.offer_da(d_reader_side(role),key.1,data.payload(),tick,&mut inputs.next_event_id)?);
+            inputs.pending_da.remove(&key);
+        }
+        let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
+        let progress=leaf.step(d_reader_side(role),tick,&mut inputs.next_event_id)?;
+        events.extend(progress.events);
+        if let Some(wait)=progress.wait {
+            suite.evidence.record(tick,reader,"hub","DerivationWait",&json!({"reason":format!("{wait:?}")}),TraceOutcome::Wait)?;
+        }
+        for event in events {self.suite_record_delivery_event(&event)?;}
+        Ok(())
+    }
+
+    fn suite_prepare_batch(&mut self) -> M1Result<()> {
+        let tick=self.now.tick;
+        let retry=self.suite.as_ref().expect("Force mode").clocks.governance_poll_us;
+        self.schedule(tick+retry,Event::SuiteBatchPrepare)?;
+        let suite=self.suite.as_mut().expect("Force mode");
+        let inputs=&mut suite.delivery_inputs;
+        let Some(leaf)=inputs.leaf.as_ref() else {return Ok(())};
+        suite.l1.batch_reservation(leaf.reserved_terms())?;
+        if inputs.batch_in_flight.is_some() || !suite.l1.lane_available(L1Lane::Batch) {return Ok(())}
+        let [Some(batcher),Some(certifier),..]=inputs.visible_l1 else{return Ok(())};
+        if !suite.faults.service(Service::Batcher) {
+            suite.evidence.record(tick,"hub","batcher","BatcherUnavailable",&json!({"next_l1":batcher}),TraceOutcome::Wait)?;
+            return Ok(());
+        }
+        let Some(batch_cursor)=inputs.cursors[0].clone() else{return Ok(())};
+        check(batch_cursor.as_of()==batcher,"Force batcher cursor was not at its delivered tip")?;
+        if inputs.accepts.last_key_value().is_none_or(|(&height,_)|height<=batch_cursor.cursor().height){return Ok(())}
+        let cert_cursor=inputs.cursors[1].clone();
+        check(cert_cursor.as_ref().is_none_or(|cursor|cursor.as_of()==certifier),"Force certifier cursor was not at its delivered tip")?;
+        let terms=leaf.reserved_terms().unwrap_or(batch_services::transaction::LegacyTerms {
+            nonce:suite.l1.next_nonce, gas_price:1_000_000_000, gas_limit:1_000_000,
+        });
+        let grant_input=json!({"lane":"batch","run_id":poc_types::hex(&suite.run_id),
+            "profile_sha256":poc_types::hex(&suite.profile_hash),"event_id":self.now.id,
+            "batcher_cursor":batch_cursor,"certifier_cursor":cert_cursor,"terms":terms});
+        let service_seq=inputs.service_grant(&self.root,tick,"PrepareBatch",&grant_input)?;
+        let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
+        leaf.set_batcher_available(true);
+        leaf.set_certifier_available(suite.faults.service(Service::Certifier));
+        leaf.set_da_available(suite.faults.service(Service::Da));
+        let result=leaf.prepare(service_seq,tick,&batch_cursor,cert_cursor.as_ref(),terms);
+        suite.l1.batch_reservation(leaf.reserved_terms())?;
+        let prepared=match result {
+            Ok(Some(prepared))=>prepared,
+            Ok(None)=>return Ok(()),
+            Err(batch_services::accepted_view::ReadError::Wait(reason))=>{
+                suite.evidence.record(tick,"batcher","hub","BatchPrepareWait",&json!({"service_seq":service_seq,"reason":reason,
+                    "reserved_terms":leaf.reserved_terms()}),TraceOutcome::Wait)?;
+                return Ok(());
+            }
+            Err(error)=>return Err(error.into()),
+        };
+        check(leaf.reserved_terms().is_some_and(|held|held==terms&&held.nonce==prepared.nonce),
+            "Force batch output did not bind its durable selection")?;
+        let archive=self.root.parent().ok_or_else(||problem("Force attempt root missing"))?;
+        let grant_path=self.root.join("delivery-grants").join(format!("{service_seq:08}-grant.json"));
+        let grant=evidence::from_path(archive,&grant_path)?;
+        let stored:Value=serde_json::from_slice(&super::force_suite::config::reference_bytes(archive,&grant)?)?;
+        check(stored==json!({"service_seq":service_seq,"tick_us":tick,"kind":"PrepareBatch","input":grant_input}),
+            "Force batch grant binding changed before Ack")?;
+        let ack=json!({"grant_ref":grant,"scope":"batcher","event_id":self.now.id,"service_seq":service_seq,
+            "run_id":poc_types::hex(&suite.run_id),"profile_sha256":poc_types::hex(&suite.profile_hash),
+            "job_id":prepared.job_id,"job_ref":prepared.job_ref,"nonce":prepared.nonce,
+            "tx_hash":prepared.tx_hash,"raw_tx_ref":prepared.raw_tx_ref});
+        let event=suite.evidence.record(tick,"batcher","hub","BatchPreparedAck",&ack,TraceOutcome::Committed)?;
+        let stored_ack:Value=serde_json::from_slice(&super::force_suite::config::reference_bytes(archive,&event.raw_ref)?)?;
+        check(stored_ack==ack && event.recipient=="hub" && event.run_id==poc_types::hex(&suite.run_id),
+            "Force batch Ack binding changed before release")?;
+        let action=prepared.released(event.seq)?;
+        let hide=suite.faults.take_lost_reply(L1Lane::Batch);
+        let receipt=suite.l1.enqueue(archive,tick,action.clone(),hide)?;
+        inputs.batch_in_flight=Some(action.tx_hash);
+        self.log("BatchActionReleased",None,json!({"action":action,"receipt":receipt,"ack":event.raw_ref}))?;
+        Ok(())
+    }
+
+    fn suite_record_delivery_event(&mut self,event:&DeliveryEvent) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        suite.evidence.record_at(event.tick_us,self.now.tick,"batch-delivery",event.reader.as_deref().unwrap_or("hub"),
+            "DeliveryEvent",&serde_json::to_value(event)?,TraceOutcome::Committed)?;
+        let delays=suite.clocks.signer_reader_delivery_us;
+        if event.stage==DeliveryStage::DExecuted {
+            let readers:&[usize]=match event.reader.as_deref(){Some("d-a")=>&[0,2],Some("d-b")=>&[1],
+                _=>return Err(problem("missing independent D delivery identity"))};
+            for signer in readers {
+                self.schedule(self.now.tick+delays[*signer],Event::SuiteSignerDerived(*signer as u8,event.clone()))?;
+            }
         }
         Ok(())
     }
@@ -2700,9 +2998,11 @@ impl Hub {
     fn complete(&mut self) -> M1Result<()> {
         if let Some(suite) = &self.suite {
             let state = self.public.replay.public_state();
+            let heads=suite.delivery_inputs.leaf.as_ref().map(|leaf| [leaf.head(DReaderSide::A),leaf.head(DReaderSide::B)]);
             let info = json!({"height":state.entries.len(),"replay_pc":state.pc,"branch":state.branch,
                 "hard_end_us":suite.hard_end_us,"run_id":poc_types::hex(&suite.run_id),"workers_started":self.workers.len(),
-                "governance_wired":true,"independent_delivery_wired":false});
+                "governance_wired":true,"independent_delivery_wired":heads.is_some(),
+                "inbox_height":heads.as_ref().map(|_|suite.delivery_inputs.inbox_height),"d_heads":heads});
             self.log("ForceRuntimeStopped", None, info.clone())?;
             return Ok(durable_file(&self.root.join("summary.json"), &serde_json::to_vec_pretty(&info)?)?);
         }
@@ -2732,6 +3032,10 @@ impl Hub {
 
 fn selected_branch(result: &BridgeResult) -> u64 {
     result.result().descriptor.plan.session.beta
+}
+
+fn d_reader_side(role:usize) -> DReaderSide {
+    if role==2 { DReaderSide::A } else { DReaderSide::B }
 }
 
 fn id32(bytes: &[u8]) -> M1Result<Id> {

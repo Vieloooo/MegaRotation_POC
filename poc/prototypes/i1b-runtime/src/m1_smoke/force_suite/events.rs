@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use sim_espresso::{FinalizedBlock, FinalizedLogReader, ReaderState, TickUs};
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -176,6 +176,8 @@ struct Officer {
     on_chain_request: u64,
     on_chain_seq: u64,
     probe_refs: [Option<FileRef>; 3],
+    gprime_head: Option<FileRef>,
+    derived: BTreeMap<u64, (Hash32, FileRef)>,
 }
 
 pub(crate) struct Governance {
@@ -239,6 +241,8 @@ impl Governance {
                 on_chain_request: 0,
                 on_chain_seq: 0,
                 probe_refs: std::array::from_fn(|_| None),
+                gprime_head: None,
+                derived: BTreeMap::new(),
             });
         }
         let configured = json!({"authority":l1.config.authority,"caller":l1.config.submitter,"chain_id":l1.config.chain_id,
@@ -327,6 +331,14 @@ impl Governance {
             TraceOutcome::Committed,
         )?;
         let header = officer.l1.receive(block, inputs)?;
+        if block["events"].as_array().into_iter().flatten().any(|row| {
+            matches!(
+                row["event"].as_str(),
+                Some("cursor_initialized" | "cursor_advanced")
+            )
+        }) {
+            officer.gprime_head = Some(event.raw_ref.clone());
+        }
         for row in block["events"]
             .as_array()
             .into_iter()
@@ -348,6 +360,47 @@ impl Governance {
             prefix_ref: event.raw_ref,
         });
         Ok(())
+    }
+
+    pub fn receive_derived(
+        &mut self,
+        signer: u8,
+        frame: &super::types::DeliveryEvent,
+        tick: u64,
+        evidence: &mut Evidence,
+    ) -> M1Result<()> {
+        let role = if signer == 1 { "d-b" } else { "d-a" };
+        check(
+            frame.reader.as_deref() == Some(role)
+                && frame.stage == super::types::DeliveryStage::DExecuted
+                && frame.first == frame.last,
+            "Force signer received mismatched independent D output",
+        )?;
+        let payload = super::config::reference_bytes(&self.archive, &frame.raw_ref)?;
+        let raw: Value = serde_json::from_slice(&payload)?;
+        let height = number(&raw["height"])?;
+        let hash: Hash32 = serde_json::from_value(raw["native_hash"].clone())?;
+        check(
+            height == frame.first,
+            "Force D output height differs from recorded stage",
+        )?;
+        evidence.record_at(
+            frame.tick_us,
+            tick,
+            role,
+            &format!("signer-{signer}"),
+            "IndependentDDelivered",
+            &json!({"stage":frame,"height":height,"native_hash":hash}),
+            TraceOutcome::Committed,
+        )?;
+        let officer = &mut self.readers[usize::from(signer)];
+        check(
+            officer
+                .derived
+                .insert(height, (hash, frame.raw_ref.clone()))
+                .is_none(),
+            "duplicate independent D row for Force signer",
+        )
     }
 
     pub fn advertise_l1(
@@ -653,6 +706,21 @@ impl Governance {
             &data,
             TraceOutcome::Committed,
         )?;
+        let d_head = officer
+            .derived
+            .last_key_value()
+            .map(|(_, (_, raw))| raw.clone())
+            .unwrap_or_else(|| genesis.clone());
+        let gprime_head = officer
+            .gprime_head
+            .clone()
+            .unwrap_or_else(|| genesis.clone());
+        let divergence = entries.iter().any(|row| {
+            officer
+                .derived
+                .get(&row.block.virtual_block.metadata.height)
+                .is_some_and(|(hash, _)| *hash != row.block.native_hash)
+        });
         let observation = SignerObservation {
             signer_id: signer,
             delivered_event,
@@ -672,8 +740,8 @@ impl Governance {
                 _ => None,
             },
             g_head_ref: g,
-            gprime_head_ref: genesis.clone(),
-            d_head_ref: genesis,
+            gprime_head_ref: gprime_head,
+            d_head_ref: d_head,
             q: officer.ordering_tip.as_ref().map(|tip| tip.q),
             theta_us: officer.ordering_tip.as_ref().map(|tip| tip.theta_us),
             x_begin_us: None,
@@ -693,7 +761,7 @@ impl Governance {
             on_chain_request: officer.on_chain_request,
             on_chain_seq: officer.on_chain_seq,
             public_control_pending: false,
-            resume_reason: false,
+            resume_reason: divergence,
             clock: officer
                 .clock
                 .as_ref()

@@ -340,6 +340,15 @@ def execute(args, archive, manifest):
             target.parent.mkdir(parents=True, exist_ok=True)
             os.link(archived, target)
     env = {**os.environ, "M1_CANDIDATE": args.candidate}
+    tools = []
+
+    def bind_tool(key, relative, source, use_archive=False):
+        source = source.resolve(strict=True)
+        reference = archive.copy(f"binary_{key}", relative, source)
+        path = archive.root / relative if use_archive else source
+        tools.append({"path": str(path), "reference": reference})
+        return path
+
     for key, variable, filename in (
         ("anvil", "FORCE_SUITE_ANVIL", "anvil"),
         ("python", "FORCE_SUITE_PYTHON", "python"),
@@ -347,11 +356,34 @@ def execute(args, archive, manifest):
     ):
         if variable not in env:
             raise InputError(f"missing runtime dependency {variable}")
-        archive.copy(f"binary_{key}", f"inputs/binaries/{filename}", Path(env[variable]).resolve(strict=True))
+        if key == "l1_port" and Path(env[variable]).resolve(strict=True) != (HERE / "l1.py").resolve(strict=True):
+            raise InputError("Force L1 port must be the bound checkout's l1.py")
+        path = bind_tool(key, f"inputs/binaries/{filename}", Path(env[variable]), key == "anvil")
+        if key == "anvil":
+            path.chmod(0o755)
+        env[variable] = str(path)
     if "FORCE_SUITE_CONTRACTS" not in env:
         raise InputError("missing runtime dependency FORCE_SUITE_CONTRACTS")
     contract = Path(env["FORCE_SUITE_CONTRACTS"]) / "CommitteeControlAuthority.sol/CommitteeControlAuthority.json"
-    archive.copy("binary_committee_authority", "inputs/binaries/CommitteeControlAuthority.json", contract)
+    contract_archive = "inputs/binaries/contracts/CommitteeControlAuthority.sol/CommitteeControlAuthority.json"
+    env["FORCE_SUITE_CONTRACTS"] = str(bind_tool("committee_authority", contract_archive, contract, True).parents[1])
+    for key, relative in (
+        ("governance_port", "poc/scenarios/force-suite/governance_port.py"),
+        ("m3_authority_codec", "poc/scenarios/m3-auto-force/l1.py"),
+        ("m2_authority_codec", "poc/scenarios/m2-healthy-force/l1.py"),
+        ("l1_codec", "poc/crates/l1-adapter/tests/run_anvil.py"),
+        ("eip712_types", "poc/verification/anvil-l1/golden_vectors.py"),
+        ("eip712_crypto", "poc/verification/anvil-l1/independent_codec.py"),
+    ):
+        bind_tool(key, f"inputs/binaries/source/{relative}", REPO / relative)
+    crypto_files = subprocess.check_output([env["FORCE_SUITE_PYTHON"], "-B", "-c", (
+        "import coincurve, coincurve._libsecp256k1, json, sys; "
+        "print(json.dumps(sorted({m.__file__ for k,m in sys.modules.items() "
+        "if k.startswith('coincurve') and getattr(m, '__file__', None)})))"
+    )], env=env)
+    for number, source in enumerate(json.loads(crypto_files)):
+        path = Path(source)
+        bind_tool(f"coincurve_{number}", f"inputs/binaries/python-dependencies/{number:02}-{path.name}", path)
     binary = archive.root / archive.files["binary"]["path"]
     binary.chmod(0o755)
     if hash_file(binary) != args.binary_sha256:
@@ -359,8 +391,9 @@ def execute(args, archive, manifest):
     argv = [str(binary), *manifest["planned_argv"][1:]]
     invocation = {"candidate": args.candidate, "dirty": manifest["checkout_after"]["dirty"],
                   "attempt_id": archive.root.name, "command": manifest["planned_argv"],
-                  "wall_pause": manifest["wall_pause"], "inputs": dict(archive.files)}
+                  "wall_pause": manifest["wall_pause"], "inputs": dict(archive.files), "tools": tools}
     archive.put("runtime_invocation", "inputs/runtime-invocation.json", json_bytes(invocation))
+    archive.verify()
     with (archive.root / "runtime.stdout").open("xb") as stdout, (archive.root / "runtime.stderr").open("xb") as stderr:
         with subprocess.Popen(argv, cwd=archive.root, env=env, stdout=stdout, stderr=stderr) as runtime:
             manifest["execution_started"] = True

@@ -165,25 +165,105 @@ pub(crate) const DELIVERY_READERS: [&str; 4] = ["batcher", "certifier", "d-a", "
 
 pub(crate) struct DeliveryInputs {
     pub sources: [crate::m1_smoke::public::DeliveryPublicReader; 2],
+    pub leaf: Option<super::g1_delivery::G1Delivery>,
     pub visible_l1: [Option<u64>; 4],
+    pub cursors: [Option<batch_services::accepted_view::CurrentCursor>; 2],
     pub batcher_prefix: Vec<batch_services::accepted_view::FinalizedBlock>,
     pub accepts: BTreeMap<u64, RowAcceptance>,
+    pub pending_g: [std::collections::VecDeque<crate::m1_smoke::public::DeliveryPublicCommit>; 2],
     pub next_event_id: u64,
+    pub next_service_seq: u64,
+    pub pending_da: BTreeMap<(usize, poc_types::domain::L1Position), Hash32>,
+    pub batch_in_flight: Option<Hash32>,
+    pub inbox_height: u64,
 }
 
 impl DeliveryInputs {
     fn new(root: &Path, replay: &poc_viewer_gfr::ReplayState) -> M1Result<Self> {
         fs::create_dir(root.join("g-accepted"))?;
+        fs::create_dir(root.join("g-commits"))?;
+        fs::create_dir(root.join("delivery-grants"))?;
+        fs::create_dir(root.join("inbox-accepted"))?;
         Ok(Self {
             sources: [
                 crate::m1_smoke::public::DeliveryPublicReader::new(DELIVERY_READERS[0], replay)?,
                 crate::m1_smoke::public::DeliveryPublicReader::new(DELIVERY_READERS[1], replay)?,
             ],
+            leaf: None,
             visible_l1: [None; 4],
+            cursors: [None, None],
             batcher_prefix: Vec::new(),
             accepts: BTreeMap::new(),
+            pending_g: std::array::from_fn(|_| std::collections::VecDeque::new()),
             next_event_id: 1,
+            next_service_seq: 1,
+            pending_da: BTreeMap::new(),
+            batch_in_flight: None,
+            inbox_height: 0,
         })
+    }
+
+    pub fn start_leaf(
+        &mut self,
+        root: &Path,
+        inputs: &crate::m1_smoke::profile::PublicInputs,
+        driver: &SuiteL1,
+        genesis: &batch_services::accepted_view::FinalizedBlock,
+    ) -> M1Result<()> {
+        if self.leaf.is_some() {
+            return Ok(());
+        }
+        check(
+            genesis.height() == 0,
+            "Force delivery needs the real sealed genesis block",
+        )?;
+        let hash = genesis.verified_block()["hash"]
+            .as_str()
+            .ok_or_else(|| problem("missing actual L1 genesis hash"))?;
+        let hash = Hash32::new(batch_services::crypto::decode_fixed(
+            hash,
+            "actual L1 genesis hash",
+        )?);
+        let keys = driver.delivery_keys()?;
+        let archive = root
+            .parent()
+            .ok_or_else(|| problem("Force attempt root missing"))?;
+        let setup = inputs.setup()?;
+        self.leaf = Some(super::g1_delivery::G1Delivery::open(
+            archive,
+            inputs.config.clone(),
+            inputs.genesis.clone(),
+            inputs.dep.clone(),
+            setup.dep().clone(),
+            keys.service,
+            &driver.config,
+            hash,
+            keys.submitter,
+            keys.certifier,
+            keys.da,
+        )?);
+        Ok(())
+    }
+
+    pub fn service_grant(
+        &mut self,
+        root: &Path,
+        tick: u64,
+        kind: &str,
+        input: &serde_json::Value,
+    ) -> M1Result<u64> {
+        let seq = self.next_service_seq;
+        self.next_service_seq = seq
+            .checked_add(1)
+            .ok_or_else(|| problem("Force delivery service sequence exhausted"))?;
+        let grant = serde_json::json!({"service_seq":seq,"tick_us":tick,"kind":kind,"input":input});
+        durable_file(
+            &root
+                .join("delivery-grants")
+                .join(format!("{seq:08}-grant.json")),
+            &serde_json::to_vec(&grant)?,
+        )?;
+        Ok(seq)
     }
 }
 

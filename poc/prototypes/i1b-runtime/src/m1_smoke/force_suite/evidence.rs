@@ -2,7 +2,7 @@
 
 use super::{
     config::{RunInput, sha},
-    types::{DeliveredEvent, EventPoint, FileRef, TraceOutcome},
+    types::{DeliveredEvent, DeliveryEvent, DeliveryStage, EventPoint, FileRef, TraceOutcome},
 };
 use crate::m1_smoke::{M1Result, check, problem, worker::durable_file};
 use serde::Deserialize;
@@ -234,6 +234,34 @@ impl Evidence {
         });
         let mut l1 = files(&self.root, &self.output.join("l1"))?;
         l1.retain(|file| file.path.ends_with("-rpc.json") || file.path.ends_with("-command.json"));
+        let delivery_directory = self.root.join("delivery");
+        let mut da = Vec::new();
+        let mut d_rows = Vec::new();
+        for file in files(&self.root, &delivery_directory.join("events"))? {
+            let data: DeliveryEvent =
+                serde_json::from_slice(&fs::read(self.root.join(&file.path))?)?;
+            match data.stage {
+                DeliveryStage::DaRead => da.push(data.raw_ref),
+                DeliveryStage::DExecuted => d_rows.push(data.raw_ref),
+                _ => {}
+            }
+        }
+        let g_rows = index(
+            "g-row-index.json",
+            files(&self.root, &self.output.join("g-accepted"))?,
+        )?;
+        let (da, inbox, d_rows) = if delivery_directory.is_dir() {
+            (
+                Some(index("da-read-index.json", da)?),
+                Some(index(
+                    "inbox-index.json",
+                    files(&self.root, &self.output.join("inbox-accepted"))?,
+                )?),
+                Some(index("d-row-index.json", d_rows)?),
+            )
+        } else {
+            (None, None, None)
+        };
         let streams = json!({
             "trace":access("controlled-trace.jsonl")?, "frames":access("frames.bin")?,
             "fault_receipts":index("fault-index.json",files(&self.root,&self.output.join("fault-receipts"))?)?,
@@ -241,7 +269,7 @@ impl Evidence {
             "probe_rounds":index("probe-index.json",files(&self.root,&self.output.join("probe-rounds"))?)?,
             "public_bytes":index("public-index.json",public)?,
             "l1_transactions_receipts":index("l1-index.json",l1)?,
-            "signer_decisions":index("governance-index.json",decisions)?,"da_frames":null,"g_rows":null,"inbox_rows":null,"d_rows":null,
+            "signer_decisions":index("governance-index.json",decisions)?,"da_frames":da,"g_rows":g_rows,"inbox_rows":inbox,"d_rows":d_rows,
         });
         let bundle = json!({"version":"fs01-i-v1","provenance":"recorded","manifest":self.manifest,
             "streams":streams,"snapshot":null,"frozen_prefix":null,"check_report":null});

@@ -1,5 +1,5 @@
 use super::{M1Result, check, problem, profile::PublicInputs};
-use super::force_suite::types::{L1Enqueue, L1EnqueueReceipt, L1EnqueueStatus};
+use super::force_suite::types::{FileRef, L1Enqueue, L1EnqueueReceipt, L1EnqueueStatus};
 use batch_services::{ServiceConfig, accepted_view::{FinalizedBlock, InboxGateway}, crypto::{InboxSigners, SigningKey, decode_fixed}};
 use poc_types::domain::{
     FinalizedL1Reader, Hash32, InputMissing, InputStatus, L1BlockRef, L1Header, L1Position,
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     env,
-    fs::File,
+    fs::{self,File},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -104,6 +104,7 @@ pub(super) struct SuiteL1 {
     pub included_slot: u64,
     pub finalized_slot: u64,
     deployment_verified: bool,
+    batch_reservation: Option<batch_services::transaction::LegacyTerms>,
     queued: Vec<(L1Enqueue, L1EnqueueReceipt, u64)>,
     deployment: String,
     deployment_hash: String,
@@ -133,11 +134,17 @@ impl SuiteL1 {
 
     pub fn start(root: &Path, inputs: &PublicInputs, expected_finality_us: u64) -> M1Result<Self> {
         let tool = |name| env::var_os(name).ok_or_else(|| problem(format!("missing {name}")));
+        let python=PathBuf::from(tool("FORCE_SUITE_PYTHON")?);
+        let script=PathBuf::from(tool("FORCE_SUITE_L1_PORT")?);
+        let anvil=PathBuf::from(tool("FORCE_SUITE_ANVIL")?);
+        let contracts=PathBuf::from(tool("FORCE_SUITE_CONTRACTS")?);
+        let contract=contracts.join("CommitteeControlAuthority.sol/CommitteeControlAuthority.json");
+        verify_launch_artifacts(root,[&python,&script,&anvil,&contract])?;
         let directory = root.join("l1");
-        let mut child = Command::new(tool("FORCE_SUITE_PYTHON")?)
-            .arg("-B").arg(tool("FORCE_SUITE_L1_PORT")?)
-            .arg("--anvil").arg(tool("FORCE_SUITE_ANVIL")?)
-            .arg("--contracts").arg(tool("FORCE_SUITE_CONTRACTS")?)
+        let mut child = Command::new(python)
+            .arg("-B").arg(script)
+            .arg("--anvil").arg(anvil)
+            .arg("--contracts").arg(contracts)
             .arg("--output").arg(&directory)
             .arg("--config-ref").arg(format!("0x{}", poc_types::hex(inputs.config.reference()?.as_bytes())))
             .arg("--genesis-origin").arg(inputs.genesis.anchor.block.origin.to_string())
@@ -162,7 +169,7 @@ impl SuiteL1 {
         let mut host = Self { gateway, config, signers, signing: Rc::new(RefCell::new(port)),
             deployment: string(&bootstrap,"deployment_raw")?, deployment_hash: string(&bootstrap,"deployment_hash")?,
             next_id: 1, directory, next_nonce:0, included_slot:0, finalized_slot:0,
-            deployment_verified:false, queued:Vec::new() };
+            deployment_verified:false, batch_reservation:None, queued:Vec::new() };
         host.record_rpc(0)?;
         Ok(host)
     }
@@ -236,6 +243,7 @@ impl SuiteL1 {
             return Ok(receipt.clone());
         }
         check(action.release_seq > 0 && action.nonce == self.next_nonce, "invalid Force transaction release or nonce")?;
+        check(self.lane_available(action.lane), "Force lane or its next caller nonce is reserved")?;
         check(self.queued.last().is_none_or(|(prior,_,_)|prior.release_seq <= action.release_seq), "unordered Force Ack release")?;
         let slot = self.included_slot + 1;
         check(!self.queued.iter().any(|(old,_,offered)|*offered == slot && old.lane == action.lane), "Force per-slot lane capacity exhausted")?;
@@ -262,7 +270,19 @@ impl SuiteL1 {
     }
 
     pub fn lane_available(&self, lane: super::force_suite::types::L1Lane) -> bool {
-        self.deployment_verified && !self.queued.iter().any(|(action,_,slot)|*slot == self.included_slot + 1 && action.lane == lane)
+        self.deployment_verified
+            && !(lane == super::force_suite::types::L1Lane::Governance
+                && self.batch_reservation.is_some_and(|terms|terms.nonce == self.next_nonce))
+            && !self.queued.iter().any(|(action,_,slot)|*slot == self.included_slot + 1 && action.lane == lane)
+    }
+
+    pub fn batch_reservation(&mut self, terms: Option<batch_services::transaction::LegacyTerms>) -> M1Result<()> {
+        check(terms.is_none_or(|terms|terms.nonce <= self.next_nonce), "Force batch reserved a future caller nonce")?;
+        if let (Some(previous),Some(current))=(self.batch_reservation,terms) {
+            check(previous==current || previous.nonce < self.next_nonce,"Force batch changed its durable reserved terms")?;
+        }
+        self.batch_reservation=terms;
+        Ok(())
     }
 
     pub fn was_queued(&self, hash:Hash32) -> bool {
@@ -291,6 +311,23 @@ pub(super) fn ready(reply: &l1_adapter::Reply) -> M1Result<&Value> {
 
 fn string(value: &Value, name: &str) -> M1Result<String> {
     value[name].as_str().map(ToOwned::to_owned).ok_or_else(|| problem(format!("missing Force L1 {name}")))
+}
+
+fn verify_launch_artifacts(root: &Path, required: [&PathBuf; 4]) -> M1Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Artifact { path: PathBuf, reference: FileRef }
+    let archive=root.parent().ok_or_else(||problem("Force attempt root missing"))?;
+    let invocation:Value=serde_json::from_slice(&fs::read(archive.join("inputs/runtime-invocation.json"))?)?;
+    let artifacts:Vec<Artifact>=serde_json::from_value(invocation["tools"].clone())?;
+    for path in required {
+        let canonical=path.canonicalize()?;
+        check(artifacts.iter().any(|artifact|artifact.path==canonical),format!("unbound Force program or artifact {}",path.display()))?;
+    }
+    for artifact in artifacts {
+        let expected=super::force_suite::config::reference_bytes(archive,&artifact.reference)?;
+        check(fs::read(&artifact.path)?==expected,format!("Force execution dependency changed: {}",artifact.path.display()))?;
+    }
+    Ok(())
 }
 
 impl Drop for Port {
