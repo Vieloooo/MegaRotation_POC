@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 启动收据定位与批量端口正式交接
+
+FS02载体阶段已正常completed/clean，受验 `341341fbff10c333180dd66184e9d9db148d131a`、仅报告HEAD `c1430b862efb386715dc68660f7a30933d8645a9`。17/171/392/11计数、3份非法输入拒绝与原组件12/12回归由独立Verifier和Tester确认；所有签署动作/真实签名/广播/EVM/有效控制仍0。正式API和已审binary hash已交FS04；先做小批次墙钟/step/输出字节预检、数据盘TMPDIR，不因固定启动开销直接推全矩阵保证，不长占锁阻塞G1。固定fixture只覆盖NEXT branch0/window1–10/缺高2/授权7，其余context不伪装已跑。
+
+G1控制链接入已在构建，原worker5少贡献历史校验仍由FS01最小修复。P3对旧496前缀发现唯一已见L1创建收据status0/null address。只读Explorer进一步逐字节关联 `bootstrap.json.deployment_raw`、Submit command3、slot1/b1 tx0 receipt：tx hash `0x7e4a0e0f80cf5b6a00fcda3648d62c9fd236d3999dc47e3f782f3b63a5dac612`，确认它是正式CommitteeControlAuthority bootstrap，不是负例。
+
+原签名参数保留genesisOrigin=3；ControlAuthority构造BatchInbox，而BatchInbox要求origin≤当前block.number，因此b1执行会回滚（原件未存revert data，原因由源码推导）。当前调度tick0 submit/首次Mine收进b1，初版接线仅核tx hash。必要修复已即时交G1：保留origin与案例时间，在既有slot==genesis_origin的同一次受控Tick之后、Mine之前部署（或b2后/b3前明确调度），不依赖同tick事件hash排序；核status1/预测Authority地址及Inbox初始化证据，nonce0先于后续nonce，bootstrap未ready则队列等待。仅需已分配hub.rs/l1.rs，原Python编码、共享合约/ABI/gateway不变，不新增系统。
+
+失败创建不能当成功控制，稀疏RPC索引不能推断整场无控制，29.002s部分前缀仍不能证明46s K4结束条件。本轮未见HALT条件；正常编译、收据与安装缺陷按已有owner修复。监控继续。
+
 ## 首份真实 G1 部分前缀：正常失败与实际适配交接
 
 具名候选 `496f09c542291e0e17b264ee293af71ea6d6976b` 已产出真实native/Anvil部分前缀：`fs01/g1/k4-prefix-496f09c-1/evidence-bundle.json`，SHA-256 `e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6`；manifest hash `90d09099e957fdcf2d7032c5718c380a451bbddc362a4ffe8d99d3b087a9d828`。execution=FAILED、退出1、suite_verdict=INCONCLUSIVE，止于τ29.002/seq10358 RunFailed/REJECT。尚无治理决策与G/Inbox/D/DA/治理快照等关键流，也未覆盖46s，不是K4通过或“无第二笔控制”的证据。
