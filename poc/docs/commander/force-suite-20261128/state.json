@@ -18,12 +18,12 @@
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "G1 M0 material/CLI preflight completed, controlled K4 wiring in progress; P3 locator needs forwarded; FS02 actual-step thin batch port started; bounded scope audit no HALT",
+    "last_check": "First actual G1 failed partial prefix pinned and handed to P3; normal SessionEnd installer guard defect under FS01 fix, no HALT; real step port smoke delivered for pre-adaptation",
     "local_interval_seconds": 180,
     "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-28T19:33:46.691353+08:00",
+    "last_check_at": "2026-11-28T19:48:21.116787+08:00",
     "latest_scope_verdict": "no substantive off-track finding in bounded source-first read-only review",
     "active_job_count": 3
   },
@@ -56,7 +56,12 @@
       "r2_component_outcome": "PASS_BOUNDED_TWO_CID_WORKER",
       "feature_complete": false,
       "last_native_turn_id": "01a221d3-042e-7eb3-b103-393d57ad93c6",
-      "last_native_turn_status": "inProgress"
+      "last_native_turn_status": "inProgress",
+      "g1_prefix_candidate_sha": "496f09c542291e0e17b264ee293af71ea6d6976b",
+      "g1_prefix_bundle": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-prefix-496f09c-1/evidence-bundle.json",
+      "g1_prefix_bundle_sha256": "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6",
+      "g1_prefix_status": "FAILED/INCONCLUSIVE at tau29.002/seq10358; formal K4 not completed",
+      "current_blocker": "worker5 historical anchor full-window guard rejects valid SessionEnd h1; minimal owner fix ongoing"
     },
     "FS02": {
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
@@ -92,7 +97,9 @@
       "last_native_turn_id": "01a221eb-a963-7173-8eec-c7f0b4f26cb6",
       "last_native_turn_status": "inProgress",
       "independent_replay": "5/5 targeted existing cases passed; 7 filtered; host content-filter interruption, not human stop; original agent not resumed",
-      "rule_batch_proposal_sha": "802764f01706aef7c9746502ab274c5e061bca72"
+      "rule_batch_proposal_sha": "802764f01706aef7c9746502ab274c5e061bca72",
+      "rule_batch_candidate_sha": "341341fbff10c333180dd66184e9d9db148d131a",
+      "rule_batch_status": "independent 17-case/171-step smoke passed; final Tester delivery pending; full matrix not run"
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",
@@ -152,7 +159,10 @@
       "resume_condition": "explicitly resumed with real R2 and Inbox samples; G1 full bundle pending",
       "p2_candidate_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
       "last_native_turn_id": "01a221d8-403c-7453-b54e-f3676646380c",
-      "last_native_turn_status": "inProgress"
+      "last_native_turn_status": "inProgress",
+      "g1_first_prefix_intake": "exact 496f09c failed partial bundle/hash supplied; no 46s or governance/D inference",
+      "p3_component_candidate_sha": "c34b31501dde961faa8834bac6f426a992c76f18",
+      "p3_seal_sha": "d7d7faf9c04769082bc64ca54cd3c00b51df3947"
     },
     "FS05": {
       "thread_id": "01a2219b-2ad5-7191-8515-136464fe99aa",

@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 首份真实 G1 部分前缀：正常失败与实际适配交接
+
+具名候选 `496f09c542291e0e17b264ee293af71ea6d6976b` 已产出真实native/Anvil部分前缀：`fs01/g1/k4-prefix-496f09c-1/evidence-bundle.json`，SHA-256 `e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6`；manifest hash `90d09099e957fdcf2d7032c5718c380a451bbddc362a4ffe8d99d3b087a9d828`。execution=FAILED、退出1、suite_verdict=INCONCLUSIVE，止于τ29.002/seq10358 RunFailed/REJECT。尚无治理决策与G/Inbox/D/DA/治理快照等关键流，也未覆盖46s，不是K4通过或“无第二笔控制”的证据。
+
+worker5因 `M1 anchor history proof/plan mismatch` 退出；GFR已合法在SessionEnd选出B `[11,20]`、沿用h1锚，worker仍使用旧full-window guard。失败Grant在frames.bin offset3780790/length161，event9630/logical2516，无提交Ack。路径在G1 owner内，属于正常开发缺陷，不HALT。协调要求最小修复合法少/零贡献生命周期，保留Final、descriptor/历史Plan、实际锚/前态验证，不能绕过证明；保留原失败包，新候选/新目录复跑。
+
+FS04已收到准确原包/hash及可消费原件：trace407/408→rotation.native.v1 Grant/Ack（frames.bin 9/162、180/694），5个root-step索引，87份认证探针轮次，Espresso原件及真实L1 RPC索引。按实际G1 locator适配，不把旧R2固定提交数/偏移套到新包，不补造29–46s未观察区间；旧P3封存不改绑。
+
+FS02实际step载体候选 `341341fbff10c333180dd66184e9d9db148d131a` 已独立小批次通过：单进程17cases、171实际step、392 COUNTED回复、11proposals，签署动作/真实签名/广播/收据/有效链上控制均0。最终Tester仍在封存，完整矩阵未跑；候选已提前交FS04只读预适配，正式语料执行等待最终交付SHA。算法未另写selector，完整预期仍归FS04。
+
+本轮独立源优先范围抽查确认M0=MATERIAL_VERIFIED/NOT_RUN、真实prefix失败与INCONCLUSIVE标记清楚；未发现把材料预检或部分prefix计成K4/F1通过，未发现需要转交owner或HALT的阻塞。当前优先收口通用治理/控制链，Inbox/D稍后接入同一程序，不因case_id跳服务。正式F1和长跑仍未执行，监控继续。
+
 ## G1/M0 与 P3 接线协同巡检
 
 原FS01已消费必要组件提交链，保留协调状态，冻结G1小合同与K4独立断言。M0完成同一binary的六类实际输入材料导出、FS05严格绑定和Rust端解码/锁定离线构建；运行入口仍明确等待Hub事件接线，未把这类预检当真实bundle或SUT案例。当前继续认证探针、治理动作/真实Anvil收据与GFR事件流。
