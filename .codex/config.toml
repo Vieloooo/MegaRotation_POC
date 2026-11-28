@@ -1,3 +1,4 @@
+service_tier = "default"
 model = "gpt-6.1-sol"
 model_reasoning_effort = "ultra"
 

@@ -12,6 +12,8 @@ User update: replace subagent `gpt-6.1-sol` with `gpt-6.2-sol`, and `gpt-6-astra
 
 Other subagents use `gpt-6.2-sol` and retain their existing reasoning effort. The main-chat default in `.codex/config.toml` is unchanged. The four role files in `.codex/agents/` specify the new models for future loading.
 
+Subsequent user preference on 2026-11-28: disable Fast mode for future chats and subagents. Use explicit standard service tier `default`, rather than inheriting global `priority`. Feature/merge chats remain Ultra; subagent efforts stay as listed above. The repository config records this speed preference, and the coordinator verifies saved settings for dispatched chats. This speed change does not change model assignments.
+
 At the next authorized subagent spawn, verify the effective model/effort. A host may retain an older fixed named-role catalog even after the files change. In that case use a generic agent with the same role instructions, explicit requested model/effort and `fork_turns=none`, or reload through supported means. Do not silently use the older model or claim that editing files changed an already-running agent.
 
 Do not restart stopped/idle chats or agents merely to propagate this policy. Historical execution records, actual-turn metadata, archived prompts and experiment evidence retain the models actually used. Existing worktrees may have older local role files; future authorized work must read this policy and select the requested models explicitly.

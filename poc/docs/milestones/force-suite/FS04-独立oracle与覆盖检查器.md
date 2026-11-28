@@ -81,6 +81,7 @@ checker遇到格式损坏/缺必需证据不能默认通过，保留已有输出
 ## 6. 可直接投递的新聊天提示词
 
 ```text
+后续聊天及子agent禁用Fast mode，使用标准服务档default，不继承全局priority；功能聊天保持Ultra，内部角色effort不变。
 你负责 FS04：Force专项独立oracle与覆盖检查器。源checkout /mnt/reth/jy/megaroation_poc。先读AGENTS.md、DESIGN.md、formalization_v10下handoff/setup/v2，poc/docs/milestones/force-suite/README.md、FS04-独立oracle与覆盖检查器.md及F1/C2/v10/模型政策。先从来源冻结source-expectations和coverage，再读生产实现；不要用Builder解释推导答案。
 
 使用协调者提供的准确文档基线与FS01-I合同SHA/hash，在managed worktree、codex/分支工作，缺失时先只读准备，不猜最新main。lead gpt-6.1-sol/ultra（不变），Docer gpt-6.2-astra/high，Verifier gpt-6.2-sol/xhigh，Builder/Tester gpt-6.2-sol/high；不可用明确报告。你不是唯一参与者，不覆盖他人，Regional BFT子模块不动。
