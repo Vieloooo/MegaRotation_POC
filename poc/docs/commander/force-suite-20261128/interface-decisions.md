@@ -10,3 +10,7 @@
 6. **执行偏好。** 所有后续功能/集成聊天Ultra、Fast关闭（standard/default）；子agent保持6.2模型与既有角色effort。`6a701b2a1ec5229ccca173b4b3b1ffa08300a859`含标准速度项目配置与更新提示词，可由现有功能分支显式消费；不把配置文件当作实际运行遥测。
 
 本轮根checkout只保存协调材料；共享接口修订与后续Hub/L1写入仍归FS01唯一writer，独立检查归FS04。组件准备提交不计完整feature或F1通过。
+
+## 2026-11-29T00:48 FS06：仅 provenance 的已批准 revision pair
+
+读取FS04 `_checker()`及git diff后，允许唯一 b353受验代码/da9767当前纯文档HEAD pair 的 checker.revision 显式投影。原始复算与正式report都原样保存，全部代码/shared/Final工具及输入pins、clean和精确四文档差异先后核实；只在复算本地副本投影这一个身份字段，其他完整JSON逐值逐类型相等。页面/审计同时显示raw HEAD和受验revision，禁止任意祖先容错或忽略协议字段。此决定不修改FS04/原报告，不建新checkout/伪装git身份。独立复核和相应最少拒绝负例收口。

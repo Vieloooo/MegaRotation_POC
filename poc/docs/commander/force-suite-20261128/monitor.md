@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T00:50 接管恢复：按新20分钟排程并行续派 FS05/FS06
+
+用户在当前协调聊天明确要求继续使用subchats推进、每20分钟检查。原协调01a2214d…的最后turn failed，heartbeat按保护于00:30退出，登记state停在00:23；没有恢复旧失败聊天。确认当前真实CODEX_THREAD_ID为01a22305-4ad2-73b0-a9b8-8df98b2542a9后迁移登记/本机helper，核单锁并启动唯一1200秒heartbeat PID2943536；started+新root snapshot及/proc存在已核，保护规则/停止后不恢复要求保留。下次预计 01:06（Asia/Shanghai），monitor.enabled=true。
+
+G4已完成独立原件收口，13份handoff文件、recipe a58387b01a866ff3a7a8cf2f2d82f155c4af7c5a03cb3bea50218c5fec9b4801、源码/19依赖/角色/工具链/原K3逐件实算匹配，105f精确50a/clean，binary cb5固定。FS04 b353正式接受、da9767仅四个验收文档，checkpoint e6f38ec3…及所列全部report/tool/source/input/commands/旧兼容/lease pins实算通过；正式report4ab1e95a…仍只有K3覆盖FAIL、wholeF1 INC，原首轮失败不改。原FS05/FS06均正常completed、queue为空，满足原最优排程补位。
+
+已按原chat/managed worktree续派FS05（新turn01a2230c-28e2-75a2-ae2f-e9c77d0d827e）和FS06（01a2230c-2aae-7941-88d1-0dd4bb4993df），resume+settings Ultra/default ACK，未创建重复任务。FS05来源预期940f9b已冻、核caller/19依赖/不变K3后实际启动native PID2948909，即时取得heavy；独占新data目录live-50a72e8/k3-001，唯一一次，不自排其他case。FS06同exporter最小Final tuple/pin接线、轻量预期并行；整包CLI等待原锁，source CLI后及时释放fce4供新K3 intake。
+
+FS06精确报告身份问题已由接口协调解开：实读_checker和git diff确认b353→da9767仅四验收文档，允许这唯一pair在本地复算副本仅投影checker.revision。raw复算与原report都保留、双身份显式审计，全部其他JSON逐值逐类型严格相等；code/shared/tool/全部输入pins、clean和精确diff先后验证，不容任意祖先或协议字段忽略。详细增补合同/决定已精确steer送达并获回复。
+
+当前2/5活跃（FS05+FS06）；FS01/FS02/FS03组件可用，FS04等新bundle及UI源码hold释放。主/功能保存Ultra已核；FS05当前内部Verifier6.2-sol/xhigh、Tester6.2-sol/high，default保存ACK与实际子tier不可读限制分列。桌面wait_threads恢复，FS04/05/06新cursor已记录。未见明确off-track，无HALT/用户介入项。后续同版本K1/K2/K4、配对、完整矩阵及固定长跑仍待，不冒称整个feature或F1完成。
+
 ## 2026-11-29T00:23 巡检：G4 短场景封存，已放行 FS04 下一重窗口
 
 先读state/dispatch，6登记ID/cursor紧凑wait_threads仍6s超时，原生delta及收尾最新消息成功。两个原turn继续活跃，其他completed等待；lead Ultra本轮核实，default/内部6.2及服务档核验限制保持。heartbeat进程实见、180s日志持续，无未知/停止/HUMAN_REVIEW聊天操作。
