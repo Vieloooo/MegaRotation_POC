@@ -11,122 +11,25 @@ mod probe;
 #[path = "../src/m1_smoke/force_suite/request.rs"]
 mod request;
 
-use commonware_codec::Encode;
-use commonware_cryptography::{Signer, ed25519::PrivateKey};
+#[path = "common/fs02_fixture.rs"]
+mod fs02_fixture;
+
+use fs02_fixture::{
+    CID, FixtureAuthority, HEAD, PROFILE, RUN, SECOND, config, envelope, identity_key,
+    identity_keys, params, probe_requests, reference, registry,
+};
 use governance::{
     ActionRefs, AuthorityCodec, Config, Delivery, Duty, Effect, Event, Input, Observed,
     ProbeReport, State,
 };
-use poc_types::domain::{
-    Anchor, BlockRef, Cid, Hash32, L1BlockRef, L1Position, Pid, PublicConfig, RegionId,
-    RegistryEntry, RegistryRecord, ReplayIndex, ReplayKind, ReplayPosition,
-};
+use poc_types::domain::{L1Position, RegionId, ReplayIndex, ReplayKind, ReplayPosition};
 use probe::{Reachability, ReplyResult};
-use request::{Inclusion, Payload, PreparedTx, Signature, Stage};
+use request::{Inclusion, Payload, PreparedTx, Stage};
 use sha2::{Digest, Sha256};
 use types::{
-    ClockSample, DeliveredEvent, EspressoTip, EventPoint, FileRef, L1Tip, ProbeReply,
-    SignerObservation, Snapshot, SnapshotComponents, SnapshotScope, SubmissionBudget, TraceOutcome,
+    EventPoint, FileRef, ProbeReply, SignerObservation, Snapshot, SnapshotComponents,
+    SnapshotScope, SubmissionBudget, TraceOutcome,
 };
-
-const RUN: Hash32 = Hash32::new([42; 32]);
-const PROFILE: Hash32 = Hash32::new([17; 32]);
-const HEAD: Hash32 = Hash32::new([1; 32]);
-const CID: Cid = Cid::new(Hash32::new([11; 32]));
-const SECOND: u64 = 1_000_000;
-
-fn reference(path: &str, bytes: &[u8]) -> FileRef {
-    FileRef {
-        path: path.into(),
-        sha256: poc_types::hex(&Sha256::digest(bytes)),
-    }
-}
-
-fn envelope(seq: u64, tick: u64, signer: Option<u8>, raw: FileRef) -> DeliveredEvent {
-    DeliveredEvent {
-        seq,
-        run_id: poc_types::hex(RUN.as_bytes()),
-        event_id: seq,
-        source: "fixture".into(),
-        source_seq: seq,
-        produced_us: tick,
-        delivered_us: tick,
-        recipient: signer.map_or_else(|| "committee".into(), |id| format!("signer{id}")),
-        kind: "fixture".into(),
-        raw_ref: raw,
-        outcome: TraceOutcome::Committed,
-    }
-}
-
-fn config() -> PublicConfig {
-    PublicConfig {
-        chain_id: 31337,
-        rule_version: 1,
-        verifier_version: 1,
-        registry_hash: HEAD,
-        dep_fixture_hash: HEAD,
-        l1_fixture_hash: HEAD,
-        genesis_state_root: HEAD,
-        genesis_native_hash: HEAD,
-        genesis: Anchor {
-            block: BlockRef {
-                height: 0,
-                origin: 0,
-                block_id: HEAD,
-            },
-            timestamp_us: 10 * SECOND,
-        },
-        l2_slot_us: SECOND,
-        l1_genesis_timestamp_us: 0,
-        l1_block_us: 2 * SECOND,
-        t_dep_us: 5 * SECOND,
-        t_drift_us: 15 * SECOND,
-        metadata_window_us: 1_000,
-        byte_limit: 1024,
-    }
-}
-
-fn params(public: &PublicConfig) -> Config<'_> {
-    Config {
-        public,
-        expiry_us: 30 * SECOND,
-        grace_us: 8 * SECOND,
-    }
-}
-
-// The reducer's cryptographic boundary is exercised separately with real M3
-// EIP-712 signatures in test_governance_port.py. These are deterministic fixtures.
-struct FixtureAuthority;
-
-impl AuthorityCodec for FixtureAuthority {
-    fn digest(&self, payload: Payload) -> Result<Hash32, &'static str> {
-        Ok(Hash32::new(
-            Sha256::digest(serde_json::to_vec(&payload).unwrap()).into(),
-        ))
-    }
-    fn sign(&self, signer: u8, payload: Payload) -> Result<Signature, &'static str> {
-        Ok(Signature {
-            signer,
-            address: [signer + 1; 20],
-            digest: self.digest(payload)?,
-            bytes: vec![signer + 1; 65],
-        })
-    }
-    fn verify_signature(&self, payload: Payload, proof: &Signature) -> bool {
-        self.sign(proof.signer, payload).as_ref() == Ok(proof)
-    }
-    fn verify_prepared(
-        &self,
-        payload: Payload,
-        signatures: [&Signature; 2],
-        tx: &PreparedTx,
-    ) -> bool {
-        tx.digest == self.digest(payload).unwrap()
-            && tx.hash == HEAD
-            && tx.raw == [24]
-            && tx.signers == signatures.map(|proof| proof.signer)
-    }
-}
 
 fn step(
     state: &mut State,
@@ -150,38 +53,9 @@ fn step(
         .unwrap()
 }
 
-fn registry() -> RegistryRecord {
-    RegistryRecord {
-        entries: (0..15)
-            .map(|id| RegistryEntry {
-                pid: Pid::new(id).unwrap(),
-                identity_key: PrivateKey::from_seed(303_000 + u64::from(id))
-                    .public_key()
-                    .encode()
-                    .as_ref()
-                    .try_into()
-                    .unwrap(),
-                vote_key: [0; 96],
-                pop: [0; 48],
-            })
-            .collect(),
-    }
-}
-
 fn probe_report(region: u8, round: u64, count: usize, last_delta: i64) -> ProbeReport {
     let region = RegionId::new(region).unwrap();
-    let requests: Vec<_> = (0..5)
-        .map(|i| {
-            probe::challenge(
-                RUN,
-                PROFILE,
-                Pid::new(region.get() * 5 + i).unwrap(),
-                round,
-                0,
-            )
-            .unwrap()
-        })
-        .collect();
+    let requests = probe_requests(region, round).unwrap();
     let replies = requests
         .iter()
         .take(count)
@@ -189,10 +63,7 @@ fn probe_report(region: u8, round: u64, count: usize, last_delta: i64) -> ProbeR
         .map(|(i, request)| ProbeReply {
             pid: request.pid,
             challenge_bytes: request.challenge_bytes.clone(),
-            signature: probe::sign(
-                &PrivateKey::from_seed(303_000 + u64::from(request.pid.get())),
-                request,
-            ),
+            signature: probe::sign(&identity_key(request.pid), request),
             received_us: if i == 3 {
                 request.close_us.checked_add_signed(last_delta).unwrap()
             } else {
@@ -223,7 +94,7 @@ fn receive_probe(
         0,
         report.region,
         report.round,
-        &registry(),
+        &registry(&identity_keys()),
         &bytes,
     );
     state.step(cfg, &FixtureAuthority, event).unwrap()
@@ -243,101 +114,27 @@ fn observation_parts(
     lease_end: u64,
 ) -> (SignerObservation, Observed) {
     let raw = reference("public-observation", b"observation");
-    let espresso = EspressoTip {
+    let (mut shared, mut resolved) = fs02_fixture::observation_parts(
+        envelope(seq, tick, Some(signer), raw.clone()),
+        signer,
         q,
         theta_us,
-        prefix_ref: raw.clone(),
-    };
-    let l1 = L1Tip {
-        block: L1BlockRef {
-            height: 6,
-            hash: HEAD,
+        lease_end,
+        RegionId::new(0).unwrap(),
+    );
+    shared.submission_budget_ref = Some(raw.clone());
+    resolved.budget = Some((
+        raw.clone(),
+        SubmissionBudget {
+            as_of_tick_us: tick,
+            broadcast_by_us: 15 * SECOND + 500_000,
+            inclusion_min_s: 16,
+            inclusion_max_s: 16,
+            valid_until_us: 16 * SECOND,
+            commitment_ref: raw,
         },
-        prefix_ref: raw.clone(),
-    };
-    let pc = ReplayPosition {
-        key_us: theta_us,
-        kind: ReplayKind::Espresso,
-        index: ReplayIndex::Espresso(q),
-    };
-    (
-        SignerObservation {
-            signer_id: signer,
-            delivered_event: envelope(seq, tick, Some(signer), raw.clone()),
-            clock_sample_and_lease_ref: raw.clone(),
-            l1_advertised: Some(l1.clone()),
-            l1_verified: Some(l1),
-            espresso_advertised: Some(espresso.clone()),
-            espresso_verified: Some(espresso),
-            replay_pc: Some(pc),
-            tail_ref: raw.clone(),
-            branch: 0,
-            cid: Some(CID),
-            g_head_ref: raw.clone(),
-            gprime_head_ref: raw.clone(),
-            d_head_ref: raw.clone(),
-            q: Some(q),
-            theta_us: Some(theta_us),
-            x_begin_us: Some(11 * SECOND),
-            x_progress_us: Some(11 * SECOND),
-            probe_round_refs: Vec::new(),
-            history_policy_ref: raw.clone(),
-            submission_budget_ref: Some(raw.clone()),
-            missing: Vec::new(),
-        },
-        Observed {
-            duty: Duty::Next {
-                cid: CID,
-                region: RegionId::new(0).unwrap(),
-                h_min: 1,
-                h_max: 10,
-                assignment_key_us: 0,
-            },
-            next_height: 2,
-            history: Some((
-                HEAD,
-                policy::PolicyBasis {
-                    authorized_mask: 7,
-                    proposer_mask: 7,
-                    active_mask: 7,
-                    order: [0, 1, 2],
-                    floor: 3,
-                },
-            )),
-            on_chain_request: 0,
-            on_chain_seq: 0,
-            public_control_pending: false,
-            resume_reason: false,
-            clock: Some((
-                ClockSample {
-                    run_id: RUN.into_bytes(),
-                    node: u32::from(signer),
-                    incarnation: 1,
-                    clock_domain: [0; 32],
-                    rate_profile: [0; 32],
-                    request_id: seq,
-                    sequence: seq,
-                    as_of_tick_us: tick,
-                    node_time_at_as_of_us: tick as i64,
-                    uncertainty_us: 0,
-                    lease_end_tick_us: lease_end,
-                },
-                tick,
-            )),
-            budget: Some((
-                raw.clone(),
-                SubmissionBudget {
-                    as_of_tick_us: tick,
-                    broadcast_by_us: 15 * SECOND + 500_000,
-                    inclusion_min_s: 16,
-                    inclusion_max_s: 16,
-                    valid_until_us: 16 * SECOND,
-                    commitment_ref: raw,
-                },
-            )),
-            physical: Vec::new(),
-        },
-    )
+    ));
+    (shared, resolved)
 }
 
 fn eligible(state: &mut State, cfg: &Config<'_>) -> Payload {
