@@ -17,14 +17,15 @@ def _committee_codec():
         "m3_committee_codec", scenarios / "m3-auto-force" / "l1.py"
     )
     module = importlib.util.module_from_spec(spec)
-    saved_l1 = sys.modules.pop("l1", None)
+    names = ("l1", "run_anvil", "golden_vectors", "independent_codec")
+    saved_modules = {name: sys.modules.pop(name) for name in names if name in sys.modules}
     saved_path = sys.path[:]
     try:
         spec.loader.exec_module(module)
     finally:
-        sys.modules.pop("l1", None)
-        if saved_l1 is not None:
-            sys.modules["l1"] = saved_l1
+        for name in names:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved_modules)
         sys.path[:] = saved_path
     return module
 
@@ -33,6 +34,16 @@ _m3 = _committee_codec()
 codec = _m3.codec
 
 _REQUEST_FIELDS = {"request_id", "control_seq", "target_beta", "enabled_mask", "order", "signed_floor"}
+_SIGNATURE_FIELDS = {"signer", "address", "digest", "signature", "request"}
+
+
+def _unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate governance journal key {key!r}")
+        result[key] = value
+    return result
 
 
 def _uint(value, bits=64):
@@ -104,13 +115,18 @@ class GovernancePort:
 
     def verify_signature(self, request, row):
         digest = self.request_digest(request)
+        if not isinstance(row, dict) or set(row) != _SIGNATURE_FIELDS:
+            raise ValueError("invalid governance signature fields")
         signer = row["signer"]
+        _check_request(row["request"])
         if (not _uint(signer, 2) or signer >= len(self.committee)
-                or row["request"] != request or row["digest"] != codec.hx(digest)):
+                or row["request"] != request or row["digest"] != codec.hx(digest)
+                or not isinstance(row["signature"], str)):
             raise ValueError("signature is for a different signer or request")
         signature = codec.as_bytes(row["signature"])
         recovered = codec.hx(codec.recover_address(signature, digest))
-        if recovered != row["address"] or recovered != self.committee[signer][0]:
+        if (codec.hx(signature) != row["signature"] or recovered != row["address"]
+                or recovered != self.committee[signer][0]):
             raise ValueError("signature does not recover the registered signer")
         return recovered, signature
 
@@ -142,9 +158,11 @@ class GovernancePort:
         path = self._path(request_id)
         try:
             with path.open() as journal:
-                saved = json.load(journal)
+                saved = json.load(journal, object_pairs_hook=_unique_keys)
         except FileNotFoundError:
             return None
+        if not isinstance(saved, dict) or type(saved.get("version")) is not int or saved["version"] != 1:
+            raise ValueError("invalid durable governance transaction version")
         if saved["request"]["request_id"] != request_id or saved["digest"] != digest:
             raise ValueError("conflicting governance request")
         if saved != self._transaction(saved["request"], saved["signers"], saved["nonce"]):
