@@ -31,3 +31,7 @@
 
 - FS03原owner另获准delivery.rs仅新增从现有私有Plan读取已保留LegacyTerms的只读accessor（若leaf确需）。prepare返回WAIT仍可能已有持久nonce；leaf把真实terms交Hub，不能据WAIT释放/复用nonce。不改原交付算法、Plan生命周期或签名历史，不为getter另建存储。新候选明确标出这项与a952字节的差异，原受验报告不改绑。
 - 原FS02独占F15同键APPLIED最小guard修复及直接回归，冻结合同fs02-applied-samekey.md；新提交按owner消费，FS01不默改组件。当前K4不依赖此边界，仍优先G1/FS03。
+
+## FS06 actual companion格式分支（2026-11-28）
+
+接受FS04 90b65938cd32e3e33b719ea192ffb232335865fe的现有API/字段交接，FS06独占原replay/和web/force-suite路径做单viewer薄适配，合同fs06-actual-companion.md。P2原pin/校验不变，不改FS04 checker/schema或生产模块。上游最终已验checker/报告pins到达前只做格式准备/fixture回归，不宣称真实630已导入验收；到达后同一候选验实际31k分页/首差。真实scopedFAIL与wholeF1 INC分开显示，不生成P2完整coverage。

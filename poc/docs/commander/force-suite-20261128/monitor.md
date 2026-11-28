@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T21:13 巡检：真实h1纵向前缀与FS06格式补位
+
+新009dc2ff8c07ba3442190c181402690b7f7d1517运行已实际开始，目录k4-delivery-009dc2f-1。owner独立读原件确认batch b6/t12成功，13.5 final；d-a/d-b分别13.500250/13.510250执行h1，native块/前态/DEP/Kept/post-root匹配G。batch占nonce1，治理实际nonce2/hash09e783c79cdb43e228dbfbdd685e22e2cfe0bd3c6e65b1794743abc44024ac19在b8/t16 status1、mask2/act26；releaseState原文/Ack head链已核。26.001 APPLIED实际deadline42，来自Expire42/SessionEnd48，保留frontierdigest。本轮现场trace尾为seq13430/τ27.251，新bundle未封存，以上只是已执行前缀，不是完整K4/F1通过；旧630和初始aad不改绑。
+
+FS04独立复核要求补10条pending_actions的payload/proof引用关联，90b65938cd32e3e33b719ea192ffb232335865fe已具名最小修复，最终窄验收仍待。FS06兼容点已由原owner说明并由只读Explorer核对：保留旧P2固定pin/validate_report，按report_version加actual-G1格式分支，现有check_prefix(root)隔离复算严格匹配，scopedFAIL/wholeF1 INC/原件完整性分列，locator归根/字节范围/hash核验。最终companion路径/hash与已验checker/filepins尚未交付，不能从报告自称revision授信。
+
+具体字段接口已经可消费，协调冻结fs06-actual-companion.md并在原正常completed FS06同ID派发最小格式适配，native resume/settings显式Ultra/default ACK，实际新turn01a22248-3900-7af3-9c8d-7cda57e1b2b5 inProgress。只写自有replay/web、共用单viewer，先格式fixture/P2直接回归；真实630导出和31k浏览器验证等最终上游pin，禁止checker/schema改动或新框架。FS04已收到精确依赖要求，最终交付到达立即补位，不空等全部feature。
+
+FS02本地v2期望85d4c256e07a0de1d6bfacaf30fdbbef7ffd7317已冻，新观察候选20ade159a857ce78eda30e481ea6923f04b7b8d4尚未交验收结果；旧b500 guard报告保留。不热换009，当前先让统一K4跑完。
+
+当前FS01/FS02/FS04/FS06四活跃，FS03/FS05等待，未超五job。登记lead保存Ultra/default续派ACK已核，内部6.2角色effort沿任务政策。紧凑wait_threads6s超时后原生快照/queue/steer成功，heartbeat进程存在、持续180s记录，monitor.enabled=true。无明确off-track/HALT证据。
+
 ## 2026-11-28T21:04 巡检：leaf正式交付与同键监视v2
 
 FS03已正常completed，代码17d33a918493a2388ff8e640c87f0c8d05e6428f经独立Verifier与正式Tester同SHA1/1通过，最终文档8f7f270167a0258c0e43c1e9f64e134376e607af。协调读取最终checkpoint并复算Tester JSON hash d5a2e78c00c5ef40b443b61a14244a0939330ec9213ba1c5207fc08a73d7834d一致。四真实reader、WAIT/重复/换报价/reopen terms验证，prepared h1未submit、两个D仍genesis，不能升级K4/F1。该正式封口及pin已交FS01，不再等整feature文档；原FS03释放阶段槽并等待具体缺口。
