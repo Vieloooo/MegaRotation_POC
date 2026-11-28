@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T00:23 巡检：G4 短场景封存，已放行 FS04 下一重窗口
+
+先读state/dispatch，6登记ID/cursor紧凑wait_threads仍6s超时，原生delta及收尾最新消息成功。两个原turn继续活跃，其他completed等待；lead Ultra本轮核实，default/内部6.2及服务档核验限制保持。heartbeat进程实见、180s日志持续，无未知/停止/HUMAN_REVIEW聊天操作。
+
+50a release SUT构建已通过（owner约113s），opt3/overflowchecks=true，binary cb5f37185fa805dc93e657f8ad9af62671e9af5ddc986e5d5fb98d4a88f38905。唯一预登记14s实际短场景fs01/g1/g4-cross-cut-50a72e8-1已COMPLETED/exit0/END_CONDITION，末seq4509/t14；bundle78d9a84dec9a97e2a8d21a1a5aceb40426575045a696215b9f53ed51009093cb，manifest3dc99966c4d420905bf6b1e08e5e0e818a2c15209dcbbf50eaaeaa7a26c9854c协调实算匹配，原release和归档binary均实算cb5。wall63.10s，log maxRSS68760KB只是该命令记录，不推系统并行峰值或K3速度。运行完成不替代跨cut语义验收，正式K3/F1未通过。
+
+actual/process-cleanup.json记录00:19:56、survivors=[]、heavy available、HEAD50a/clean。协调据封包/cleanup向FS04精确原turn放行既定下一重窗口（ACK），仍按原flock，75仅留证；向FS01同原turn通知窗口已交出，只读语义验收/数据盘checkpoint和recipe收尾（ACK）。105f保持精确50a/clean供原FS05后续runner检查，不为交付文档改caller HEAD；若有阻塞先给证据，不改输入追覆盖。
+
+FS04 b353轻量就绪readiness已读：10本地组/9定向检查/12工件，源码/输入/旧Final pins未变，actual_cases_run0/newSUT0/newbuild0，尚无该版正式整包报告。当前明确heavy授权已送达；不将准备记录或6e事实报告替代新同SHA整包核验。正式交付接受后FS06接入，FS05原K3仍排在该有限窗口及G4语义/recipe之后。
+
+当前2/5，无明确off-track、无HALT/需用户介入项；工作未完，monitor.enabled=true。
+
 ## 2026-11-29T00:18 巡检：G4 六项 release 回归通过，安排下一重任务窗口
 
 先读state/dispatch；登记6ID/原cursor的紧凑wait_threads仍6s超时，原生delta成功。原turn/cursor更新，FS01/FS04两活跃、其余completed等待，lead Ultra元数据已核，default及内部6.2模型政策/服务档接口限制沿记录保持。heartbeat进程实见、snapshot/wake exit0。无新建/未知/HUMAN_REVIEW/用户停止聊天恢复。
