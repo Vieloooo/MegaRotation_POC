@@ -1,14 +1,14 @@
 use crate::{
-    Error, Id, Result, hash_parts,
+    Error, Id, Result, WitnessHead, hash_parts,
     native_config::Resolved,
     native_recovery_ledger::{ROOT_PENDING_HEAD, preserve_pending_head},
-    native_wire::{Ack, Grant, Receipt, RecoveredAck, WorkerFrame, worker_frame},
+    native_wire::{Ack, Grant, Receipt, RecoveredAck, WorkerFrame, effect, worker_frame},
     native_wire_support as wire,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -21,6 +21,8 @@ struct Record<'a> {
     previous_record_hash: Id,
     grant: &'a Grant,
     ack: &'a Ack,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    m1_dispatch: Option<&'a M1Dispatch>,
 }
 
 #[derive(Deserialize)]
@@ -30,8 +32,29 @@ struct ParsedRecord {
     previous_record_hash: Id,
     grant: Grant,
     ack: Ack,
+    m1_dispatch: Option<M1Dispatch>,
 }
 const FRAME_LIMIT: usize = 16 * 1024 * 1024;
+
+#[derive(Deserialize, Serialize)]
+struct M1Dispatch {
+    cid: Id,
+    install_hash: Id,
+    frame: Vec<u8>,
+}
+
+/// Created only after a normal M1 terminal Ack and its root head are committed.
+pub(crate) struct M1Terminal {
+    cid: Id,
+    step: u64,
+    witness: WitnessHead,
+}
+
+impl M1Terminal {
+    pub(crate) fn boundary(&self) -> (Id, u64, WitnessHead) {
+        (self.cid, self.step, self.witness)
+    }
+}
 
 pub(crate) struct StepJournal {
     file: File,
@@ -45,6 +68,9 @@ pub(crate) struct StepJournal {
     offset: u64,
     head: Id,
     acks: BTreeMap<u64, (Grant, Ack)>,
+    m1_dispatches: BTreeMap<u64, M1Dispatch>,
+    m1_events: BTreeSet<u64>,
+    m1_terminals: BTreeMap<Id, M1Terminal>,
 }
 fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| Error("native root step filesystem error"))
@@ -73,6 +99,9 @@ impl StepJournal {
             offset: 0,
             head: [0; 32],
             acks: BTreeMap::new(),
+            m1_dispatches: BTreeMap::new(),
+            m1_events: BTreeSet::new(),
+            m1_terminals: BTreeMap::new(),
         };
         journal.sync_head(false)?;
         Ok(journal)
@@ -112,6 +141,9 @@ impl StepJournal {
             offset: 0,
             head: [0; 32],
             acks: BTreeMap::new(),
+            m1_dispatches: BTreeMap::new(),
+            m1_events: BTreeSet::new(),
+            m1_terminals: BTreeMap::new(),
         };
         let bound = journal.bound_head(&bytes[..56]);
         if &bytes[..8] != b"I1SHEAD1" || bytes[56..] != bound {
@@ -256,12 +288,14 @@ impl StepJournal {
             previous_record_hash: parsed.previous_record_hash,
             grant: &parsed.grant,
             ack: &parsed.ack,
+            m1_dispatch: parsed.m1_dispatch.as_ref(),
         })
         .map_err(|_| Error("encode validated root step record"))?;
         let mut expected = config.binding(self.worker);
         expected.incarnation = parsed.grant.binding.as_ref().map_or(0, |b| b.incarnation);
         if canonical != bytes
             || parsed.schema != 1
+            || parsed.m1_dispatch.is_some()
             || Some(parsed.sequence) != self.sequence.checked_add(1)
             || parsed.previous_record_hash != self.head
             || expected.incarnation == 0
@@ -352,7 +386,69 @@ impl StepJournal {
         }
         Ok(None)
     }
-    pub fn commit(&mut self, grant: Grant, mut ack: Ack) -> Result<Ack> {
+    pub(crate) fn cached_m1(&self, grant: &Grant, cid: Id, frame: &[u8]) -> Result<Option<Ack>> {
+        let ack = self.cached(grant)?;
+        if ack.is_some() {
+            if !self.m1_dispatches.get(&grant.logical_step_id).is_some_and(|old| {
+                old.cid == cid && old.frame == frame
+            }) {
+                return Err(Error("altered duplicate M1 dispatch"));
+            }
+        } else if self.m1_events.contains(&grant.event_id) {
+            return Err(Error("duplicate M1 dispatch event"));
+        }
+        Ok(ack)
+    }
+
+    pub(crate) fn m1_terminal(&self, cid: Id) -> Option<&M1Terminal> {
+        self.m1_terminals.get(&cid)
+    }
+
+    pub(crate) fn commit_m1(
+        &mut self, grant: Grant, ack: Ack, cid: Id, install_hash: Id, frame: Vec<u8>,
+    ) -> Result<Ack> {
+        if self.cached_m1(&grant, cid, &frame)?.is_some()
+            || ack.binding != grant.binding
+            || ack.logical_step_id != grant.logical_step_id
+            || ack.event_id != grant.event_id
+            || ack.grant_hash != grant.grant_hash
+        {
+            return Err(Error("invalid M1 Ack commitment"));
+        }
+        let step = grant.logical_step_id;
+        let event = grant.event_id;
+        let terminal = ack.effects.iter().any(|effect| {
+            matches!(&effect.kind, Some(effect::Kind::Lifecycle(value))
+                if value.cid == cid && value.event == "terminated")
+        });
+        let proof = if terminal {
+            let receipt = ack.witness_receipt.as_ref().ok_or(Error("missing M1 terminal witness"))?;
+            let witness = WitnessHead {
+                sequence: receipt.sequence,
+                hash: receipt.hash.as_slice().try_into().map_err(|_| Error("invalid M1 terminal witness"))?,
+            };
+            if self.m1_terminal(cid).is_some() {
+                return Err(Error("invalid M1 terminal transition"));
+            }
+            Some(M1Terminal { cid, step, witness })
+        } else {
+            None
+        };
+        let dispatch = M1Dispatch { cid, install_hash, frame };
+        let ack = self.commit_record(grant, ack, Some(&dispatch))?;
+        self.m1_dispatches.insert(step, dispatch);
+        self.m1_events.insert(event);
+        if let Some(proof) = proof {
+            self.m1_terminals.insert(cid, proof);
+        }
+        Ok(ack)
+    }
+
+    pub fn commit(&mut self, grant: Grant, ack: Ack) -> Result<Ack> {
+        self.commit_record(grant, ack, None)
+    }
+
+    fn commit_record(&mut self, grant: Grant, mut ack: Ack, m1_dispatch: Option<&M1Dispatch>) -> Result<Ack> {
         let sequence = self
             .sequence
             .checked_add(1)
@@ -366,6 +462,7 @@ impl StepJournal {
             previous_record_hash: self.head,
             grant: &grant,
             ack: &ack,
+            m1_dispatch,
         };
         let bytes =
             serde_json::to_vec(&record).map_err(|_| Error("root step record encode failure"))?;

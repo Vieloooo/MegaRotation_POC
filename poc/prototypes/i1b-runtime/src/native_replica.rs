@@ -84,6 +84,9 @@ pub(crate) struct Replica {
     audit: Arc<Mutex<Vec<NetworkAudit>>>,
     sign: Arc<Mutex<Vec<SignAudit>>>,
     prepared_ack: bool,
+    force_suite: bool,
+    force_suite_clock_known: bool,
+    force_suite_terminal: bool,
 }
 #[derive(Serialize)]
 struct ApplicationEvents {
@@ -111,10 +114,23 @@ impl Replica {
             audit: Arc::default(),
             sign: Arc::default(),
             prepared_ack: false,
+            force_suite: false,
+            force_suite_clock_known: false,
+            force_suite_terminal: false,
         })
     }
     pub(crate) fn prepare_normal(&mut self, material: crate::m1_smoke::profile::ReadyMaterial) {
         self.archive.lock().unwrap().prepare_normal(material);
+    }
+    pub(crate) fn prepare_force_suite(&mut self, material: crate::m1_smoke::profile::ReadyMaterial) {
+        self.force_suite = true;
+        self.prepare_normal(material);
+    }
+    pub(crate) fn force_suite_clock_known(&self) -> bool {
+        self.force_suite_clock_known
+    }
+    pub(crate) fn force_suite_can_start(&self) -> bool {
+        self.prepared_ack && self.receive.is_some()
     }
     fn start(&mut self, driver: &mut ControlledDriver) -> Result<()> {
         self.start_engine(driver, None)
@@ -470,6 +486,15 @@ impl Replica {
             .and_then(|input| input.kind.clone())
             .ok_or(Error("empty native grant"))?;
         let cid = self.config.cid;
+        let mut retirement = None;
+        if self.force_suite && !self.force_suite_terminal {
+            retirement = match driver.recovery_local_at(grant.tick_us) {
+                None if self.force_suite_clock_known => Some("ClockUnsafe"),
+                Some(local) if local >= self.config.base.stop => Some("LocalStop"),
+                _ if matches!(&kind, input::Kind::Close(close) if close.cid == cid) => Some("Close"),
+                _ => None,
+            };
+        }
         let (input, action) = match kind {
             input::Kind::RequestSample(_) => (crate::Input::RequestSample, None),
             input::Kind::Sample(sample) => {
@@ -514,6 +539,19 @@ impl Replica {
                     let authority = driver.archive_authority(cid);
                     if self.config.m1_region.is_some() {
                         let local = driver.native_manager_time(cid).ok();
+                        if self.force_suite {
+                            self.force_suite_clock_known |= local.is_some();
+                            if !self.force_suite_terminal
+                                && retirement.is_none()
+                                && local.is_some_and(|local| local >= self.config.base.stop)
+                            {
+                                retirement = Some("LocalStop");
+                            }
+                            if self.force_suite_terminal || retirement.is_some() {
+                                self.archive.lock().unwrap().close();
+                                return Ok(());
+                            }
+                        }
                         self.archive.lock().unwrap().normal_clock(local)?;
                     }
                     match action {
@@ -613,6 +651,7 @@ impl Replica {
                 })),
             });
         }
+        let mut retirement_recorded = false;
         for event in &step.events {
             let kind = match event {
                 Event::SampleRequested { request } => {
@@ -626,6 +665,7 @@ impl Replica {
                 }
                 Event::Retired { cid, reason } => {
                     self.archive.lock().unwrap().close();
+                    retirement_recorded = *cid == self.config.cid;
                     Some(effect::Kind::Lifecycle(Lifecycle {
                         cid: cid.to_vec(),
                         event: "terminated".into(),
@@ -640,6 +680,18 @@ impl Replica {
             };
             if let Some(kind) = kind {
                 effects.push(Effect { kind: Some(kind) });
+            }
+        }
+        if self.force_suite {
+            self.force_suite_terminal |= retirement.is_some() || retirement_recorded;
+            if let Some(reason) = retirement.filter(|_| !retirement_recorded) {
+                effects.push(Effect {
+                    kind: Some(effect::Kind::Lifecycle(Lifecycle {
+                        cid: cid.to_vec(),
+                        event: "terminated".into(),
+                        reason: reason.into(),
+                    })),
+                });
             }
         }
         let mut archive = self.archive.lock().unwrap();

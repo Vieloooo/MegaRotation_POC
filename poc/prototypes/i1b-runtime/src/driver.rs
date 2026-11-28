@@ -559,6 +559,59 @@ impl ControlledDriver {
         Ok(())
     }
 
+    pub(crate) fn switch_m1_witness(
+        &mut self,
+        terminal: &crate::native_step_journal::M1Terminal,
+        policy: WitnessPolicy,
+        path: &std::path::Path,
+    ) -> Result<()> {
+        let (old_cid, step, head) = terminal.boundary();
+        let old = self.witness.as_ref().ok_or(Error("missing old M1 witness"))?;
+        let old_config = &old.policy.seal().config;
+        let next = &policy.seal().config;
+        let io_pending = self.has_io();
+        let inner = self.shared.inner.lock().unwrap();
+        let profile = &inner.clock.profile;
+        if old_config.cid != old_cid
+            || old.ledger.head() != head
+            || step > self.last_grant
+            || next.cid == old_cid
+            || old_config.partition != format!("normal-v1-voter-{}", poc_types::hex(&old_cid))
+            || next.partition != format!("normal-v1-voter-{}", poc_types::hex(&next.cid))
+            || next.run_id != profile.run_id
+            || next.config_hash != profile.config_hash
+            || next.worker != profile.node
+            || next.member != old_config.member
+            || next.generation != profile.incarnation
+            || self.native_creation_layout != commonware_runtime::BlobLayout::V1
+        {
+            return Err(Error("M1 witness switch binding mismatch"));
+        }
+        if self.stopped
+            || self.shared.failed()
+            || io_pending
+            || inner.current.is_some()
+            || inner.permit.is_some()
+            || !inner.actor_routes.is_empty()
+            || !inner.enrolled.is_empty()
+            || !inner.ready.is_empty()
+            || !inner.live.is_empty()
+            || !inner.timers.is_empty()
+            || inner.sessions.values().any(|session| !session.retired)
+            || !self.jobs.is_empty()
+            || !self.sessions.is_empty()
+            || !self.staged_submissions.is_empty()
+        {
+            return Err(Error("M1 witness switch requires quiescence"));
+        }
+        drop(inner);
+        crate::witness_recovery::validate_existing_layout(&self.native_storage_root, &policy)?;
+        let ledger = WitnessLedger::create(path, policy.clone())?;
+        self.shared.inner.lock().unwrap().witness_partition = Some(next.partition.clone());
+        self.witness = Some(WitnessRuntime::new(policy, ledger));
+        Ok(())
+    }
+
     pub(crate) fn configure_recovered_witness(
         &mut self,
         policy: WitnessPolicy,

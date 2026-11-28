@@ -29,6 +29,22 @@ pub fn run_m4_driver(args:&[String])->M1Result<()> {m4::run_driver(args)}
 
 pub fn run(args: &[String]) -> M1Result<()> {
     match args {
+        [mode, seed_flag, seed, output_flag, output]
+            if mode == "--force-suite-two-cid" && seed_flag == "--seed" && seed == "42"
+                && output_flag == "--output" =>
+        {
+            force_suite::runtime::two_cid(PathBuf::from(output), false)
+        }
+        [mode, seed_flag, seed, output_flag, output]
+            if mode == "--force-suite-two-cid-lease" && seed_flag == "--seed" && seed == "42"
+                && output_flag == "--output" =>
+        {
+            force_suite::runtime::two_cid(PathBuf::from(output), true)
+        }
+        [mode, pid, output] if mode == "--force-suite-worker" => {
+            worker::run_force_suite(Pid::new(pid.parse()?)?, PathBuf::from(output))?;
+            Ok(())
+        }
         [mode, pid, output] if matches!(mode.as_str(), "--worker" | "--auto-force-worker") => {
             let pid = Pid::new(pid.parse()?)?;
             worker::run(pid, PathBuf::from(output), mode == "--auto-force-worker")?;
