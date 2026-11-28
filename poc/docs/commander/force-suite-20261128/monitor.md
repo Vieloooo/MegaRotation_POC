@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T23:56 巡检：G4 与封存 K3 checker 继续并行
+
+紧凑 wait_threads（已登记6个ID及原cursor、timeout0）6秒仍超时；原生读取成功，更新各原turn的native cursor，未创建/恢复新聊天。FS01仍G4 turn01a222d3-67b9-7223-bf59-32fc80c48f2e，FS04仍sealed turn01a222d1-f29f-74d0-aff9-d7a05a784f6d；其余正常completed等待，共2活跃。尚无具名代码验收候选，不提前派FS05重放或FS06新页。
+
+FS01本地合同4292ea4已冻，未提交实现目前仅native_application.rs、m1_smoke/profile.rs和hub.rs三个授权文件。四接缝共同修，跨槽沿原work/subject；同CLI独立短场景核cut前正文后的Final/完整交付/发布，官方K3 24.250输入不变。已选release/locked/offline保持overflowchecks，构建与回归串行锁；性能与关键h14/r2均须实跑，不从源码改动推通过。
+
+FS04以同actual_g1 API接封存8585/28fa，当前controls/delivery/final_evidence/intake及一个frozen_delivery模块，未另造case协议。原件准备读到G和两D h0…20、slow b8恢复；认证末批含20/21，必须先验完整frame/cursor再按冻结cut比较。慢端RPC数组空源于缓存，需command原回复联结上游Anvil，不能当缺块或伪造RPC。正式同SHA报告/独立审查仍待。源事实两Authority收录、仅第一已应用、第二54晚于51.510终点；实际零贡献h1/r1与F1 h14/r2未命中分列。
+
+lead保存Ultra已核，两个活跃功能聊天default设置均ACK。直接读取本轮已登记内部角色元数据：两Docer为6.2-astra/high，两Verifier为6.2-sol/xhigh，FS01 Builder/Tester和FS04 Builder为6.2-sol/high；工作树配置default。接口不返回serviceTier；尝试为活跃子agent保存default时返回-32600“direct app-server input is not allowed for multi-agent v2 sub-agents”，未绕过或恢复子线程，不能冒称已核实际子agent服务档。ACK与限制写数据盘latest-default-settings-ack.json。
+
+无明确off-track证据，无HALT/用户介入项。heartbeat进程实见且180s日志继续，monitor.enabled=true；F1四case/矩阵/长跑尚未完成。下一步仍是G4候选窄验后原FS05不改输入重跑K3，FS04封包核验收口后再向FS06供新报告。
+
 ## 2026-11-28T23:45 巡检：首K3完整封存，G4与独立验收接续
 
 原K3已COMPLETED/exit0/END_CONDITION，末seq54447/τ51.510250；bundle8585802f2e424a43d0be0ce0071b5856d205fdb2fd037267e208d0da72addc15、outer28fa6e090e99fa4c2cbf0b7b9d087f90a549047a83f7661b5d8344fe9b7e2d4c协调首读和收尾复算一致。H*=20、gpos00010000000001ca5fc0040000000000000052、freeze marker seq19824/tick30.041、frozenrows5a88a220…保留。FS05独立读件核54447行/66776 ref及frames，h0–h20两D native/父链/postroot/DEP/Kept逐行与冻结G对应并联结实际receipt/DA/N64。墙钟2945.16s；h14/r2关键分支仍未命中，不把exit0/排空当K3通过。数据记录提交8c42d54b252c2a99374368b2d74c5ec9fd854d5b。

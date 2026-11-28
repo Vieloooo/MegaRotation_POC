@@ -13,22 +13,23 @@
     "interval_seconds": 180,
     "mechanism": "local-native-websocket-heartbeat + foreground wait_threads",
     "scope": "registered Force chats only; stop if coordinator interrupted/failed",
-    "transport_error": "compact wait_threads6s timeout; native registered snapshot and precise steering succeeded",
+    "transport_error": "compact wait_threads6s timeout; native registered snapshot successful",
     "resume_condition": null,
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "firstK3sealed8585/outer28fa endpoint51.510/H20,allprocesseslease/heavyreleased; originalFS01G4andFS04sealedintake startedUltra/default; FS05done,noh14coveragePASS",
+    "last_check": "G4 bounded3path implementation andsealedK3 samechecker adapter ongoing;2active; no acceptedcandidate or dispatchfill yet; default ACK leads,rolemodels verified,subagent directtierwrite unsupported",
     "local_interval_seconds": 180,
     "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-28T23:45:48.384993+08:00",
-    "latest_scope_verdict": "noHALT; originalcase/sourceimmutablethroughseal, leaseexplicitlyreleasedbeforenewG4; onlyregisterednormalcompletedcontexts resumed,noinputshifts",
+    "last_check_at": "2026-11-28T23:56:08.641053+08:00",
+    "latest_scope_verdict": "noHALT; sharedprogram/officialfaults preserved; bounded writers; no new/unknown/HUMAN_REVIEW/stopped chat resumed",
     "active_job_count": 2,
     "heartbeat_process_verified": true,
     "heartbeat_last_event": "snapshot",
-    "heartbeat_last_event_at": "2026-11-28T23:45:44.407516+08:00"
+    "heartbeat_last_event_at": "2026-11-28T23:54:45.305329+08:00",
+    "internal_model_verification": "source-first/Verifier/Builder/Tester native thread metadata confirms6.2 rolemodels/efforts; sameworktree configs default; directsubagent settings rejected by interface,no retry/resume; actualtier not exposed"
   },
   "jobs": {
     "FS01": {
@@ -39,14 +40,14 @@
       "phase": "G4-late-entry-and-sparse-physical-chain-repair",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:44:25.822568+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:55:27.459018+08:00",
       "wait_cursor": "1fe633c5-1c31-4951-9955-f374581c92dc:9",
       "candidate_sha": null,
-      "status_evidence": "G4newturnactiveafterFS05explicitlease/lockrelease; oldK3hashesunchanged,newcodeonly",
+      "status_evidence": "same G4 turn active; bounded3path uncommitted code; release chosen with original overflowchecks/lockedoffline, not measured speed or F1 PASS",
       "scope_review": "r2 narrowed snapshot prerequisite; coordinator component freeze accepted",
       "last_message_delivery": "Queued message 01a222d3-67b8-7700-966f-1056d9f23c37 for thread 01a22171-5933-70a3-a912-f927d0c9fc88.",
       "service_tier": "default",
-      "service_tier_verification": "native resume/settings default ACK G4 repair",
+      "service_tier_verification": "native thread/settings/update default ACK this patrol; read API has no serviceTier field",
       "interface_sha": "a0ce12ba328a6a83c39b447d8e84b627b5088609",
       "approved_extra_paths": [
         "poc/prototypes/i1b-runtime/src/driver.rs (minimal quiescent witness switch only)",
@@ -88,9 +89,9 @@
       },
       "native_cursor": {
         "turn_id": "01a222d3-67b9-7223-bf59-32fc80c48f2e",
-        "items_seen": 9,
-        "last_message_id": "msg_0473a8714941f6ab016b0af6a9d02087d0bcbc3c91b40ef4df",
-        "observed_at": "2026-11-28T23:44:25.822568+08:00"
+        "items_seen": 85,
+        "last_message_id": "msg_0473a8714941f6ab016b0af88bee7487d0b807e693ab14cd8d",
+        "observed_at": "2026-11-28T23:55:27.459018+08:00"
       },
       "g1_fix_candidate_sha": "36d980632e7df2db2a8b3b5462587f558ac73cd1",
       "fs03_leaf_handoff_sha": "4ee5bc8256931133ca3ad565ad11fa21b8f14f1d",
@@ -181,7 +182,9 @@
         "followon": "25.5205view2 work gated byproduction; noformedh14 cleared observed",
         "scope": "late-entry selection+paddingprestate+physicalancestry/completedelivery together, notheight-onlypatch",
         "implementation_gate": "FS05 complete/archive andexplicitsourceholdrelease; currentcallerb431clean"
-      }
+      },
+      "g4_local_contract_sha": "4292ea47ead797ee2816b84d8973febeaa981ade",
+      "g4_status": "contract4292 frozen; implementation in only native_application.rs/profile.rs/hub.rs, no accepted code candidate yet; sameCLI short crosscut fixture permitted, officialK3 cut24.250 unchanged"
     },
     "FS02": {
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
@@ -195,7 +198,7 @@
       "service_tier": "default",
       "creation_mechanism": "native thread/start after managed-worktree creation",
       "candidate_sha": null,
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:31:35.518104+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:55:27.459018+08:00",
       "service_tier_verification": "native resume/settings default ACK on samekey task",
       "wait_cursor": "b1facda2-5510-406b-a214-e1ad7e05e95e:2",
       "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
@@ -227,7 +230,7 @@
         "turn_id": "01a22231-c62d-7801-9d3b-2436e2068655",
         "items_seen": 288,
         "last_message_id": "msg_06d3b86b22c0ae80016b0ada6c1ee087d0a297848df47cefee",
-        "observed_at": "2026-11-28T23:31:35.518104+08:00"
+        "observed_at": "2026-11-28T23:55:27.459018+08:00"
       },
       "rule_batch_order_candidate_sha": "305661738c4c079f01cf5d7f09fe92b4e0095b89",
       "rule_batch_order_status": "independent andTester passed7 ordercases/63steps/164authenticated/7proposals;2 default17case outputs byte-identical;10 rejected negatives; all actual controls0",
@@ -261,7 +264,7 @@
       "service_tier": "default",
       "creation_mechanism": "native thread/start after managed-worktree creation",
       "candidate_sha": "a952925fd81caacbc26611cbe2243b381d353c97",
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:31:35.518104+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:55:27.459018+08:00",
       "service_tier_verification": "native resume and settings default ACK for G1 leaf dispatch",
       "wait_cursor": "f9bdaef4-6bd6-4a92-ae2d-e437a6f1c7c3:2",
       "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
@@ -282,7 +285,7 @@
         "turn_id": "01a22229-9366-72d1-b760-85261e389e30",
         "items_seen": 172,
         "last_message_id": "msg_0786289c4c438c68016b0ad0892ac887d0b3223098956d8364",
-        "observed_at": "2026-11-28T23:31:35.518104+08:00"
+        "observed_at": "2026-11-28T23:55:27.459018+08:00"
       },
       "g1_leaf_base_sha": "4ee5bc8256931133ca3ad565ad11fa21b8f14f1d",
       "g1_leaf_contract": "poc/docs/force-suite/fs01/g1-delivery-handoff.md",
@@ -309,20 +312,20 @@
       "phase": "sealed-K3-001-independent-prefix-intake",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:44:25.822568+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:55:27.459018+08:00",
       "wait_cursor": "20a13f61-9769-409d-904f-723fd6a88803:8",
       "candidate_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
       "source_first_sha": "32c8ef5",
-      "status_evidence": "sealedK3newintaketurnactive, exact8585/28fa/51.510/H20 input; no mutableprefixacceptance",
+      "status_evidence": "same sealedK3 turn active; independent preparation reads full G/D0-20/slow b8, final batch includes21 so completeframe beforecut; cachecommand reply binds raw Anvil; formal checker pending",
       "service_tier": "default",
-      "service_tier_verification": "native resume/settings default ACK sealedK3 intake",
+      "service_tier_verification": "native thread/settings/update default ACK this patrol; read API has no serviceTier field",
       "last_message_delivery": "Queued message 01a222d1-f29c-7a62-8e67-9288ec7becad for thread 01a22171-748f-70e0-b3a9-f7ed0d554f1c.",
       "source_expectations_sha": "d8f3745f1d0e1f72cb36bf75501c1bc5589730bf",
       "component_candidate_sha": "1aeb204c78f59636488319768ee0192246b64653",
       "interface_review_sha": "8461b6f3d9fb3b25bd98e2b2ff646fcd01aa9ac9",
       "component_outcome": "PASS_P2_LIGHTWEIGHT_ONLY",
       "feature_complete": false,
-      "f1_status": "INCONCLUSIVE_NOT_EXECUTED",
+      "f1_status": "INCONCLUSIVE_SEALED_K3_CHECK_IN_PROGRESS",
       "tester_checkpoint": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/p2-lightweight/tester-8a4d18f/checkpoint.json",
       "tester_checkpoint_sha256": "104d2d4396208e944f2e092fc0e7b101bff569a18030a7738a42ef0c860a7a9d",
       "resume_condition": "explicitly resumed with real R2 and Inbox samples; G1 full bundle pending",
@@ -335,9 +338,9 @@
       "matrix_dependency": "verified order305/docddd613/new binary046e... and tester manifestc42... delivered; fixed context limits retained, preflight first",
       "native_cursor": {
         "turn_id": "01a222d1-f29f-74d0-aff9-d7a05a784f6d",
-        "items_seen": 17,
-        "last_message_id": "msg_0bb5cc9d8066ebb4016b0af64d28d087d09f6a734e61c6e936",
-        "observed_at": "2026-11-28T23:44:25.822568+08:00"
+        "items_seen": 75,
+        "last_message_id": "msg_0bb5cc9d8066ebb4016b0af8aba62c87d09d9a05963705500a",
+        "observed_at": "2026-11-28T23:55:27.459018+08:00"
       },
       "g1_actual496_intake_candidate_sha": "7c9617e0af69603cc086f12f180277ea2937d26d",
       "g1_actual496_intake_status": "named delivery9e, independent review accepted7c, same-SHA offline tester sealing; result INCONCLUSIVE for old failed496 source",
@@ -422,14 +425,19 @@
         "sha256": "3cef6e65c45e48a8d4ea4bc09eae38a1f4d6fefc04e69a32eb01bbd3977a17dc",
         "bytes": 68899
       },
-      "current_blocker": "awaitK3sealedbundle/outerhash before actualprefix/D/slowreader intake",
+      "current_blocker": "same actual_g1 sealedK3 adapter implementation, then independent sameSHA narrow review/Tester; sealed input already available",
       "k3_prefix_candidate_sha": "9f2a883d9b4f9f9458fa5bc8ad1ea4c3fe6e41da",
       "k3_prefix_status": "9f independent23vectors+sameSHA Tester5groups passed; PREPARATION/INC actualcase0,notliveintake",
       "k3_prefix_preparation_checkpoint": {
         "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/force-suite/independent/g3-k3/checkpoint.json",
         "sha256": "60cdeac773ac4a2d900b4a9fcc19ecaf078bd41fae74cd1b452106b3e2f84ee3"
       },
-      "sealed_k3_contract": "poc/docs/commander/force-suite-20261128/fs04-k3-001-sealed-handoff.md"
+      "sealed_k3_contract": "poc/docs/commander/force-suite-20261128/fs04-k3-001-sealed-handoff.md",
+      "sealed_k3_source_checkpoint": {
+        "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/force-suite/independent/k3-001/checkpoint.json",
+        "sha256": "2bfcfe0735e38e1ccaf298bb821e884c7cee82c683604ce73d6b5e5f4d85e703",
+        "status": "SOURCE_CHECKED_ADAPTER_IN_PROGRESS_NOT_ACCEPTED"
+      }
     },
     "FS05": {
       "thread_id": "01a2219b-2ad5-7191-8515-136464fe99aa",
@@ -443,7 +451,7 @@
       "service_tier": "default",
       "creation_mechanism": "native thread/start after managed-worktree creation",
       "candidate_sha": "88478558e9783f400f01bcfb8208405ff5605f46",
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:44:25.822568+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:55:27.459018+08:00",
       "service_tier_verification": "native resume/settings default ACK actualK3 task",
       "wait_cursor": "44f89f7b-fb09-4f56-bd98-06ea6697a963:1",
       "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
@@ -455,7 +463,7 @@
       },
       "component_outcome": "PASS_PREPARATION_ONLY_55_OF_55",
       "feature_complete": false,
-      "f1_status": "INCONCLUSIVE_NOT_RUN",
+      "f1_status": "INCONCLUSIVE_K3_REQUIRED_COVERAGE_NOT_HIT",
       "checkpoint_path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/checkpoint-d/checkpoint.json",
       "limits": "Byte-only synthetic binary not executed; real materials/CLI/BFT/EVM and all formal cases pending",
       "writer_handoff": "run.py/validate_inputs.py thin G1 binding transferred to FS01; original FS05 writer remains waiting",
@@ -465,7 +473,7 @@
         "turn_id": "01a2229c-cf15-71b3-81e3-37077d2620c7",
         "items_seen": 321,
         "last_message_id": "msg_0f421644d8537226016b0af6beb80487d0b0ac58094cdb7655",
-        "observed_at": "2026-11-28T23:44:25.822568+08:00"
+        "observed_at": "2026-11-28T23:55:27.459018+08:00"
       },
       "current_blocker": "K3criticalh14/r2not-hit; awaitverifiedG4candidate beforefreshunchangedinput replay",
       "live_contract": "poc/docs/commander/force-suite-20261128/fs05-g3-live-k3.md",
@@ -476,7 +484,7 @@
       "latest_dispatched_at": "2026-11-28T22:43:51.723112+08:00",
       "run_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-b431a1e/k3-001",
       "live_k3_key_gap": "B noentityh14 beforestop; actualForceanchorh1/beta1r1/sourceB/targetC; K3criticalcoverage nothit, noinputchange",
-      "live_k3_slow_observation": "27.200 originalb8 backfilled; sameactualpositionh1/C/beta1r1 comparison equal; sealpending",
+      "live_k3_slow_observation": "sealed: 27.200 originalb8 recovery, actualsamepositionh1/C/beta1r1 equal; independentchecker pending, intendedh14/r2 nothit",
       "status_evidence": "normalcompleted,allprocesses/lease/lockreleased; independentreadback G2Dprefixh0-20 matches, noF1PASS",
       "live_progress_tick_us": 48761000,
       "live_progress_seq": 50467,
@@ -521,7 +529,7 @@
       "feature_complete": false,
       "worktree": "/home/jy/.codex/worktrees/23bc/megaroation_poc",
       "setup_completed": true,
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:31:35.518104+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T23:55:27.459018+08:00",
       "service_tier_verification": "native resume/settings default ACK actual companion dispatch",
       "checker_dependency_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
       "last_native_turn_id": "01a22248-3900-7af3-9c8d-7cda57e1b2b5",
@@ -535,7 +543,7 @@
         "turn_id": "01a22248-3900-7af3-9c8d-7cda57e1b2b5",
         "items_seen": 277,
         "last_message_id": "msg_00b70aae479f32e9016b0adb85017c87d0b77df7502938e164",
-        "observed_at": "2026-11-28T23:31:35.518104+08:00"
+        "observed_at": "2026-11-28T23:55:27.459018+08:00"
       },
       "actual_companion_base_sha": "2d60e8709149b9ba4681b0f9bff6fe291628b5fb",
       "actual_companion_branch": "codex/force-fs06-actual-companion",
