@@ -1,0 +1,130 @@
+{
+  "version": "fs04-source-manifest-v1",
+  "baseline_sha": "64cf3edb88275b9bb62c617c7b5c427471b807b1",
+  "fs01_contract_sha": null,
+  "fs01_contract_sha256": null,
+  "integrated_candidate_sha": null,
+  "regional_bft_gitlink": "691cfc14daaa53c1a08cbd87dd3fe0cd60a214e6",
+  "commonware_release": "2026.10.0",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "3951fed890c1f516c1b28e3d71fc23fa9c5b692e876dbd454b66be918290daf3",
+      "bytes": 1926
+    },
+    {
+      "path": "DESIGN.md",
+      "sha256": "e4b93a400cb4da02ddf55f47763062aecbcdb1b81e9a7a9d0fcb28e89801b2f8",
+      "bytes": 632
+    },
+    {
+      "path": "formalization_v10/poc_v2_xuelab_handoff_zh.md",
+      "sha256": "f82c49f19305484ecf7c3a5d1a34eb4c4752db5cfd8fa1b406f2220a681eff05",
+      "bytes": 9060
+    },
+    {
+      "path": "formalization_v10/poc_v2_xuelab_setup_zh.md",
+      "sha256": "a14555319ce66b01474fb033715acd93938fe41b041fa0dbf56062cd5ba93b07",
+      "bytes": 9687
+    },
+    {
+      "path": "formalization_v10/poc_design_zh_v2.md",
+      "sha256": "95868b06d71b170dce84c9ec612beae83c161595520390191130feadd12d88ab",
+      "bytes": 49018
+    },
+    {
+      "path": "formalization_v10/01_l1_authority_zh_v0_1.md",
+      "sha256": "e95c0cbc8c8daa05b9ee60cba342793ebb85d0c9e37afa972f34259676ad84b6",
+      "bytes": 26444
+    },
+    {
+      "path": "formalization_v10/02_session_program_zh_v0_1.md",
+      "sha256": "a8cafc846acffda6b2d08915b9ccc251825c33cf84e776dae94d67611db47eb2",
+      "bytes": 37125
+    },
+    {
+      "path": "formalization_v10/03_session_manager_zh_v0_1.md",
+      "sha256": "dbcc467b6f3f52d7832112217c3caf27de1e09bdda11b9745393aea326fd5954",
+      "bytes": 23824
+    },
+    {
+      "path": "formalization_v10/09_finality_rules_zh_v0_1.md",
+      "sha256": "6922b77e1de0c8eaddde9f08d08d6734ae63844d406f0e6e32438e33ba0dabcc",
+      "bytes": 56015
+    },
+    {
+      "path": "poc/docs/milestones/Force专项测试规范.md",
+      "sha256": "7ea69c1ccce973a7e76d342a46a8250104663eb2458403f12f2dc9a823a72246",
+      "bytes": 28981
+    },
+    {
+      "path": "poc/docs/milestones/多签委员会轮换状态机规范.md",
+      "sha256": "dcc4d9b4180df3aee21b4c43e3c05e085985fd6b258ed9395d37c48c692f9b77",
+      "bytes": 35698
+    },
+    {
+      "path": "poc/docs/milestones/逐例时间线-Force与RESUME.md",
+      "sha256": "1e8c99bffe6d3b1e625aeb5d68a71f5586313974734bf042bcd16bdf157607cc",
+      "bytes": 51799
+    },
+    {
+      "path": "poc/docs/milestones/仿真时间参数与恢复窗口规范.md",
+      "sha256": "7254372888f0c016652335e9b7dc78de813ea43595df30394b249e1fa519b1a7",
+      "bytes": 24424
+    },
+    {
+      "path": "poc/docs/milestones/force-suite/README.md",
+      "sha256": "55a44a552cd5335a0b9b2776e2efa3ebd08355b7b9afae24be98a83a26eb700e",
+      "bytes": 19147
+    },
+    {
+      "path": "poc/docs/milestones/force-suite/FS04-独立oracle与覆盖检查器.md",
+      "sha256": "4f9beb8420e6424499ca966d8e6906dff2c7108f67de68a00c7e78ab7234809b",
+      "bytes": 11629
+    },
+    {
+      "path": "poc/docs/commander/force-suite-20261128/dispatch.md",
+      "sha256": "9423e0ec0a994b508c4f45b76dc13cc85476111caacab5f869adf745022e29e5",
+      "bytes": 4155
+    },
+    {
+      "path": "poc/docs/commander/model-policy-20261128.md",
+      "sha256": "3adc90a05d6c8eb76c5ffd590ab0bbb433825b642906c32ef9c900d620bb6a8a",
+      "bytes": 2042
+    },
+    {
+      "path": "poc/scenarios/force-long-run/make_schedule.py",
+      "sha256": "6fb9c8bae4a78e832ddccff3df3ca3b8f97dc85d088bcdcb46bb336cba5279c5",
+      "bytes": 3156
+    },
+    {
+      "path": "poc/scenarios/force-long-run/seed-20261128.jsonl",
+      "sha256": "952aef95d287132936cba7c02bfbe1cc099f1afe722d43eae6f143a985a4d7c2",
+      "bytes": 4868
+    }
+  ],
+  "status": "SOURCE_ONLY_NOT_SUT_VERIFIED",
+  "external_pinned_sources": [
+    {
+      "source": "regional_BFT_sim:DESIGN.md",
+      "git_revision": "691cfc14daaa53c1a08cbd87dd3fe0cd60a214e6",
+      "sha256": "0749ff8bef9ad18b3794788d9f72c887126f4a2368dcf6adcb8587853eee3eae",
+      "bytes": 26290,
+      "read_method": "read-only git object; no submodule checkout mutation"
+    },
+    {
+      "source": "commonware-utils-2026.10.0/src/faults.rs",
+      "local_path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-utils-2026.10.0/src/faults.rs",
+      "sha256": "f443c640e027d71263cb908fbb8bfd32ccf09d26bad80585f10495179fc2c1f9",
+      "bytes": 11168,
+      "role": "pinned upstream provenance only; not candidate algorithm"
+    },
+    {
+      "source": "commonware-consensus-2026.10.0/src/simplex/mod.rs",
+      "local_path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-consensus-2026.10.0/src/simplex/mod.rs",
+      "sha256": "f2745799e26a93b55fd1aa8178d1252e3a10717eac28a1fcc1f25335bcae829d",
+      "bytes": 433306,
+      "role": "pinned upstream provenance only; not candidate algorithm"
+    }
+  ]
+}
