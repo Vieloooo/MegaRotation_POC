@@ -16,6 +16,7 @@ pub(crate) mod g1_delivery;
 | `G1Delivery::open(...)` | 原合同完整参数；创建两个来源、一个 Delivery、固定 d-a/d-b 两个 D。batcher/certifier/d-a/d-b 均须在真实 driver 配置中独立注册。 |
 | `capture(BatchSourceSide::{Batcher,Certifier}, ...)` | 实际停止的 ChainView/pc/coverage/resumes/rows；只有 Batcher 侧调用 record_g。缺 pc 或 prepare 选中的精确来源位置 WAIT，不读较新 head 代替。 |
 | `prepare(event_seq,tick,batch_cursor,cert_cursor,terms)` | 补两个私有来源引用，原样回 `Option<PreparedBatch>`。不 enqueue、submit 或制造 release_seq。 |
+| `reserved_terms()` | 只读返回原 active plan 的 `Option<LegacyTerms>`；选定后的 WAIT/重复/重开仍为原 terms。None 不等于全局 nonce 报价。 |
 | `observe_inclusion` / `observe_finality` | 分别接原真实 `l1_adapter::Reply`，返回原阶段事件。无 cursor 推进权。 |
 | `reconcile(event_seq,prefix)` | FS01 提供含 genesis 的完整 Batcher sealed 前缀；原方法在对账终态时检查。不要用其他角色的前缀试探来替代此 caller 前提。 |
 | `retrieve_da` / 三个 availability setter | 仅原方法转发；Hub 控制服务和各 reader 的材料到达。 |
@@ -26,9 +27,10 @@ pub(crate) mod g1_delivery;
 每个事件 ID、service command sequence、nonce、释放顺序和总证据出口归 Hub。
 L1/DA 到达必须持续调度两个 reader，不能依赖新的生产心跳。
 
-**nonce 接点待指定 writer：** WAIT 可能已经保留 terms；不要当成 idle 或释放 nonce。
-只读 `reserved_terms` 的最小额外路径提案见 [g1-nonce-proposal.md](g1-nonce-proposal.md)。
-当前 leaf 没有私自读取 active.json 充当生产接口，也没有修改原 delivery 算法。
+**nonce 接点已获明确授权：** WAIT 可能已经保留 terms；不要当成 idle 或释放 nonce。
+`Delivery::reserved_terms` 是对原路径限制的唯一只读例外，leaf 同名转发，命名与范围
+固定于 [g1-nonce-contract.md](g1-nonce-contract.md)。实现仅给原 delivery.rs 增加
+5 行 getter/doc/空行；不改原算法或存储。生产 leaf 不解析私有 active.json。
 
 原 source capture 后的阶段持久化若报基础设施错误，leaf 直接传播，不能假设同实例
 再次 capture 会重发已经消费的行；依照现有 Hub journal/reopen/源重放边界处理。

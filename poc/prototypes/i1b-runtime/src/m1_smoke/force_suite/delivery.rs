@@ -141,6 +141,11 @@ impl Delivery {
         self.da.retrieve(command_id(event_seq, 8)?, hash)
     }
 
+    /// Terms held by the durable active FIFO selection, including while it waits.
+    pub(crate) fn reserved_terms(&self) -> Option<LegacyTerms> {
+        self.plan.as_ref().map(|plan| plan.terms)
+    }
+
     /// Called on a scheduled delivery attempt. The result is a prepared outbox effect for
     /// the host's Grant/Ack. Only the host can add release_seq and release it to the L1 queue.
     pub(crate) fn prepare(

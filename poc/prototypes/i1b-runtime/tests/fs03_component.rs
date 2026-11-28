@@ -713,6 +713,12 @@ fn g1_delivery_leaf() {
     let mut leaf = open();
     let mut eid = 1;
     let tick = SLOT + FINALITY;
+    assert!(
+        leaf.prepare(1, tick, &b_cursor, Some(&c_cursor), terms(2))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(leaf.reserved_terms(), None);
     let a0 = host.read(0, "d-a");
     assert!(matches!(
         leaf.receive_block(DReaderSide::B, &a0, tick, &mut eid),
@@ -775,20 +781,32 @@ fn g1_delivery_leaf() {
     assert_eq!(g_events[0].first, 1);
     assert!(capture(&mut leaf, BatchSourceSide::Batcher, 1, &rows, &mut eid).is_empty());
     assert!(capture(&mut leaf, BatchSourceSide::Certifier, 2, &rows, &mut eid).is_empty());
+    leaf.set_batcher_available(false);
     assert!(matches!(
-        leaf.prepare(1, tick + 2, &c_cursor, Some(&b_cursor), terms(1)),
+        leaf.prepare(2, tick + 2, &b_cursor, Some(&c_cursor), terms(2)),
+        Err(ReadError::Wait(reason)) if reason == "Batcher unavailable"
+    ));
+    assert_eq!(leaf.reserved_terms(), None);
+    leaf.set_batcher_available(true);
+    assert!(matches!(
+        leaf.prepare(3, tick + 2, &c_cursor, Some(&b_cursor), terms(1)),
         Err(ReadError::Reject(_))
     ));
     assert!(matches!(
-        leaf.prepare(2, tick + 2, &b_cursor, Some(&c_cursor), terms(1)),
+        leaf.prepare(4, tick + 2, &b_cursor, Some(&c_cursor), terms(1)),
         Err(ReadError::Wait(reason)) if reason == "exact committed GFR position unavailable"
     ));
-    let plan: Value =
-        serde_json::from_slice(&fs::read(run.join("delivery/active.json")).unwrap()).unwrap();
-    assert_eq!(plan["terms"], json!(terms(1)));
+    assert_eq!(leaf.reserved_terms(), Some(terms(1)));
+    assert_eq!(leaf.reserved_terms(), Some(terms(1)));
+    assert!(matches!(
+        leaf.prepare(5, tick + 2, &b_cursor, Some(&c_cursor), terms(2)),
+        Err(ReadError::Wait(reason)) if reason == "exact committed GFR position unavailable"
+    ));
+    assert_eq!(leaf.reserved_terms(), Some(terms(1)));
 
     drop(leaf);
     let mut leaf = open();
+    assert_eq!(leaf.reserved_terms(), Some(terms(1)));
     assert_eq!(
         capture(&mut leaf, BatchSourceSide::Batcher, 1, &rows, &mut eid),
         g_events
@@ -796,7 +814,7 @@ fn g1_delivery_leaf() {
     assert!(capture(&mut leaf, BatchSourceSide::Certifier, 1, &rows, &mut eid).is_empty());
     assert!(capture(&mut leaf, BatchSourceSide::Certifier, 2, &[], &mut eid).is_empty());
     let prepared = leaf
-        .prepare(3, tick + 3, &b_cursor, Some(&c_cursor), terms(1))
+        .prepare(6, tick + 3, &b_cursor, Some(&c_cursor), terms(2))
         .unwrap()
         .unwrap();
     assert_eq!(batch_range(&run, &prepared), (1, 1));
@@ -814,14 +832,15 @@ fn g1_delivery_leaf() {
             .is_none()
     );
     assert!(matches!(
-        leaf.reconcile(4, &prefix),
+        leaf.reconcile(7, &prefix),
         Err(ReadError::Wait(_))
     ));
 
     drop(leaf);
     let mut leaf = open();
+    assert_eq!(leaf.reserved_terms(), Some(terms(1)));
     let recovered = leaf
-        .prepare(5, tick + 4, &b_cursor, None, terms(2))
+        .prepare(8, tick + 4, &b_cursor, None, terms(2))
         .unwrap()
         .unwrap();
     assert_eq!(recovered, prepared);

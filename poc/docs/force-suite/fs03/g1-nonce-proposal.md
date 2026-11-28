@@ -1,4 +1,7 @@
-# G1 nonce 最小只读依赖提案（待协调指定 writer）
+# G1 nonce 最小只读依赖提案（已批准）
+
+本提案于 c9c1070 先行交付。协调者随后明确授权原 FS03 owner 加只读 getter；
+冻结命名与例外范围见 [g1-nonce-contract.md](g1-nonce-contract.md)。下文保留提案依据。
 
 用户已明确 WAIT 不等于未占 nonce。现有 `Delivery::prepare` 在
 `delivery.rs:167` 起先 `save_plan(Plan { terms, ... })`，随后才可能因 Certifier
@@ -8,7 +11,7 @@ FS01 报告真实保留值。原计划私有，现有公开只读方法不暴露
 
 所需唯一额外生产路径：
 `poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/delivery.rs`。
-请求协调者指定该路径的唯一 writer，新增以下 accessor；本提案不授权 FS03 自行写入。
+原提案请求协调者指定该路径的唯一 writer，新增以下 accessor；随后已获得上述明确授权。
 `LegacyTerms` 是既有 Copy 类型，不引入 DTO、依赖或序列化格式：
 
 ```rust
