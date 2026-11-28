@@ -2,6 +2,8 @@
 
 Contract and input/source pins were frozen at `9477fb2149d43d9156ec91eba59581c9f81345a6` before implementation. The reader is separate from accepted P2 and P3 raw modules/reports; it does not call the fixed12-record R2a adapter. It currently accepts only the sealed496 failed prefix named in `input-bindings.json`.
 
+Bounded independent intake acceptance is at `7c9617e0af69603cc086f12f180277ea2937d26d`;see [review and replay](review-7c9.md). The reader is usable now without a complete K4 run. [Subsequent owner observations](deadline-and-next-inputs.md) keep unsealed630 and static-only305 separate from current verified inputs.
+
 ```sh
 python3 -B poc/verification/force-suite/actual_g1/intake.py \
   --root /mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-prefix-496f09c-1 \
