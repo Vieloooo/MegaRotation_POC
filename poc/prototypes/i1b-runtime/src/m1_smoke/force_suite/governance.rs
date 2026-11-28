@@ -1336,8 +1336,26 @@ impl State {
                     .iter()
                     .filter_map(|state| state.view.as_ref())
                     .filter(|view| view.observation.branch == *branch)
-                    .filter_map(|view| view.observation.replay_pc.as_ref())
-                    .find(|pc| pc.key_us >= *deadline_us);
+                    .find_map(|view| {
+                        let pc = view.observation.replay_pc.as_ref()?;
+                        let reached = if pc.key_us == *deadline_us {
+                            // Same-key L1 controls precede both timers. A resolved
+                            // SessionEnd comes from the reader's selected duty.
+                            match (pc.kind, &pc.index) {
+                                (ReplayKind::Expire, ReplayIndex::Height(height)) => {
+                                    view.duty == Duty::Halt && *height == view.next_height
+                                }
+                                (ReplayKind::SessionEnd, ReplayIndex::Session(session)) => {
+                                    session.beta == *branch && view.duty != Duty::Halt
+                                }
+                                (ReplayKind::Espresso, ReplayIndex::Espresso(_)) => true,
+                                _ => false,
+                            }
+                        } else {
+                            pc.key_us > *deadline_us
+                        };
+                        reached.then_some(pc)
+                    });
                 if let Some(pc) = complete {
                     *recovery = RecoveryState::BudgetExceeded(pc.clone());
                 }
