@@ -4,13 +4,13 @@
 
 ## 在 Hub 内安装
 
-共享路径为 `poc_native_runtime::m1_smoke::force_suite::types`。FS01 在同一 crate 的 `m1_smoke/force_suite/mod.rs` 登记 `governance`、`policy`、`probe`、`request` 四个同级模块，使 Hub 可在 crate 内调用。每次运行以 `State::new(run_id, config_hash)` 建一个治理状态，内含三份独立 signer 状态与一个请求槽。`Config { public, expiry_us, grace_us }` 取本次公开 profile。快速向量和 Hub 共用 `State::step`；受控调用走 `State::reduce(self, &cfg, &codec, event, archive)`，其内部调用同一个 step。[R1 类型](../../../prototypes/i1b-runtime/src/m1_smoke/force_suite/types.rs) · [组件入口](../../../prototypes/i1b-runtime/src/m1_smoke/force_suite/governance.rs)
+共享路径为 `poc_native_runtime::m1_smoke::force_suite::types`。FS01 使用 `pub(crate) mod governance; pub(crate) mod policy; pub(crate) mod probe; pub(crate) mod request;` 在同一 crate 的 `m1_smoke/force_suite/mod.rs` 登记 `governance`、`policy`、`probe`、`request` 四个同级模块，使 Hub 可在 crate 内调用。每次运行以 `State::new(run_id, config_hash)` 建一个治理状态，内含三份独立 signer 状态与一个请求槽。`Config { public, expiry_us, grace_us }` 取本次公开 profile。快速向量和 Hub 共用 `State::step`；受控调用走 `State::reduce(self, &cfg, &codec, event, archive)`，其内部调用同一个 step。[R1 类型](../../../prototypes/i1b-runtime/src/m1_smoke/force_suite/types.rs) · [组件入口](../../../prototypes/i1b-runtime/src/m1_smoke/force_suite/governance.rs)
 
 | 已交付材料 | 构造一个组件事件 |
 | --- | --- |
 | 地区探测 | 对每个固定 pid 用 `probe::challenge(run_id, config_hash, pid, round, origin_us)` 生成 R1 ProbeRequest。RegionPort.probe 由对应身份用注册 Ed25519 私钥在探测域签原 challenge 字节；保留真实收到的 ProbeReply 与 received_us。闭轮时归档 ProbeReport 的 region、round、五份 requests 与 replies 原序；各 signer 按各自收讫顺序调用 `state.probe_event(envelope, signer, origin_us, region, round, &registry, report_bytes)`。函数校验 raw_ref 摘要、挑战及 RegistryRecord.identity_key 并逐份验签。Final 使用单独的区域 BLS 材料。[探测实现](../../../prototypes/i1b-runtime/src/m1_smoke/force_suite/probe.rs) |
 | 公共读者 | `Event::observation(SignerObservation, Observed)` 接受该 signer 的已交付 DTO 和从其引用解出的事实。接线方核验 FileRef 路径、内容、来源与位置，用该读者自己的已验证公共前缀/GFR 得到职责、NoEligiblePlan/source、下一缺高、行政/分支 policy、历史 proposer/floor 与链上号，用已交付 ClockSample 及收到时刻提供钟证据。函数核对 NEXT cid、两组 tip 匹配和 Espresso pc 等条件。只有真正提交的 G physical 追加可形成 Physical，保留 result、native hash、q_avail 与接纳位置。G′ 逐高材料与 D/优先恢复理由取相应读者的真实记录。尚缺的输入保留 missing/None。 |
-| 预算与异步回报 | FS01 逐人交付 `L1Port::submission_budget(signer_id)` 的当前承诺；从本人 submission_budget_ref 解出同一预算并验证 commitment_ref 对应本治理 lane。其余输入走 `Event::delivered(envelope, signer, Input::…)`，包括 Poll、SignDue/Signed、Prepared、Receipt/Removed、Resolution、Delivery、Reload 和存储缺口。收录回报绑定原 hash、规范 block/tx/log 与是否 finalized。Resolution 单独来自 GFR 实际处理的位置与生效结果。 |
+| 预算与异步回报 | FS01 逐人交付 `L1Port::submission_budget(signer_id)` 的当前承诺；用 `Observed.budget = Some((原 SignerObservation.submission_budget_ref.clone(), 从该 FileRef 核验解出的 SubmissionBudget))` 传入；组件要求原引用存在且完全匹配，接线方验证原字节与 commitment_ref 对应本治理 lane。其余输入走 `Event::delivered(envelope, signer, Input::…)`，包括 Poll、SignDue/Signed、Prepared、Receipt/Removed、Resolution、Delivery、Reload 和存储缺口。收录回报绑定原 hash、规范 block/tx/log 与是否 finalized。Resolution 单独来自 GFR 实际处理的位置与生效结果。 |
 
 ## 准备、持久提交与释放
 

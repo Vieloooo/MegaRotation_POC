@@ -230,6 +230,18 @@ fn receive_probe(
 }
 
 fn observation(seq: u64, tick: u64, signer: u8, q: u64, theta_us: u64, lease_end: u64) -> Event {
+    let (shared, resolved) = observation_parts(seq, tick, signer, q, theta_us, lease_end);
+    Event::observation(shared, resolved).unwrap()
+}
+
+fn observation_parts(
+    seq: u64,
+    tick: u64,
+    signer: u8,
+    q: u64,
+    theta_us: u64,
+    lease_end: u64,
+) -> (SignerObservation, Observed) {
     let raw = reference("public-observation", b"observation");
     let espresso = EspressoTip {
         q,
@@ -248,7 +260,7 @@ fn observation(seq: u64, tick: u64, signer: u8, q: u64, theta_us: u64, lease_end
         kind: ReplayKind::Espresso,
         index: ReplayIndex::Espresso(q),
     };
-    Event::observation(
+    (
         SignerObservation {
             signer_id: signer,
             delivered_event: envelope(seq, tick, Some(signer), raw.clone()),
@@ -312,18 +324,20 @@ fn observation(seq: u64, tick: u64, signer: u8, q: u64, theta_us: u64, lease_end
                 },
                 tick,
             )),
-            budget: Some(SubmissionBudget {
-                as_of_tick_us: tick,
-                broadcast_by_us: 15 * SECOND + 500_000,
-                inclusion_min_s: 16,
-                inclusion_max_s: 16,
-                valid_until_us: 16 * SECOND,
-                commitment_ref: raw,
-            }),
+            budget: Some((
+                raw.clone(),
+                SubmissionBudget {
+                    as_of_tick_us: tick,
+                    broadcast_by_us: 15 * SECOND + 500_000,
+                    inclusion_min_s: 16,
+                    inclusion_max_s: 16,
+                    valid_until_us: 16 * SECOND,
+                    commitment_ref: raw,
+                },
+            )),
             physical: Vec::new(),
         },
     )
-    .unwrap()
 }
 
 fn eligible(state: &mut State, cfg: &Config<'_>) -> Payload {
@@ -655,4 +669,355 @@ fn strict_budget_and_administration_checks() {
     let (pending, first) = policy::candidates(basis, 7, None, Some(b)).unwrap();
     assert_eq!(pending.enabled_mask, 3);
     assert_eq!(first, RegionId::new(0).ok());
+}
+
+#[test]
+fn signing_requires_delivered_budget_reference() {
+    let public = config();
+    let cfg = params(&public);
+    for budget_ref in [None, Some(reference("unrelated-budget", b"different"))] {
+        let mut state = State::new(RUN, PROFILE);
+        let reports = probe_report(1, 12, 4, 0);
+        receive_probe(&mut state, &cfg, 1, 12_300_000, 0, &reports);
+        for (seq, theta) in [(2, 13_000_000), (3, 13_500_000), (4, 14_000_000)] {
+            let (mut shared, resolved) = observation_parts(seq, theta, 0, seq, theta, 17 * SECOND);
+            shared.submission_budget_ref = budget_ref.clone();
+            let attempt = state
+                .step(
+                    &cfg,
+                    &FixtureAuthority,
+                    Event::observation(shared, resolved).unwrap(),
+                )
+                .unwrap();
+            assert!(attempt.actions.is_empty());
+            if theta == 14_000_000 {
+                assert_eq!(attempt.decisions[0].reason, "BUDGET_INPUT_MISSING");
+            }
+        }
+    }
+}
+
+#[test]
+fn unsafe_probe_clock_breaks_failure_sequence() {
+    let public = config();
+    let cfg = params(&public);
+    let mut state = State::new(RUN, PROFILE);
+    let first = probe_report(1, 12, 3, 0);
+    assert_eq!(
+        receive_probe(&mut state, &cfg, 1, 12_300_000, 0, &first).probe_log[0].state,
+        Reachability::Suspect
+    );
+    let observed = observation(2, 12_350_000, 0, 2, 12_350_000, 12_400_000);
+    state.step(&cfg, &FixtureAuthority, observed).unwrap();
+    let unsafe_tick = step(&mut state, &cfg, 3, 12_400_000, None, Input::Poll);
+    assert_eq!(unsafe_tick.probe_log[0].state, Reachability::Unknown);
+    assert_eq!(unsafe_tick.decisions[0].reason, "CLOCK_UNSAFE");
+    let missed = probe_report(1, 13, 3, 0);
+    assert_eq!(
+        receive_probe(&mut state, &cfg, 4, 13_300_000, 0, &missed).probe_log[0].state,
+        Reachability::Unknown
+    );
+    state
+        .step(
+            &cfg,
+            &FixtureAuthority,
+            observation(5, 13_350_000, 0, 3, 13_350_000, 17 * SECOND),
+        )
+        .unwrap();
+    let resumed = probe_report(1, 14, 3, 0);
+    let outcome = receive_probe(&mut state, &cfg, 6, 14_300_000, 0, &resumed);
+    assert!(
+        outcome
+            .probe_log
+            .iter()
+            .any(|row| row.state == Reachability::Suspect)
+    );
+    assert!(
+        outcome
+            .probe_log
+            .iter()
+            .all(|row| row.state != Reachability::Unreachable)
+    );
+}
+
+#[test]
+fn prepared_bytes_survive_guard_loss_without_first_broadcast() {
+    let public = config();
+    let cfg = params(&public);
+    let mut state = State::new(RUN, PROFILE);
+    let payload = eligible(&mut state, &cfg);
+    for (seq, signer) in [(11, 0), (12, 1)] {
+        step(
+            &mut state,
+            &cfg,
+            seq,
+            14_010_000,
+            Some(signer),
+            Input::SignDue {
+                request_id: payload.request_id,
+            },
+        );
+    }
+    let tx = PreparedTx {
+        nonce: 1,
+        sender: [9; 20],
+        digest: FixtureAuthority.digest(payload).unwrap(),
+        hash: HEAD,
+        raw: vec![24],
+        signers: [0, 1],
+    };
+    let expired = step(
+        &mut state,
+        &cfg,
+        13,
+        15 * SECOND,
+        None,
+        Input::Prepared {
+            request_id: 1,
+            tx: tx.clone(),
+        },
+    );
+    assert!(expired.actions.is_empty());
+    assert_eq!(expired.reason.as_deref(), Some("PROPOSAL_EXPIRED"));
+    let row = &state.requests.history[&1];
+    assert_eq!(row.prepared, Some(tx));
+    assert!(matches!(row.stage, Stage::Abandoned(_)));
+    assert!(!row.released);
+}
+
+#[test]
+fn an_old_sign_event_redelivered_after_expiry_cannot_release() {
+    let public = config();
+    let cfg = params(&public);
+    let mut state = State::new(RUN, PROFILE);
+    let payload = eligible(&mut state, &cfg);
+    let first = envelope(11, 14_010_000, Some(0), reference("sign", b"sign"));
+    let input = Input::SignDue {
+        request_id: payload.request_id,
+    };
+    let signed = state
+        .step(
+            &cfg,
+            &FixtureAuthority,
+            Event::delivered(first.clone(), Some(0), input.clone()).unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(&signed.actions[..], [Effect::Sign { .. }]));
+    let mut reissued = first;
+    reissued.seq = 12;
+    reissued.delivered_us = 15 * SECOND;
+    reissued.outcome = TraceOutcome::Replay;
+    let replay = state
+        .reduce(
+            &cfg,
+            &FixtureAuthority,
+            Event::delivered(reissued, Some(0), input).unwrap(),
+            |_, _| panic!("expired signature cannot be released by replay"),
+        )
+        .unwrap();
+    assert_eq!(replay.decision_log, signed);
+    assert!(replay.pending_actions.is_empty());
+}
+
+#[test]
+fn pending_recovery_and_halt_use_public_duty() {
+    let public = config();
+    let cfg = params(&public);
+    let r0 = RegionId::new(0).unwrap();
+    for (duty, reachable, expected, mask) in [
+        (
+            Duty::Pending {
+                no_eligible_plan: true,
+                source: Some(r0),
+            },
+            true,
+            "NO_ELIGIBLE_PLAN_RECOVERY",
+            Some(1),
+        ),
+        (
+            Duty::Pending {
+                no_eligible_plan: true,
+                source: None,
+            },
+            true,
+            "NO_ELIGIBLE_PLAN_RECOVERY",
+            Some(1),
+        ),
+        (
+            Duty::Pending {
+                no_eligible_plan: false,
+                source: Some(r0),
+            },
+            true,
+            "NO_ELIGIBLE_BOUNDARY",
+            None,
+        ),
+        (
+            Duty::Pending {
+                no_eligible_plan: true,
+                source: None,
+            },
+            false,
+            "NO_TARGET",
+            None,
+        ),
+        (Duty::Halt, true, "HALT", None),
+    ] {
+        let mut state = State::new(RUN, PROFILE);
+        if reachable {
+            receive_probe(
+                &mut state,
+                &cfg,
+                1,
+                12_300_000,
+                0,
+                &probe_report(0, 12, 4, 0),
+            );
+        }
+        for (seq, theta) in [(2, 12_400_000), (3, 12_500_000), (4, 12_600_000)] {
+            let (mut shared, mut resolved) =
+                observation_parts(seq, theta, 0, seq, theta, 17 * SECOND);
+            shared.cid = None;
+            resolved.duty = duty;
+            let row = state
+                .step(
+                    &cfg,
+                    &FixtureAuthority,
+                    Event::observation(shared, resolved).unwrap(),
+                )
+                .unwrap();
+            if seq == 4 {
+                assert_eq!(row.decisions[0].reason, expected);
+                assert_eq!(
+                    row.actions.first().map(|effect| match effect {
+                        Effect::Propose { payload, .. } => payload.intent.enabled_mask,
+                        _ => panic!("unexpected {effect:?}"),
+                    }),
+                    mask
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ordering_requires_three_distinct_fresh_points_and_live_lease() {
+    let public = config();
+    let cfg = params(&public);
+    let mut state = State::new(RUN, PROFILE);
+    receive_probe(
+        &mut state,
+        &cfg,
+        1,
+        13_300_000,
+        0,
+        &probe_report(1, 13, 4, 0),
+    );
+    for (seq, q, theta, delivery, expected) in [
+        (2, 1, 14_000_000, 14_000_000, "ORDERING_NOT_ADVANCING"),
+        (3, 2, 14_200_000, 14_200_000, "ORDERING_NOT_ADVANCING"),
+        (4, 2, 14_200_000, 14_210_000, "ORDERING_NOT_ADVANCING"),
+        (5, 3, 14_200_000, 14_220_000, "ORDERING_NOT_ADVANCING"),
+        (6, 4, 14_300_000, 14_300_000, "ORDERING_NOT_ADVANCING"),
+        (7, 5, 14_400_000, 14_400_000, "STALL_ELIGIBLE"),
+    ] {
+        let row = state
+            .step(
+                &cfg,
+                &FixtureAuthority,
+                observation(seq, delivery, 0, q, theta, 15_400_002),
+            )
+            .unwrap();
+        assert_eq!(row.decisions[0].reason, expected);
+    }
+    let boundary = step(&mut state, &cfg, 8, 15_400_000, None, Input::Poll);
+    assert_eq!(boundary.decisions[0].reason, "STALL_ELIGIBLE");
+    let stale = step(&mut state, &cfg, 9, 15_400_001, None, Input::Poll);
+    assert_eq!(stale.decisions[0].reason, "ORDERING_STALE");
+    let lease_end = step(&mut state, &cfg, 10, 15_400_002, None, Input::Poll);
+    assert_eq!(lease_end.decisions[0].reason, "CLOCK_UNSAFE");
+
+    let mut future = State::new(RUN, PROFILE);
+    let row = future
+        .step(
+            &cfg,
+            &FixtureAuthority,
+            observation(1, 13_999_999, 0, 1, 14_000_000, 16 * SECOND),
+        )
+        .unwrap();
+    assert_eq!(row.decisions[0].reason, "ORDERING_STALE");
+}
+
+#[test]
+fn mask_expansion_replaces_proposal_and_post_send_contraction_keeps_original() {
+    let public = config();
+    let cfg = params(&public);
+    let mut state = State::new(RUN, PROFILE);
+    let original = eligible(&mut state, &cfg);
+    let c = probe_report(2, 13, 4, 0);
+    let change = receive_probe(&mut state, &cfg, 11, 14_100_000, 0, &c);
+    assert_eq!(change.reason.as_deref(), Some("PAYLOAD_CHANGED"));
+    let [
+        Effect::Propose {
+            payload: expanded, ..
+        },
+    ] = change.actions.as_slice()
+    else {
+        panic!("{change:?}")
+    };
+    assert_eq!(expanded.intent.enabled_mask, 6);
+    assert!(
+        expanded.request_id > original.request_id && expanded.control_seq > original.control_seq
+    );
+    receive_probe(&mut state, &cfg, 12, 14_100_000, 1, &c);
+    for (seq, signer) in [(13, 0), (14, 1)] {
+        step(
+            &mut state,
+            &cfg,
+            seq,
+            14_110_000,
+            Some(signer),
+            Input::SignDue {
+                request_id: expanded.request_id,
+            },
+        );
+    }
+    let tx = PreparedTx {
+        nonce: 1,
+        sender: [9; 20],
+        digest: FixtureAuthority.digest(*expanded).unwrap(),
+        hash: HEAD,
+        raw: vec![24],
+        signers: [0, 1],
+    };
+    let sent = step(
+        &mut state,
+        &cfg,
+        15,
+        14_120_000,
+        None,
+        Input::Prepared {
+            request_id: expanded.request_id,
+            tx: tx.clone(),
+        },
+    );
+    assert!(matches!(&sent.actions[..], [Effect::Submit { .. }]));
+    for (seq, signer) in [(16, 0), (17, 1)] {
+        step(
+            &mut state,
+            &cfg,
+            seq,
+            14_130_000,
+            Some(signer),
+            Input::ProbeUnavailable {
+                region: RegionId::new(2).unwrap(),
+                round: None,
+            },
+        );
+    }
+    let retry = step(&mut state, &cfg, 18, 14_140_000, None, Input::Poll);
+    assert!(
+        matches!(&retry.actions[..], [Effect::Reconcile { tx: raw, payload }] if raw == &tx && payload == expanded)
+    );
+    assert_eq!(state.requests.history.len(), 2);
 }

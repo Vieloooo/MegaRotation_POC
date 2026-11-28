@@ -132,11 +132,18 @@ impl Proposal {
         Ok(true)
     }
 
-    pub fn release(&mut self, tx: PreparedTx) -> Result<(), &'static str> {
-        if self.stage != Stage::Signed
-            || self.released
+    pub fn record_prepared(&mut self, tx: PreparedTx) -> Result<(), &'static str> {
+        if let Some(previous) = &self.prepared {
+            return if previous == &tx {
+                Ok(())
+            } else {
+                Err("CONFLICTING_PREPARED_TRANSACTION")
+            };
+        }
+        if self.released
             || tx.digest != self.digest
             || tx.raw.is_empty()
+            || !matches!(self.stage, Stage::Signed | Stage::Abandoned(_))
         {
             return Err("INVALID_PREPARED_TRANSACTION");
         }
@@ -147,9 +154,16 @@ impl Proposal {
         if a.address >= b.address {
             return Err("INVALID_PREPARED_SIGNATURES");
         }
+        self.prepared = Some(tx);
+        Ok(())
+    }
+
+    pub fn release(&mut self) -> Result<(), &'static str> {
+        if self.stage != Stage::Signed || self.released || self.prepared.is_none() {
+            return Err("INVALID_TRANSACTION_RELEASE");
+        }
         // This state and the pending submit are committed together before the Ack.
         // From that boundary onward an unobserved send is conservatively unknown.
-        self.prepared = Some(tx);
         self.released = true;
         self.stage = Stage::SubmittedUnknown;
         Ok(())
@@ -181,7 +195,7 @@ impl Requests {
                 || row.payload.control_seq > self.last_control_seq
                 || row.proposer >= 3
                 || open != (self.active == Some(*id))
-                || row.prepared.is_some() != row.released
+                || (row.released && row.prepared.is_none())
                 || row.signatures.iter().any(|(signer, proof)| {
                     *signer >= 3
                         || proof.signer != *signer
