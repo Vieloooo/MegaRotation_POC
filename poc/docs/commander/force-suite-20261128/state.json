@@ -18,21 +18,21 @@
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "FS06 active; FS03/FS05 bounded stage deliveries accepted; FS01 R2 complete and G1 authorized; FS02 replay limit closure active",
+    "last_check": "FS06 active; FS01 G1 explicitly resumed after R2 acceptance; FS04 P3 explicitly resumed with real bounded samples; FS03/FS05 waiting integration",
     "local_interval_seconds": 180,
     "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-28T18:39:35.174444+08:00",
+    "last_check_at": "2026-11-28T19:13:15.890771+08:00",
     "latest_scope_verdict": "no substantive off-track finding in bounded source-first read-only review",
-    "active_job_count": 5
+    "active_job_count": 4
   },
   "jobs": {
     "FS01": {
       "thread_id": "01a22171-5933-70a3-a912-f927d0c9fc88",
       "title": "FS01 Force共用接口与运行基础",
       "worktree": "/home/jy/.codex/worktrees/105f/megaroation_poc",
-      "status": "starting",
+      "status": "active",
       "phase": "G1-contract-then-unified-wiring",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
@@ -54,7 +54,9 @@
       "r2_code_sha": "aac7c16760125c2c5e1484364f7fa682fd9d07a0",
       "r2_delivery_sha": "a17c70a66aaa67babf687ee60f948645dc118128",
       "r2_component_outcome": "PASS_BOUNDED_TWO_CID_WORKER",
-      "feature_complete": false
+      "feature_complete": false,
+      "last_native_turn_id": "01a221d3-042e-7eb3-b103-393d57ad93c6",
+      "last_native_turn_status": "inProgress"
     },
     "FS02": {
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
@@ -84,7 +86,9 @@
       "component_candidate_sha": "adf96aa687f737ba36135dd5aecf24de2c13fdc2",
       "delivery_sha": "51510f5e78b4d2f2365151a9c1c053495b62c7ec",
       "feature_complete": false,
-      "limits": "Independent static review accepted; previous independent Rust replay interrupted; close or retain precise limit before formal integration verdict"
+      "limits": "Independent static review accepted; previous independent Rust replay interrupted; close or retain precise limit before formal integration verdict",
+      "last_native_turn_id": "01a221c8-7e8f-74f3-b75f-f9fe15a58c5d",
+      "last_native_turn_status": "completed"
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",
@@ -121,8 +125,8 @@
       "thread_id": "01a22171-748f-70e0-b3a9-f7ed0d554f1c",
       "title": "FS04 Force独立预期与检查器",
       "worktree": "/home/jy/.codex/worktrees/fce4/megaroation_poc",
-      "status": "waiting-real-evidence",
-      "phase": "P2-lightweight-component-accepted; native-codecs-and-real-bundles-pending",
+      "status": "active",
+      "phase": "P3-minimal-raw-codec-locator-preparation",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
       "model_verification": "saved native metadata: gpt-6.1-sol/ultra",
@@ -141,7 +145,10 @@
       "f1_status": "INCONCLUSIVE_NOT_EXECUTED",
       "tester_checkpoint": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/p2-lightweight/tester-8a4d18f/checkpoint.json",
       "tester_checkpoint_sha256": "104d2d4396208e944f2e092fc0e7b101bff569a18030a7738a42ef0c860a7a9d",
-      "resume_condition": "explicit next phase when real traces/decoder interfaces available and a job slot is free"
+      "resume_condition": "explicitly resumed with real R2 and Inbox samples; G1 full bundle pending",
+      "p2_candidate_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
+      "last_native_turn_id": "01a221d8-403c-7453-b54e-f3676646380c",
+      "last_native_turn_status": "inProgress"
     },
     "FS05": {
       "thread_id": "01a2219b-2ad5-7191-8515-136464fe99aa",
@@ -189,7 +196,9 @@
       "setup_completed": true,
       "model_verification": "native saved metadata: gpt-6.1-sol/ultra",
       "service_tier_verification": "explicit CLI default plus native resume/settings default ACK",
-      "checker_dependency_sha": "8a4d18f76c72842ef8f422896682cbb72df85291"
+      "checker_dependency_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
+      "last_native_turn_id": "01a221ba-170f-79d0-9f0d-a96ac523b712",
+      "last_native_turn_status": "completed"
     }
   },
   "component_baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",

@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 六项均已派发，转入统一接线
+
+FS06真实thread ID为 `01a221b7-ef2d-7940-adba-94da973f2b0c`，工作树 `/home/jy/.codex/worktrees/23bc/megaroation_poc`，准确起点 `5b7ea5aa526c03e4a13d0b9539f1bfe63df69a21`。Codex CLI原生 `--worktree` 初始化轮次正常completed、工作树干净；随后核对共同Git目录和HEAD，在同一ID恢复本机服务、设置 `gpt-6.1-sol/ultra` 与default，再通过原生队列正式派发。不存在第二个FS06聊天。正在处理明确测试夹具的4条交付尝试与INCONCLUSIVE报告，正式F1展示仍待真实数据。
+
+FS03-C受验 `a952925fd81caacbc26611cbe2243b381d353c97`、FS05-D `88478558e9783f400f01bcfb8208405ff5605f46` 已正常完成本阶段并进入waiting-integration。FS03真实Anvil/双D有界向量的G是fixture，压力组超过健康40s，不能当服务预算通过；FS05的55项准备探针不代表真实binary执行。FS02受验 `adf96aa687f737ba36135dd5aecf24de2c13fdc2`、文档HEAD `51510f5e78b4d2f2365151a9c1c053495b62c7ec` 已交组件，现仅收尾一次明确中断的独立Rust复放限制：若系用户主动停止不得恢复，纯宿主问题则按原向量做一次最小收尾，不循环扩大测试。
+
+FS01-R2a受验 `aac7c16760125c2c5e1484364f7fa682fd9d07a0`（文档HEAD `a17c70a66aaa67babf687ee60f948645dc118128`）个人票/namespace验签、T1–T6持久边界和8项旧回归通过，原轮次completed/idle。已续派原FS01上下文进入G1，保留原分支后在同一独立managed worktree创建集成分支，先小合同后单writer统一CLI/Hub/治理/L1/连续交付，首条开发smoke优先K4。详见[integration-next.md](integration-next.md)，不是另建完整系统或宣布完整FS01通过。
+
+FS04-P2的阶段槽已实际释放给FS06。随后因真实R2 worker和FS03 Inbox/DA原件已可用，已明确续派原FS04做P3最小codec/locator准备：保留原P2交付不改绑；实际签名、帧/journal、gpos及前缀未闭合前继续INCONCLUSIVE，第一份G1统一bundle到达后尽早补独立判据。当前计划四项活跃（G1、FS02限制收尾、FS04-P3、FS06），FS03/FS05等待集成，未超过五job。
+
+本轮没有发现需要HALT的实质偏离；正常阶段结束不标为用户停止，也不把未闭合事实写成已通过。整个F1和正式K1–K4/长跑仍未执行，monitor.enabled继续为true。
+
 ## FS04 阶段完成与 FS06 补位准备
 
 FS04最终P2提交 `8a4d18f76c72842ef8f422896682cbb72df85291` 已由独立Verifier与最终SHA的Tester完成轻量验收：12组自检、46个CLI样例、19个报告负例均符合预期。Tester检查点SHA-256为 `104d2d4396208e944f2e092fc0e7b101bff569a18030a7738a42ef0c860a7a9d`，协调者已复算匹配，native状态确认该轮completed/idle。FS04转入waiting-real-evidence，完整feature仍未完成，F1仍为INCONCLUSIVE_NOT_EXECUTED；不抢占活跃槽等待未来输入。
