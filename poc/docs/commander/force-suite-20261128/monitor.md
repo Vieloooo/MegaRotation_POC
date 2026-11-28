@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T23:59 巡检：G4 首候选待窄验，封存 K3 适配继续
+
+已先读state/dispatch；紧凑wait_threads使用登记6ID/原cursor仍6s超时，原生delta读取成功，更新原turn cursor。FS01/FS04仍同前两turn活跃，其他四个正常completed等待；没有重复建任务、恢复HUMAN_REVIEW或用户停止聊天。lead6.1-sol/Ultra元数据本轮核实，default沿前轮显式ACK；内部6.2角色核验及服务档接口限制保留，不重试受限子agent写入。
+
+FS01首个G4代码候选f4c791044f191e312a247656ea8ee13c69761672已提交，当前工作树干净。协调核实际commit仅native_application.rs、profile.rs、hub.rs；与b431的累计差异另含已冻本地合同，RegionalBFT gitlink仍691cfc14daaa53c1a08cbd87dd3fe0cd60a214e6。owner报告含5个直接回归目标，独立Verifier复核中，随后Tester按重锁编译/运行。候选尚未接受、无新SUT binary/recipe，不以commit/静态范围检查推K3通过，FS05暂不重放。
+
+FS04 sealedK3原turn仍在同actual_g1适配：原controls/delivery/final_evidence/intake/native与一个frozen_delivery模块，当前无具名代码交付或正式新报告。h0…20完整冻结前缀、各自D输入、原slow b8/完整frame、实际2收录1应用/未来54等检查按冻合同继续；原K3 h14/r2未命中和F1 INCONCLUSIVE不变，FS06暂不补位。
+
+当前2/5活跃；路径核对未见越界或明确off-track，无HALT。heartbeat PID实见、最近snapshot及wake exit0，monitor.enabled=true。下一步仍是G4同SHA窄复核/最小回归/固定releasebinary交付后派原FS05原输入K3；独立封存报告可消费后派原FS06。
+
 ## 2026-11-28T23:56 巡检：G4 与封存 K3 checker 继续并行
 
 紧凑 wait_threads（已登记6个ID及原cursor、timeout0）6秒仍超时；原生读取成功，更新各原turn的native cursor，未创建/恢复新聊天。FS01仍G4 turn01a222d3-67b9-7223-bf59-32fc80c48f2e，FS04仍sealed turn01a222d1-f29f-74d0-aff9-d7a05a784f6d；其余正常completed等待，共2活跃。尚无具名代码验收候选，不提前派FS05重放或FS06新页。
