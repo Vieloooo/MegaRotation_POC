@@ -14,3 +14,7 @@
 ## 2026-11-29T00:48 FS06：仅 provenance 的已批准 revision pair
 
 读取FS04 `_checker()`及git diff后，允许唯一 b353受验代码/da9767当前纯文档HEAD pair 的 checker.revision 显式投影。原始复算与正式report都原样保存，全部代码/shared/Final工具及输入pins、clean和精确四文档差异先后核实；只在复算本地副本投影这一个身份字段，其他完整JSON逐值逐类型相等。页面/审计同时显示raw HEAD和受验revision，禁止任意祖先容错或忽略协议字段。此决定不修改FS04/原报告，不建新checkout/伪装git身份。独立复核和相应最少拒绝负例收口。
+
+## 2026-11-29T01:21 G5：两种早到消息的最小受控接入
+
+根Docer source2ed14790…/pins9284e339…先于实测对照冻结并已实算。已在worker ingress的Pid8必须保留原合格header/body本地首收；Pid9只有Hub custody，后续真实worker交付才可产生first_received。H1允许有界保管/重投原义务，v10不要求通用raw可靠邮箱，不能提前Start、改外部时刻、重标cid或降低4/5。根合同g5-staggered-ingress-minimal-repair.md只授原FS01 native_replica.rs/hub.rs，在triage/独立方案/本地合同后放行唯一writer；超范围先给缺口，不自跑新SUT。FS04仅注册精确新50a sealed输入/来源账本，同checker/API和旧绑定不变。

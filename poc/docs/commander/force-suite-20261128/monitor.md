@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T01:21 二十分钟巡检：50a 正文已修但首 view 三票，G5 窄接续
+
+先读state/dispatch及heartbeat；compact wait_threads已调用但本轮返回空字符串，原生WebSocket对登记6ID增量/新turn读取正常。heartbeat PID2943536实见、1200s snapshot/wake exit0，仍当前协调ID；下次约01:26上海时间。无旧失败协调恢复、未知聊天修改、停止/HUMAN_REVIEW恢复或重复建任务。
+
+FS05唯一50a K3完成，末54511/51.510250、END_CONDITION/exit0、wall685.75s。checkpoint6c1af7d5…列24工件根实算全匹配，bundle128cdf18…/outer2f8305fd…；双D h0…20匹配、已观察服务边界无超界，但独立完整crypto范围不夸大。B24.0075有效Build/outbound h14，首view仅3 distinct notarize，Pid8同tick实际收包先于Start/Enter、Pid9无matching-config被withhold后无原提案重投；26.001仍合法h1/C/β1r1，关键coverage未命中，缺BFT5成功view前提。所有15workers/runner/recorder和caller读件结束、heavy探针可取、显式source lease返还后才续派，原失败两包保持。
+
+根6.2-astra/high来源Docer已独立冻结source-expectations2ed14790ff7743415b82f1db68cf8d76bf2e2127626d048f5f7fd0e3a7f33040、pins9284e3398952e4505c453bb7d2a49935d09e040129d2ecfb4db1d5196f85a174，根两hash实算、native模型/effort已核。其24来源/4证据/4历史blob对照区分worker首收和authority custody，无实现/build/SUT。原FS01新turn01a22323-e0a5-7b50-bb8d-9ceedd4c77d6先只读triage，根随后单独冻结G5最小合同：triage/独立方案/本地合同完成即可唯一Builder只改native_replica/hub，无须空等下轮；保留原first_received/原字节/cid/GrantAck因果/clock/stop/签名历史，不建通用邮箱、不改原输入/故障、不自跑新SUT。需其他共享路径仍先报精确缺口。
+
+FS06 f9f5268eac34fbc7f3184504af1088f2a3aa9c5b已正式完成，原source CLI和唯一provenance投影审计通过并先释fce4；一次真实导出、54447事件/50DOM及raw定位/全部所列事实browser有限复核通过。保留首次脚本漏终点字段的失败和修正后第二次会话，SUT/CLI未重复。delivery39462f99…列22工件根实算匹配，page42057780…，精确代码clean不追加doc HEAD；首b431 K3 coverage FAIL/wholeF1 INC仍原值，不能当新50a结果。当前状态回等待新报告。
+
+原FS04已在hold解除后续派新turn01a22323-e1d0-7280-9f64-fc14066b2d0c验50a包；先冻结来源预期，发现只需精确allowlist/旧冻结账本注册接缝，根已确认仅该已核输入注册、新SHA独立/有限Tester，不放宽任意candidate/协议断言。与G5修复分owner并行。当前仅FS01/FS04两活跃，lead Ultra/default续派ACK、两Verifier6.2-sol/xhigh实际已核；root Docer已完成。无明确off-track，无HALT/用户介入项；F1未完，monitor.enabled=true。
+
 ## 2026-11-29T00:50 接管恢复：按新20分钟排程并行续派 FS05/FS06
 
 用户在当前协调聊天明确要求继续使用subchats推进、每20分钟检查。原协调01a2214d…的最后turn failed，heartbeat按保护于00:30退出，登记state停在00:23；没有恢复旧失败聊天。确认当前真实CODEX_THREAD_ID为01a22305-4ad2-73b0-a9b8-8df98b2542a9后迁移登记/本机helper，核单锁并启动唯一1200秒heartbeat PID2943536；started+新root snapshot及/proc存在已核，保护规则/停止后不恢复要求保留。下次预计 01:06（Asia/Shanghai），monitor.enabled=true。
