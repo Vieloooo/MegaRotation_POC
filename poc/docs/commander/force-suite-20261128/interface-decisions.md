@@ -18,3 +18,7 @@
 ## 2026-11-29T01:21 G5：两种早到消息的最小受控接入
 
 根Docer source2ed14790…/pins9284e339…先于实测对照冻结并已实算。已在worker ingress的Pid8必须保留原合格header/body本地首收；Pid9只有Hub custody，后续真实worker交付才可产生first_received。H1允许有界保管/重投原义务，v10不要求通用raw可靠邮箱，不能提前Start、改外部时刻、重标cid或降低4/5。根合同g5-staggered-ingress-minimal-repair.md只授原FS01 native_replica.rs/hub.rs，在triage/独立方案/本地合同后放行唯一writer；超范围先给缺口，不自跑新SUT。FS04仅注册精确新50a sealed输入/来源账本，同checker/API和旧绑定不变。
+
+## 2026-11-29T01:28 G5 v1.1：追加单一必要 normal application 路径
+
+已核只读triage180d147…/proposalff88231afee2df3f0fd6f23909c6c05a9ebb3d1398e19fcd8934ffcb8f5c0f33，追加native_application.rs给原FS01唯一writer。只补normal共享lane的完整pair-key/原首收、无dispatch-clock fallback与最小HeldLocalReject-vs-content-Invalid分类，不新增case特判/协议、不动legacy/recovery/Certify，不扩H1矩阵。根合同新hashff8e3b5e3d6ede0e1036b53d86798df99e3c6151ef2033e2a1f6b48f506d2d8d，原v1原字节留data；三路径本地合同/独立预期后即可Builder，不再让routine范围确认占下一20分钟周期，新的共享缺口仍须精确报告。

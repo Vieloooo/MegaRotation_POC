@@ -13,30 +13,82 @@
     "interval_seconds": 1200,
     "mechanism": "local-native-websocket-heartbeat1200s + foreground wait_threads",
     "scope": "registered Force chats only; stop if coordinator interrupted/failed",
-    "transport_error": "本轮compact wait_threads返回空字符串；已用原生WebSocket完整读取登记6聊天/新turn，native queue/steer正常。",
+    "transport_error": "compact wait_threads本轮空字符串；原生6登记聊天snapshot/queue/steer正常。",
     "resume_condition": null,
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2943536,
-    "last_check": "50a K3 sealed但仍缺h14/r2：有效正文+3票，24工件已核且lease/heavy释；FS06 f9完成首K3离线页/22工件已核；续派FS01 G5两接缝gated修复与FS04新sealed intake，当前2活跃。",
+    "last_check": "FS01申请的必要第三路径已按证据追加v1.1/精确steer ACK，不再等授权；FS04 b2a报告接受/17pins已核并续派无heavy全矩阵语料准备；305既有49行缺口登记安全集成；2活跃。",
     "local_interval_seconds": 1200,
     "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-29T01:21:50.317899+08:00",
-    "latest_scope_verdict": "有界正常失败/最小修复，不构成BFT活性违例或off-track；无HALT、未恢复HUMAN_REVIEW/用户停止聊天、未重复任务。",
+    "last_check_at": "2026-11-29T01:43:14.040833+08:00",
+    "latest_scope_verdict": "正常接口缺口/有界范围追加与已验test-only组件集成，不是off-track；无HALT、无停止/HUMAN_REVIEW恢复、无重复用户聊天。",
     "active_job_count": 2,
     "heartbeat_process_verified": true,
     "heartbeat_last_event": "wake",
-    "heartbeat_last_event_at": "2026-11-29T01:06:07.402723+08:00",
+    "heartbeat_last_event_at": "2026-11-29T01:26:07.887834+08:00",
     "internal_model_verification": "source-first/Verifier/Builder/Tester native thread metadata confirms6.2 rolemodels/efforts; sameworktree configs default; directsubagent settings rejected by interface,no retry/resume; actualtier not exposed",
     "latest_active_role_model_check": {
-      "at": "2026-11-29T01:21:50.317899+08:00",
-      "FS01_Verifier": "gpt-6.2-sol/xhigh native",
-      "FS04_Verifier": "gpt-6.2-sol/xhigh native",
-      "Root_G5_Docer": "gpt-6.2-astra/high native completed",
-      "lead": "已登记功能lead gpt-6.1-sol/ultra；续派FS01/FS04 default ACK",
-      "tier_limit": "子agent实际服务档未暴露；父保存default/项目配置，未绕过受限写入。"
+      "at": "2026-11-29T01:43:14.040833+08:00",
+      "native_roles": [
+        {
+          "parent": "FS01",
+          "path": "/root/fs01_r_builder",
+          "id": "01a2219a-9fda-75d0-b3c4-c21cd8dcf9db",
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "status": {
+            "type": "active",
+            "activeFlags": []
+          }
+        },
+        {
+          "parent": "FS01",
+          "path": "/root/fs01_r2_tester",
+          "id": "01a221b8-eca4-7252-ae5d-44e6ce1a367b",
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "status": {
+            "type": "active",
+            "activeFlags": []
+          }
+        },
+        {
+          "parent": "FS04",
+          "path": "/root/p2_independent_preparation",
+          "id": "01a2218c-afc1-74c3-99d1-677acbe6ea2e",
+          "model": "gpt-6.2-sol",
+          "effort": "xhigh",
+          "status": {
+            "type": "active",
+            "activeFlags": []
+          }
+        },
+        {
+          "parent": "FS04",
+          "path": "/root/source_contract_review",
+          "id": "01a22172-0dc8-76f0-b043-05937a4becaf",
+          "model": "gpt-6.2-astra",
+          "effort": "high",
+          "status": {
+            "type": "active",
+            "activeFlags": []
+          }
+        },
+        {
+          "parent": "coordinator",
+          "path": "/root/matrix_execution_readiness",
+          "id": "01a22337-321a-72d2-8dc5-27c7b3a268ef",
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "status": {
+            "type": "idle"
+          }
+        }
+      ],
+      "lead": "FS01/FS04保存gpt-6.1-sol/Ultra，FS04本次default ACK；实际子tier字段未暴露，保留配置/ACK和遥测范围区别。"
     },
     "coordinator_recovery": {
       "at": "2026-11-29T00:44:15.215133+08:00",
@@ -45,7 +97,7 @@
       "reason": "用户在当前聊天明确继续管理；原协调failed后heartbeat按保护退出，不恢复原失败聊天。"
     },
     "heartbeat_restarted_at": "2026-11-29T00:46:06.833054+08:00",
-    "next_check_due_at": "2026-11-29T01:26:07.139085+08:00",
+    "next_check_due_at": "2026-11-29T01:46:07.551765+08:00",
     "transport_recovery": "桌面compact wait_threads已恢复，FS04/FS05/FS06新cursor已保存；native queue+WebSocket仍可用。"
   },
   "jobs": {
@@ -54,13 +106,13 @@
       "title": "FS01 Force共用接口与运行基础",
       "worktree": "/home/jy/.codex/worktrees/105f/megaroation_poc",
       "status": "active",
-      "phase": "G5-minimal-ingress-repair-gated-by-triage",
+      "phase": "G5-three-path-minimal-ingress-repair",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:21:50.317899+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:43:14.040833+08:00",
       "wait_cursor": "1fe633c5-1c31-4951-9955-f374581c92dc:9",
       "candidate_sha": null,
-      "status_evidence": "已收到根source2ed147/pins9284及最小实施合同，原turn确认先封存triage/独立方案；此刻未宣称源码修复或新运行通过。",
+      "status_evidence": "已回复接受native_application额外路径、共用normal lane且无case_id/K3分支；当前三路径local合同/预期，尚无新代码候选/运行通过。",
       "scope_review": "r2 narrowed snapshot prerequisite; coordinator component freeze accepted",
       "last_message_delivery": "Queued message 01a22323-e0a3-7203-81bd-e77ca21db91f for thread 01a22171-5933-70a3-a912-f927d0c9fc88.",
       "service_tier": "default",
@@ -82,7 +134,7 @@
       "g1_prefix_bundle": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-prefix-496f09c-1/evidence-bundle.json",
       "g1_prefix_bundle_sha256": "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6",
       "g1_prefix_status": "FAILED/INCONCLUSIVE at tau29.002/seq10358; formal K4 not completed",
-      "current_blocker": "G5 triage/独立方案/本地合同开工门；根已条件授权两文件唯一Builder，之后新SHA有限回归+binary/recipe，不自跑新SUT。",
+      "current_blocker": "最小第三路径已明确授权；冻结三路径本地短合同/独立预期后唯一Builder实施，等待新SHA有限回归/newbinary/recipe。",
       "bootstrap_finding": {
         "source_prefix": "496f09c542291e0e17b264ee293af71ea6d6976b",
         "tx_hash": "0x7e4a0e0f80cf5b6a00fcda3648d62c9fd236d3999dc47e3f782f3b63a5dac612",
@@ -106,9 +158,9 @@
       },
       "native_cursor": {
         "turn_id": "01a22323-e0a5-7b50-bb8d-9ceedd4c77d6",
-        "items_seen": 71,
-        "last_message_id": "msg_0473a8714941f6ab016b0b0c692e9887d0904b91c3307ab6b1",
-        "observed_at": "2026-11-29T01:21:50.317899+08:00"
+        "items_seen": 186,
+        "last_message_id": "msg_0473a8714941f6ab016b0b12473ba887d09d8aebf03465b8b6",
+        "observed_at": "2026-11-29T01:43:14.040833+08:00"
       },
       "g1_fix_candidate_sha": "36d980632e7df2db2a8b3b5462587f558ac73cd1",
       "fs03_leaf_handoff_sha": "4ee5bc8256931133ca3ad565ad11fa21b8f14f1d",
@@ -288,7 +340,19 @@
       "latest_dispatch_contract": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs01-g5-staggered-ingress-triage.md",
       "dispatch_pending_at": "2026-11-29T01:10:39.724492+08:00",
       "g5_implementation_contract": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/g5-staggered-ingress-minimal-repair.md",
-      "g5_gate": "根已冻来源合同并单独授权：先triage/独立方案/本地合同，后两文件唯一writer；超范围先报，无新SUT。"
+      "g5_gate": "根v1.1三runtime路径已明确授权；本地短合同/独立预期后唯一Builder。另有既有305 test-only精确49行受控集成合同，只有候选freeze前且单writer时可收，不得热改。",
+      "g5_implementation_contract_sha256": "ff8e3b5e3d6ede0e1036b53d86798df99e3c6151ef2033e2a1f6b48f506d2d8d",
+      "g5_extra_path_grant": {
+        "at": "2026-11-29T01:28:49.678862+08:00",
+        "path": "poc/prototypes/i1b-runtime/src/native_application.rs",
+        "proposal": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g5-staggered-ingress/attachments/lead/implementation-proposal-v1.md",
+        "proposal_sha256": "ff88231afee2df3f0fd6f23909c6c05a9ebb3d1398e19fcd8934ffcb8f5c0f33",
+        "triage_sha256": "180d147f95e951f414c1300911cca3115c179b02e72f59ae3b5077ffceb8f6f1",
+        "previous_contract_sha256": "05faed481fac60592f27d81294464a3e727fddcac07a22fe193af6b45f6ac116",
+        "new_contract_sha256": "ff8e3b5e3d6ede0e1036b53d86798df99e3c6151ef2033e2a1f6b48f506d2d8d",
+        "scope": "normal共享lane pair receipt/parent_view/无派发钟fallback/最小HeldLocalReject分类；无case特判、无legacy-recovery-Certify改动、新SUT仍待。"
+      },
+      "matrix_carrier_integration_contract": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs01-matrix-carrier-order-integration.md"
     },
     "FS02": {
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
@@ -302,7 +366,7 @@
       "service_tier": "default",
       "creation_mechanism": "native thread/start after managed-worktree creation",
       "candidate_sha": null,
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:21:50.317899+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:43:14.040833+08:00",
       "service_tier_verification": "native resume/settings default ACK on samekey task",
       "wait_cursor": "b1facda2-5510-406b-a214-e1ad7e05e95e:2",
       "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
@@ -334,7 +398,7 @@
         "turn_id": "01a22231-c62d-7801-9d3b-2436e2068655",
         "items_seen": 288,
         "last_message_id": "msg_06d3b86b22c0ae80016b0ada6c1ee087d0a297848df47cefee",
-        "observed_at": "2026-11-29T01:21:50.317899+08:00"
+        "observed_at": "2026-11-29T01:43:14.040833+08:00"
       },
       "rule_batch_order_candidate_sha": "305661738c4c079f01cf5d7f09fe92b4e0095b89",
       "rule_batch_order_status": "independent andTester passed7 ordercases/63steps/164authenticated/7proposals;2 default17case outputs byte-identical;10 rejected negatives; all actual controls0",
@@ -368,7 +432,7 @@
       "service_tier": "default",
       "creation_mechanism": "native thread/start after managed-worktree creation",
       "candidate_sha": "a952925fd81caacbc26611cbe2243b381d353c97",
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:21:50.317899+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:43:14.040833+08:00",
       "service_tier_verification": "native resume and settings default ACK for G1 leaf dispatch",
       "wait_cursor": "f9bdaef4-6bd6-4a92-ae2d-e437a6f1c7c3:2",
       "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
@@ -389,7 +453,7 @@
         "turn_id": "01a22229-9366-72d1-b760-85261e389e30",
         "items_seen": 172,
         "last_message_id": "msg_0786289c4c438c68016b0ad0892ac887d0b3223098956d8364",
-        "observed_at": "2026-11-29T01:21:50.317899+08:00"
+        "observed_at": "2026-11-29T01:43:14.040833+08:00"
       },
       "g1_leaf_base_sha": "4ee5bc8256931133ca3ad565ad11fa21b8f14f1d",
       "g1_leaf_contract": "poc/docs/force-suite/fs01/g1-delivery-handoff.md",
@@ -413,17 +477,17 @@
       "title": "FS04 Force独立预期与检查器",
       "worktree": "/home/jy/.codex/worktrees/fce4/megaroation_poc",
       "status": "active",
-      "phase": "50a-sealed-K3-independent-intake",
+      "phase": "full-matrix-data-only-preparation",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:21:50.317899+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:43:14.040833+08:00",
       "wait_cursor": "ad269710-6f17-4789-95cd-649f1a179d0f:1",
       "candidate_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
       "source_first_sha": "32c8ef5",
-      "status_evidence": "原turn独立source-first已定位新输入仅在allowlist/旧账本绑定被拒；根已明确确认这一个已核sealed输入注册范围，无任意candidate准入/覆盖准则放宽。",
+      "status_evidence": "上轮b2a新50a报告已正式接受/17工件根实算/lease释；原正常completed空queue续派到data-only全矩阵准备，不运行actual carrier/新SUT/编译。",
       "service_tier": "default",
       "service_tier_verification": "本轮resume+settings default ACK",
-      "last_message_delivery": "Queued message 01a22323-e1cf-78d0-aa80-7e8b2f7b7246 for thread 01a22171-748f-70e0-b3a9-f7ed0d554f1c.",
+      "last_message_delivery": "Queued message 01a2233f-322f-7a42-ae6a-8b52ff663a17 for thread 01a22171-748f-70e0-b3a9-f7ed0d554f1c.",
       "source_expectations_sha": "d8f3745f1d0e1f72cb36bf75501c1bc5589730bf",
       "component_candidate_sha": "1aeb204c78f59636488319768ee0192246b64653",
       "interface_review_sha": "8461b6f3d9fb3b25bd98e2b2ff646fcd01aa9ac9",
@@ -434,17 +498,17 @@
       "tester_checkpoint_sha256": "104d2d4396208e944f2e092fc0e7b101bff569a18030a7738a42ef0c860a7a9d",
       "resume_condition": "explicitly resumed with real R2 and Inbox samples; G1 full bundle pending",
       "p2_candidate_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
-      "last_native_turn_id": "01a22323-e1d0-7280-9f64-fc14066b2d0c",
+      "last_native_turn_id": "01a2233f-3231-7972-b5d7-27f52efd2eef",
       "last_native_turn_status": "inProgress",
       "g1_first_prefix_intake": "exact 496f09c failed partial bundle/hash supplied; no 46s or governance/D inference",
       "p3_component_candidate_sha": "c34b31501dde961faa8834bac6f426a992c76f18",
       "p3_seal_sha": "d7d7faf9c04769082bc64ca54cd3c00b51df3947",
       "matrix_dependency": "verified order305/docddd613/new binary046e... and tester manifestc42... delivered; fixed context limits retained, preflight first",
       "native_cursor": {
-        "turn_id": "01a22323-e1d0-7280-9f64-fc14066b2d0c",
-        "items_seen": 64,
-        "last_message_id": "msg_0728b0ab85566461016b0b0cf8847c87d08bf26c92d38041d1",
-        "observed_at": "2026-11-29T01:21:50.317899+08:00"
+        "turn_id": "01a2233f-3231-7972-b5d7-27f52efd2eef",
+        "items_seen": 20,
+        "last_message_id": "msg_0728b0ab85566461016b0b123d288487d0a36ba871d6b9fc20",
+        "observed_at": "2026-11-29T01:43:14.040833+08:00"
       },
       "g1_actual496_intake_candidate_sha": "7c9617e0af69603cc086f12f180277ea2937d26d",
       "g1_actual496_intake_status": "named delivery9e, independent review accepted7c, same-SHA offline tester sealing; result INCONCLUSIVE for old failed496 source",
@@ -488,7 +552,7 @@
         "evidence": "FS06同原turn明确CLI/前后pins通过并释放，后续只读static package。"
       },
       "actual009_contract": "poc/docs/commander/force-suite-20261128/fs04-actual009-handoff.md",
-      "latest_dispatched_at": "2026-11-29T01:11:23.884223+08:00",
+      "latest_dispatched_at": "2026-11-29T01:41:13.945256+08:00",
       "final_crypto_gap": {
         "status": "closed-only009h1:959 sameSHA actualCLI positive+7negatives,independentreview/Tester passed; root6finalartifacthashes matched; fullG/gov/F1 stillINC",
         "problem": "oldhelper hardcodedPoPdomain/fixture registryhash; originalFinal+registeredmemberbytes available",
@@ -529,7 +593,7 @@
         "sha256": "3cef6e65c45e48a8d4ea4bc09eae38a1f4d6fefc04e69a32eb01bbd3977a17dc",
         "bytes": 68899
       },
-      "current_blocker": "50a新包精确allowlist及冻结来源账本注册的最小接缝，保持同API/旧绑定；新具名SHA独立+有限同SHA验证后交正式新报告。",
+      "current_blocker": "复用既有oracle/生成器准备完整语料与分离预期，支持范围/缺入口明确；不执行实际State或新build。",
       "k3_prefix_candidate_sha": "9f2a883d9b4f9f9458fa5bc8ad1ea4c3fe6e41da",
       "k3_prefix_status": "9f independent23vectors+sameSHA Tester5groups passed; PREPARATION/INC actualcase0,notliveintake",
       "k3_prefix_preparation_checkpoint": {
@@ -581,8 +645,16 @@
         "report_sha256": "4ab1e95ab4e21db57253e512316caba971674792bdda9ff13b7a973911b6a79b",
         "coordinator_all_pins_verified": true
       },
-      "latest_dispatch_contract": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs04-g4-k3-sealed-intake.md",
-      "dispatch_pending_at": "2026-11-29T01:10:39.724492+08:00"
+      "latest_dispatch_contract": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs04-full-matrix-input-preparation.md",
+      "dispatch_pending_at": "2026-11-29T01:40:35.247967+08:00",
+      "g4_intake_candidate_sha": "b2a5761a296d0ecb0d6662e3e5bbfe7a3a1332a6",
+      "g4_intake_status": "已独立+同SHA Tester接受；唯一coverage FAIL/wholeF1 INC；源码lease RELEASED",
+      "g4_intake_checkpoint": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/g4-k3-001/checkpoint.json",
+        "sha256": "6b14470af3a3cd7c9cfa411503dbb66b6a54408702b4415e99969f484007081a",
+        "report_sha256": "4bc69a391e1d18872a2f5690b5b98f5ab9ff9e26c9215b0844031b70178ec121",
+        "coordinator_verified_artifacts": 17
+      }
     },
     "FS05": {
       "thread_id": "01a2219b-2ad5-7191-8515-136464fe99aa",
@@ -596,7 +668,7 @@
       "service_tier": "default",
       "creation_mechanism": "native thread/start after managed-worktree creation",
       "candidate_sha": "88478558e9783f400f01bcfb8208405ff5605f46",
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:21:50.317899+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:43:14.040833+08:00",
       "service_tier_verification": "本轮native resume+settings default ACK",
       "wait_cursor": "d21a604e-74ac-4aab-b1a0-fc66f30f560d:1",
       "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
@@ -618,7 +690,7 @@
         "turn_id": "01a2230c-28e2-75a2-ae2f-e9c77d0d827e",
         "items_seen": 120,
         "last_message_id": "msg_0dcdfee038445a0c016b0b09f2818087d0a89339e7e4bc5b90",
-        "observed_at": "2026-11-29T01:21:50.317899+08:00"
+        "observed_at": "2026-11-29T01:43:14.040833+08:00"
       },
       "current_blocker": "h14有效Build但首view仅3票，缺B Final/G；等G5来源合同/最小修复，不自重跑或追加case。",
       "live_contract": "poc/docs/commander/force-suite-20261128/fs05-g3-live-k3.md",
@@ -686,7 +758,7 @@
       "feature_complete": false,
       "worktree": "/home/jy/.codex/worktrees/23bc/megaroation_poc",
       "setup_completed": true,
-      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:21:50.317899+08:00",
+      "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:43:14.040833+08:00",
       "service_tier_verification": "本轮native resume+settings default ACK",
       "checker_dependency_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
       "last_native_turn_id": "01a2230c-2aae-7941-88d1-0dd4bb4993df",
@@ -700,7 +772,7 @@
         "turn_id": "01a2230c-2aae-7941-88d1-0dd4bb4993df",
         "items_seen": 233,
         "last_message_id": "msg_00b70aae479f32e9016b0b0d0547f887d0a15eb5ff0143db8e",
-        "observed_at": "2026-11-29T01:21:50.317899+08:00"
+        "observed_at": "2026-11-29T01:43:14.040833+08:00"
       },
       "actual_companion_base_sha": "2d60e8709149b9ba4681b0f9bff6fe291628b5fb",
       "actual_companion_branch": "codex/force-fs06-actual-companion",
@@ -753,10 +825,10 @@
     "status": "frozen-for-components; integrated-runtime-acceptance-pending"
   },
   "next_actions": [
-    "FS01按已冻G5来源+根合同，完成triage/独立方案门后两文件最小原提案接入修复、同SHA有限测试和新binary/recipe；无新SUT自动授权。",
-    "FS04复用同checker，以新包精确注册接缝完成50a独立intake；原h14/r2失败与真实零贡献合法性分列，不重复构建/旧矩阵。",
-    "G5候选独立接受后再派原FS05不变K3一次；达到正例后同版本K1/K2/K4、规定配对/全矩阵和四case后固定长跑/资源校准。",
-    "FS06本轮首K3离线页已交付，等新报告再补位；继续20分钟监控/max5/单heavy，F1全未完不关闭monitor。"
+    "FS01 v1.1三runtime路径最小G5修复，新SHA独立/有限直接回归、一次release binary/recipe；已验305 test-only补丁仅在安全freeze前受控收入，不扩生产路径。",
+    "FS04复用P1/oracle/生成器做32768基础、六真实label映射、64连续路径的输入和独立预期data-only准备；明确unsupported共同报告入口，actual执行计数0。",
+    "G5候选接受后原FS05不变K3一次；正例达到再同版K1/K2/K4、规定pair/实际全矩阵；四case及资源校准后固定long/pair。",
+    "FS04 b2a新50a报告和FS06首b431离线页已接受，不为相同未命中结果反复导出；等待新测试结果再补位，20分钟/max5/单heavy保持。"
   ],
   "integration_plan": {
     "lead": "FS01 existing context/worktree",
@@ -885,5 +957,20 @@
     "coordinator_two_hashes_verified": true,
     "native_thread_id": "01a22321-1116-7922-96f6-3b4bc0696ca1",
     "native_model_verification": "gpt-6.2-astra/high idle/completed source-only；无build/SUT/源码写入。"
+  },
+  "matrix_execution_readiness": {
+    "agent": "/root/matrix_execution_readiness",
+    "status": "completed readonly/no execution",
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator/matrix-readiness.md",
+    "sha256": "295312c9a3ba584de27a6c98696d2529b6b963a5c95073e555f37b5dda8771dd",
+    "next": "原FS04 data-only完整语料准备；305 test-only补丁由原FS01候选freeze前同owner受控集成；common-report-once入口仍缺。",
+    "preparation_status": "原FS04已续派data-only materialize，full actual matrix仍NOT_RUN",
+    "fixture_order_gap": {
+      "source_commit": "305661738c4c079f01cf5d7f09fe92b4e0095b89",
+      "target": "poc/prototypes/i1b-runtime/tests/fs02_rule_batch.rs",
+      "delta": "341→305精确49行，已有独立/Testered交付；当前统一50a未收。",
+      "gate": "原FS01在G5 freeze前单writer安全集成；若已freeze/build则不碰、回报root。"
+    },
+    "unsupported": "共同报告单次评估无现成入口，预备manifest须BLOCKED；192路径/preflight不算actual full coverage。"
   }
 }

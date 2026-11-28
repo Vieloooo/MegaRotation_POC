@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T01:43 二十分钟巡检：G5 最小第三路径已授权，矩阵语料并行准备
+
+先读state/dispatch、登记6ID/cursor调用compact wait_threads（本轮仍空字符串），原生增量读取及queue/精确steer正常。heartbeat PID2943536实见，1200s snapshot/wake exit0；下一约01:46上海时间。无未知聊天修改、新用户chat、停止/HUMAN_REVIEW恢复。
+
+FS01原turn遵守两文件门，封存triage180d147f…及proposal ff88231a…，独立核实normal application首收仅(view,digest)、note隐读当前clock、Verify缺记录fallback派发钟、本地时间拒绝回native false，无法兑现已冻pair/parent_view首收及HeldLocalReject。根已读证据并追加native_application.rs一个必要路径，root合同v1.1 ff8e3b5e…，原v1 05faed48…原字节留data。精确steer ACK后原FS01已确认：三文件/所有case共用normal lane、无K3或case_id特判，local短合同/独立预期后唯一Builder，不跑新SUT、不动legacy/recovery/Certify或其余guard，不扩H1矩阵。没有将routine范围确认转给用户，也未将正常缺口HALT。
+
+FS04 b2a5761a296d0ecb0d6662e3e5bbfe7a3a1332a6的新50a intake已独立+同SHA Tester正式接受；root checkpoint6b14470a…所列17工件实算匹配，report4bc69a39…、唯一32.777s官方CLI/exit1按预期保留coverage FAIL，其余已列实际h1/r1、freeze/D/slow/controls通过，fullF1 INC/个别票pairing及全G治理缺证不夸大。HEAD b2a/clean、源码lease已释、无旧case重跑或新build。
+
+根只读explorer matrix_execution_readiness（6.2-sol/high）交matrix-readiness.md295312c9…，定位现有P1/事件构造/实际State::step载体与预检；未实现/运行。统一50a包含341及F15但缺已验305 fixture_order单文件49行；192路径标签/40case预检不等于全矩阵，共同报告单次评估仍缺carrier入口。为后续完整F1并行续派原FS04新正常空queue turn，只在data盘复用现有make_case/oracle生成32768基础、6真实label映射/64连续路径及分离预期，实际State/SUT/build/sign/EVM计数0，unsupported明确。
+
+原FS01另收已验test-only组件安全集成合同：仅在G5候选freeze前由同一writer收入341→305精确49行，不并行改index，不改生产；若已freeze/build则保持不动给root待集成状态，不热补。G5 runtime仍三路径，矩阵实际binary以后统一SHA/重锁窗口另排。当前FS01修复和FS04data准备2/5活跃；FS05等新G5，FS06已交首失败页，不追加无必要同结果导出。模型/effort最新native记录在state。无明确off-track，无HALT/需用户介入项，F1未完，monitor.enabled=true。
+
 ## 2026-11-29T01:21 二十分钟巡检：50a 正文已修但首 view 三票，G5 窄接续
 
 先读state/dispatch及heartbeat；compact wait_threads已调用但本轮返回空字符串，原生WebSocket对登记6ID增量/新turn读取正常。heartbeat PID2943536实见、1200s snapshot/wake exit0，仍当前协调ID；下次约01:26上海时间。无旧失败协调恢复、未知聊天修改、停止/HUMAN_REVIEW恢复或重复建任务。

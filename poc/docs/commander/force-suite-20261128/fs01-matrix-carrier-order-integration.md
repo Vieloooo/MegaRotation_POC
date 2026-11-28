@@ -1,0 +1,7 @@
+# FS01：已验 FS02 fixture_order 补丁的受控集成
+
+这是既有FS02组件的test-only集成，不增加G5 runtime算法范围。原载体341341fbff10c333180dd66184e9d9db148d131a，顺序补丁305661738c4c079f01cf5d7f09fe92b4e0095b89，独立及Tester已交7顺序例、旧默认输出字节一致与10拒绝例；305不能代替统一新SHA的实际执行。根只读readiness核实50a含341及F15修复，但fs02_rule_batch.rs仍为341 blob，缺49行fixture_order支持。
+
+原FS01集成owner可在G5候选冻结/构建前，由同一唯一writer安全收入 `poc/prototypes/i1b-runtime/tests/fs02_rule_batch.rs` 的341→305精确49行补丁；不要整文件回退其他后续改动，不改生产State/prober/治理、types、Cargo或schema。对比diff/旧blob确认，仅已验fixture_order的serde/fixture选择，不新造common-report API或扩夹具上下文。本阶段只是让已交标签能力进入同一候选，实际完整矩阵另排。
+
+不能与Builder并行改Git index；由lead协调同一writer处理。若G5候选已冻结或build/执行已开始，先保持版本不动，向根报待集成状态，不中断/热改/另造混合版本。集成时来源合同与rootG5 v1.1并列记录，G5 production仍仅原三文件；候选独立核验要注明附带这一个既有test-only补丁。新候选源码/依赖/binary/recipe需整体固定，实际矩阵binary未来在统一SHA另构建，旧305不可冒充。

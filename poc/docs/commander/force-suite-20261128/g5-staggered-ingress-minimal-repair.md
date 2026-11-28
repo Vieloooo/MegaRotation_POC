@@ -22,3 +22,13 @@
 本任务不自动授权新SUT/改K3输入/额外跨cut场景/矩阵/长跑。具名候选、有限测试、binary/recipe可消费后由协调派原FS05执行不变K3一次，实际核四签Final、完整交付、G接纳、h14/β1r2、slow恢复和完整D前缀。旧G4六回归和跨cut保留原绑定，新版本的实际覆盖须实跑；不保证第一个view必成功、不降低4/5或成功view前提。全F1仍INCONCLUSIVE。
 
 数据盘 `fs01/g5-staggered-ingress/` 保存triage/来源、旧新候选、负例、命令/env/工具链、binary/recipe、锁/进程及限界。lead Ultra/default，内部6.2对应角色effort、Fast关闭；不回滚他人改动、不恢复用户停止/HUMAN_REVIEW任务。
+
+## 2026-11-29 追加最小第三路径（开工前 v1.1）
+
+已读取只读triage（SHA180d147f95e951f414c1300911cca3115c179b02e72f59ae3b5077ffceb8f6f1）及独立接口缺口/lead implementation-proposal-v1.md。原normal receipt仅key(view,digest)、note隐读当前local_now、Verify缺记录fallback到派发钟、时间本地拒绝走native false，无法兑现原冻结D1/D3；不是扩大case集合或恢复框架。原v1原字节已保留到data盘attachments/root/contract-v1-before-third-path.md。
+
+追加原FS01唯一writer路径 `poc/prototypes/i1b-runtime/src/native_application.rs`，仅既有normal profile的通用ingress/Verify分支（供本suite所有case共同使用，不增加case_id/K3专用分支）。允许：在现有CID实例下以epoch/view/parent_view/digest绑定原可证合格header/body pair receipt；接收明确原worker时刻，缺真实配对为WAIT，不暂改时钟、不用Verify派发时钟冒充首收；LOCAL_BUILD仍按真实完整正文形成事件。仅对该normal lane移除dispatch-time fallback。
+
+允许该lane按已有响应/等待机制区分HeldLocalReject（本机弃权或取消/保留responder，不向native发送确定性内容false）与确定性内容Invalid（仍false）；不改legacy/recovery、历史Certify、其他内容/签名/clock/stop guards，不新增协议/schema/ABI或完整H1实现。该lane仍必须在合法Enter之后交原引擎和执行原验证，不能借此制造第4签。
+
+其余两接缝及开工门不变。先把三路径的本地短合同/独立预期冻结，再唯一Builder实施；只跑与新接缝直接相关的D1/D2、first_received跨边界、parent-view不互借、missing配对及本地拒绝不冒native false、受影响G4旧守卫，复用既有harness，不扩完整H1矩阵。新具名SHA独立+有限同SHA Tester、一次release新binary/recipe后交协调；本授权仍不包括新SUT或改变原故障/时刻。再需要其他共享路径仍先给精确缺口。
