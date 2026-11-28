@@ -1,0 +1,77 @@
+{
+  "version": "fs02-independent-v1",
+  "source_commit": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
+  "interface_sha256": "8c2c2fad677a9a30299be489125bd5496d5264f6e5d52be087650acfda967e9b",
+  "component_contract_sha256": "cbf84683634edf7329d6fa016a9cf32eec515e8e49b88c68e6b344fa6f3ee1e8",
+  "profile": {
+    "region_count": 3,
+    "members_per_region": 5,
+    "name": "force-f1-n64-v1",
+    "absolute_us_by_height": [10000000, 1000000],
+    "duty_length_heights": 10,
+    "round_period_us": 1000000,
+    "round_collection_us": 300000,
+    "round_report_limit_us": 100000,
+    "probe_ttl_us": 2300000,
+    "stall_us": 3000000,
+    "order_freshness_us": 1000000,
+    "expire_us": 30000000,
+    "announcement_us": 10000000,
+    "force_remaining_cost_us": 6750000,
+    "proposal_lifetime_us": 1000000,
+    "signers_required": 2
+  },
+  "probe": [
+    {"id":"P01","distinct_valid_counts":[0,1,2,3,4,5],"closed_round_initial_states":["SUSPECT","SUSPECT","SUSPECT","SUSPECT","ONLINE","ONLINE"]},
+    {"id":"P02","initial_valid":3,"round_start_us":1000000,"fourth_reply_us":[999999,1000000,1300000,1300001],"accepted":[false,true,true,false],"fourth_rejected_mutations":["duplicate_pid","other_registered_region","unregistered_pid","wrong_recipient","wrong_run","wrong_config","wrong_region","wrong_round","wrong_nonce","forged_signature"]},
+    {"id":"P03","round_counts":[4,3,3,4],"states":["ONLINE","SUSPECT","UNREACHABLE","ONLINE"]},
+    {"id":"P04","traces":[{"stimuli":[3,"service_failure",3,3],"states":["SUSPECT","UNKNOWN","SUSPECT","UNREACHABLE"]},{"stimuli":[3,"report_missing",3],"states":["SUSPECT","UNKNOWN","SUSPECT"]},{"stimuli":[3,"clock_unsafe",3],"states":["SUSPECT","UNKNOWN","SUSPECT"]},{"stimuli":[3,"reload_unproven_round_gap",3],"states":["SUSPECT","UNKNOWN","SUSPECT"]}]},
+    {"id":"P05","closed_us":1300000,"checks_us":[3599999,3600000,3600001],"states":["ONLINE","ONLINE","UNKNOWN"],"persistent_fault_report_bound_us":2400000,"persistent_recovery_report_bound_us":1400000}
+  ],
+  "public_progress": [
+    {"id":"G01","initial_duty":[1,10],"assignment_key_us":10000000,"progress_us":11000000,"obs_us":[13999999,14000000,14000001],"can_propose":[false,true,true]},
+    {"id":"G02","duty":[1,10],"obs_us":[20999999,21000000],"inside_duty":[true,false],"regular_successor":{"duty":[11,20],"assignment_key_us":20072000,"new_progress_us":21000000}},
+    {"id":"G03","observations":[[10,13500000],[11,13750000],[12,14000000]],"live_after":[false,false,true],"duplicate_tip_adds_point":false,"frozen_then_recover":{"observations":[[13,14000000],[14,14250000],[15,14500000]],"live_after":[false,false,true]},"invalidated_by":["known_public_material_missing","verified_tip_behind_advertised_tip","replay_pc_behind","clock_unsafe","stale_observation"]},
+    {"id":"G04","conservative_age_us":[-1,0,1000000,1000001],"fresh":[false,true,true,false],"lease_end_us":15000000,"clock_valid_at_us":[14999999],"clock_invalid_at_us":[15000000,15000001]},
+    {"id":"G05","traces":[{"incumbent_ping":4,"new_qualified_physical_g":false,"incumbent_progress":"stalled_if_remaining_guards_hold"},{"incumbent_ping":3,"new_qualified_physical_g":true,"incumbent_progress":"refresh"}]},
+    {"id":"G06","initial_progress_us":11000000,"events":["proof_observed","body_without_ancestor","public_complete_unselected","selected_physical_g_at_14000000_public_key_13250000","same_result_replay","unselected_physical","pure_padding","same_key_distinct_physical"],"progress_us_after":[11000000,11000000,11000000,14000000,14000000,14000000,14000000,14000000],"same_event_prioritizes_qualified_progress":true},
+    {"id":"G07","signer_views":[["ready","missing","missing"],["ready","missing","ready"]],"eligible_to_broadcast":[false,true],"force_blocked_by":["halt","live_pending_control","verified_urgent_recovery_reason"]}
+  ],
+  "candidates": [
+    {"id":"C01","tail":"NEXT","incumbent":0,"authorized":7,"enabled":1,"order":[0,1,2],"reply_pairs_r1_r2":[[3,4],[4,5],[3,3]],"expected":[{"mask":4,"target":2},{"mask":6,"target":1},{"reason":"NO_TARGET"}]},
+    {"id":"C02","tail":"NEXT","incumbent":1,"authorized":7,"enabled":2,"order":[0,1,2],"fresh_mask":3,"mask_if_independent_stall":1,"target_if_independent_stall":0,"recovery_alone_new_transactions":0,"withdrawn_authorized_mask":6,"after_withdrawal":"NO_TARGET","unresolved_history":"AUTHORIZATION_UNRESOLVED"},
+    {"id":"C03","tail":"NEXT","incumbent":0,"authorized":7,"enabled":7,"order":[0,2,1],"fresh_mask":7,"proposer_eligible_mask":3,"expected":{"mask":2,"target":1},"both_backups_proposer_eligible":{"mask":6,"target":2}},
+    {"id":"C04","tail":"PENDING","cause":"NoEligiblePlan","source_region":[1,null],"order":[0,1,2],"fresh_authorized_eligible_mask":6,"expected_reason":"NO_ELIGIBLE_PLAN_RECOVERY","expected_targets":[2,1],"expected_masks":[6,6],"sole_candidate_is_source":{"source":1,"mask":2,"target":1}},
+    {"id":"C05","negative_reasons":["no_candidates","missing_history","unproven_published_boundary","missing_budget","halt","invalid_public_sorting"],"expected_broadcasts":0}
+  ],
+  "budget_and_signing": [
+    {"id":"B01","earliest_missing_height":2,"earliest_expiry_us":42000000,"inclusion_max_s":[24,26],"a_max_us":[34000000,36000000],"complete_bound_us":[40750000,42750000],"admitted":[true,false],"comparison_only":{"complete_bound_us":[41999999,42000000,42000001],"admitted":[true,false,false]}},
+    {"id":"B02","as_of_tick_us":14000000,"valid_until_us":15000000,"broadcast_by_us":14500000,"observed_now_us":[13999999,14000000,14000100,15000000],"remaining_to_send_us":[0,500000,500000,0],"admitted":[false,true,false,false],"other_no_signature_cases":["budget_ref_missing","unverified_commitment","inclusion_range_inverted","arithmetic_overflow","new_duty_deadline_missed","changed_latest_budget_at_broadcast"]},
+    {"id":"S01","signature_events":["first_valid","duplicate_identity","wrong_digest","wrong_domain","nonmember","bad_signature","second_valid_distinct_same_payload"],"valid_distinct_count_after":[1,1,1,1,1,1,2],"broadcast_count_after":[0,0,0,0,0,0,1],"threshold_bundle_bytes":130},
+    {"id":"S02","boundary":"before_first_broadcast","withdrawal_triggers":["new_same_duty_physical_g_removes_stall","clock_lease_expiry","lost_budget","unavailable_durable_store","required_input_gap"],"can_release_old_unbroadcast":false,"release_is_after_durable_valid_ack":true,"bounded_submit_us_from_two_eligible":120000}
+  ],
+  "request_and_authority": [
+    {"id":"R01","initially_reserved":[5,8],"database_l1_high_water":[6,8],"age_us":[999999,1000000,1000001],"reused_when_unchanged_and_known_unsent":[true,false,false],"minimum_after_new_reservation":[7,9]},
+    {"id":"R02","events":["one_valid_signer","proposal_expiry","restart","valid_new_observation","receive_old_signature"],"terminal_old_reason":"expired","new_request_both_sequences_higher":true,"old_audit_retained":true,"old_signature_counts_for_new":false},
+    {"id":"R03","phase":"known_unreleased","payload_mutations":["mask_expansion_2_to_6","mask_contraction_6_to_4","target_branch_changed","policy_order_changed","caller_changed","signed_policy_floor_changed"],"new_ids_required":true,"same_payload_unchanged_guards_reuse":true},
+    {"id":"R04","phases":["released","cannot_prove_unreleased"],"later_stimuli":["proposal_expires","target_drops","candidates_expand","sender_changes","restart","lost_reply"],"retain":["request_id","control_seq","digest","raw_tx","tx_hash","nonce","mask","caller"],"second_transaction":false},
+    {"id":"R05","events":["original_submission","original_ack_lost","reload","raw_tx_lookup_missing","sender_retry","ordinary_inclusion","unfinalized_reorg","new_canonical_inclusion"],"old_inclusion_s":16,"new_inclusion_s":18,"first_observed_act_us":26000000,"replacement_act_us":28000000,"raw_identity_count":1,"pre_final_gfr_application_count":0},
+    {"id":"R06","traces":[{"events":["ordinary_revert","canonical_finalized_revert"],"slot_held_after":[true,false]},{"events":["finalized_inclusion","contradicting_finalized_prefix","renewed_valid_force_guards"],"new_controls":0,"committed_history_preserved":true}]},
+    {"id":"R07","complete_states":["APPLIED","NOOP","FAILED"],"durable_completion_releases_slot":true,"new_request_number_higher":true,"prior_request_still_readable":true,"recovery_separate_from_slot":true},
+    {"id":"A01","mode":"actual_authority","submitted_vectors":["one_signature","wrong_domain","nonmember","duplicate","unsorted","high_s_or_invalid_v","altered_policy","legal_threshold","same_request_alternative_legal_threshold","cached_request_bad_signature","same_id_conflicting_payload","new_id_old_sequence"],"acceptance":[false,false,false,false,false,false,false,true,true,false,false,false],"force_record_count":1},
+    {"id":"A02","mode":"actual_public_replay","input_states":["final_l1_no_watermark","watermark_no_full_l1","complete_prefix_no_history","all_inputs_present","same_control_replay"],"outcomes":["WAIT","WAIT","WAIT","APPLIED","REPLAY"],"gfr_application_count":1},
+    {"id":"A03","mode":"actual_public_replay","signature_source":0,"signed_mask":6,"branch_at_signing":0,"branch_before_activation":0,"actual_previous_region":1,"actual_previous_contributes":true,"actual_anchor":14,"act_us":26000000,"expected":{"mask":6,"next_region":2,"beta":1,"r":2,"anchor":14,"window":[20,29]}},
+    {"id":"A04","mode":"actual_public_replay","outcomes":{"stale_branch":"NOOP","halt":"NOOP","next_without_contribution_r":"old_r","pending_r":"saved_boundary_r","same_key":"control_then_expire_then_session_end_then_espresso","only_proof":"WAIT_FIRST_G","qualified_new_physical_g":"RECOVERED"}}
+  ],
+  "snapshot": [
+    {"id":"J01","scope":"governance-replay","suffix_starts_at":"through.seq+1","commit_hash_includes_lf":true,"equal_projection":["region_rounds_and_reachability","last_qualified_progress","each_height_gprime","reserved_ids_and_terminal_history","pending_digest_raw_tx_hash_nonce","activated_historical_policy","first_recovered_block_hash","ordered_effects"],"external_actions_during_replay":0},
+    {"id":"J02","reject":["wrong_scope","wrong_version","wrong_run","wrong_config","wrong_committed_seq","wrong_delivered_tick","wrong_event_digest","missing_required_refs","incomplete_governance_state"],"unproven_round_continuity":"UNKNOWN"}
+  ],
+  "matrix": {
+    "ids_are_not_candidate_inputs": true,
+    "static_identity_masks": 32768,
+    "region_transitions_including_self_loops": 64,
+    "transition_order_modes": ["atomic", "all_permutations_of_changed_regions"],
+    "static_basic_expected": {"normal_qualified_progress_no_force":6144,"choose_r1":4992,"choose_r2":4056,"no_target":17576}
+  }
+}
