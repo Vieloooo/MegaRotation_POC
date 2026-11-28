@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T23:34 巡检：前缀准备收口，原K3仍待D20
+
+FS04准备组件9f2a883d9b4f9f9458fa5bc8ad1ea4c3fe6e41da正常completed，23来源向量/5unit组经独立及同SHA Tester通过。checkpoint60cdeac773ac4a2d900b4a9fcc19ecaf078bd41fae74cd1b452106b3e2f84ee3协调实算一致；状态PREPARATION/INCONCLUSIVE，实际case执行0/liveintake false，不是K3验收。源限制H3完整record digest/wave仍明确，不引入新框架，等sealed包再复用同checker/API接原件。
+
+当前K3仍原native进程、b431/438及冻结输入。最新owner48.511s已见finalizedInbox b23，现场tail seq50467/τ48.761；D至少h15原件已核，仍需h0…H*=20完整排空。原件保留第二笔链上Force b22/act54，截至当前只b8在GFR应用；收录/激活次数分列，不把重复queue当控制，也不抹掉第二笔。关键h14/β1r2未命中继续保留，不能用其他有效事实替代。
+
+G4合同已就绪，但源码lease仍live，原FS01不派写入/构建，105f应保持b431/clean直到FS05 runner/归档结束。正常等待必要D前缀不HALT，也不为释放lease热停止或改输入。
+
+本轮仅FS05实跑一项活跃；FS01等sourcelease，FS04等sealed，其他阶段等待。状态/cursor/Ultra保存配置更新，default沿显式ACK，内部6.2政策不变。紧凑wait_threads6s超时后原生读取成功，heartbeat核实存在/持续180s，monitor.enabled=true。无须HALT，正式F1/矩阵/长跑未过。
+
 ## 2026-11-28T23:27 巡检：h14首断点确认，G4待原运行封包
 
 原FS01只读诊断正常completed，data报告SHA55c6dce71cf7d5fe09d2a95ad1b0ef3c1f9ae56224568ccc2ab8265149031970。原件/源码确认B24.001被regular分配[11,20]、24.0025 leader Enter，首work24.0075仍取h11并返回Invalid，无body/Sign/Send；当时localslot应14。24.250生产gate仅挡25.5205后续work，当前核对无已形成h14/Final被清掉证据。不得把本地slot窗误称公共Expire；实际B零贡献Force取h1/r1可合法，但K3关键覆盖未命中。
