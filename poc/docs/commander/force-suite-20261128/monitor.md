@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T01:49 二十分钟巡检：G5 实施与矩阵数据准备继续
+
+先读state/dispatch/heartbeat；登记6ID/原cursor compact wait_threads仍空返回，原生增量读取成功并更新native cursor。FS01/FS04同两个原turn活跃，其余正常completed等待；lead保存6.1-sol/Ultra本轮核实，default沿已有ACK/项目配置，角色6.2及子tier遥测限制沿已验记录。PID2943536实见，1200s snapshot/wake exit0，下次约02:06上海时间。
+
+FS01由同一Builder收入既有305 test-only补丁，根对工作文件hash-object与305 Git blob逐字比较，均213a2c8ac086c8b868d84ba632f6b15c5bee62e1（47增/2删）。当前git status只三个授权runtime文件和fs02_rule_batch.rs，无Cargo/子模块/其他owner改动。G5接线及直接回归仍在收口，尚无具名新候选或编译，工作树的集成不等于统一candidate已接受，更不等于矩阵已跑。
+
+FS04 data-only任务已核readiness/P1/oracle pins，按六真实地区/PID映射准备196608静态标签行，默认不重复计；连续转换保持同case的全状态/交付顺序，公共观察刷新后才判定。共同报告单次评估入口仍BLOCKED，不用同tick逐条代替。数据目录在准备中、无最终manifest/hash交付，current fce4 clean；不将预计行数或oracle计算当actual State::step/SUT执行。
+
+当前2/5；FS05等新G5具名候选/回归/newbinary/recipe，前置未满不派新SUT，FS06无新输入任务。无明确off-track/无HALT/需用户介入事项，无重复任务或停止/HUMAN_REVIEW恢复。实际K3 h14/r2、其他case/全矩阵/long仍未通过，monitor.enabled=true。
+
 ## 2026-11-29T01:43 二十分钟巡检：G5 最小第三路径已授权，矩阵语料并行准备
 
 先读state/dispatch、登记6ID/cursor调用compact wait_threads（本轮仍空字符串），原生增量读取及queue/精确steer正常。heartbeat PID2943536实见，1200s snapshot/wake exit0；下一约01:46上海时间。无未知聊天修改、新用户chat、停止/HUMAN_REVIEW恢复。
