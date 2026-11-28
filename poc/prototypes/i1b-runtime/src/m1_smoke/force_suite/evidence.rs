@@ -125,6 +125,23 @@ impl Evidence {
         value: &Value,
         outcome: TraceOutcome,
     ) -> M1Result<DeliveredEvent> {
+        self.record_at(tick_us, tick_us, source, recipient, kind, value, outcome)
+    }
+
+    pub fn record_at(
+        &mut self,
+        produced_us: u64,
+        tick_us: u64,
+        source: &str,
+        recipient: &str,
+        kind: &str,
+        value: &Value,
+        outcome: TraceOutcome,
+    ) -> M1Result<DeliveredEvent> {
+        check(
+            produced_us <= tick_us,
+            "event delivered before it was produced",
+        )?;
         self.sequence += 1;
         let seq = self.sequence;
         let source_seq = self.source_seq.entry(source.into()).or_default();
@@ -138,7 +155,7 @@ impl Evidence {
             event_id: seq,
             source: source.into(),
             source_seq: *source_seq,
-            produced_us: tick_us,
+            produced_us,
             delivered_us: tick_us,
             recipient: recipient.into(),
             kind: kind.into(),
@@ -180,14 +197,33 @@ impl Evidence {
         self.manifest["stop_reason"] = json!(stopped);
         let mut journals = Vec::new();
         for pid in 0..15 {
-            let row = self.output.join(format!("worker-{pid}/root-step"));
-            if row.is_file() {
-                journals.push(from_path(&self.root, &row)?);
+            for file in files(&self.root, &self.output.join(format!("worker-{pid}")))? {
+                let name = file.path.rsplit('/').next().unwrap_or("");
+                if name.starts_with("root-step")
+                    || name.starts_with("witness")
+                    || name.starts_with("install")
+                    || name.starts_with("descriptor")
+                    || name == "idle-retire.bin"
+                {
+                    journals.push(file);
+                }
             }
+        }
+        journals.push(from_path(&self.root, &self.output.join("registry.bin"))?);
+        journals.push(from_path(&self.root, &self.output.join("profile.json"))?);
+        for pid in 0..15 {
+            journals.extend(files(
+                &self.root,
+                &self.output.join(format!("probe-identities/pid-{pid}")),
+            )?);
         }
         let index = |name: &str, rows| bundle_index(&self.root, &self.output, name, rows);
         let access = |name: &str| from_path(&self.root, &self.output.join(name));
         let public = files(&self.root, &self.output.join("espresso"))?;
+        let mut decisions = files(&self.root, &self.output.join("governance"))?;
+        decisions.retain(|file| {
+            file.path.ends_with("-decision.json") || file.path.ends_with("-ack.json")
+        });
         let mut l1 = files(&self.root, &self.output.join("l1"))?;
         l1.retain(|file| file.path.ends_with("-rpc.json") || file.path.ends_with("-command.json"));
         let streams = json!({
@@ -197,7 +233,7 @@ impl Evidence {
             "probe_rounds":index("probe-index.json",files(&self.root,&self.output.join("probe-rounds"))?)?,
             "public_bytes":index("public-index.json",public)?,
             "l1_transactions_receipts":index("l1-index.json",l1)?,
-            "signer_decisions":null,"da_frames":null,"g_rows":null,"inbox_rows":null,"d_rows":null,
+            "signer_decisions":index("governance-index.json",decisions)?,"da_frames":null,"g_rows":null,"inbox_rows":null,"d_rows":null,
         });
         let bundle = json!({"version":"fs01-i-v1","provenance":"recorded","manifest":self.manifest,
             "streams":streams,"snapshot":null,"frozen_prefix":null,"check_report":null});
@@ -234,7 +270,7 @@ fn bundle_index(
     from_path(root, &path)
 }
 
-fn from_path(root: &Path, path: &Path) -> M1Result<FileRef> {
+pub(crate) fn from_path(root: &Path, path: &Path) -> M1Result<FileRef> {
     let name = path
         .strip_prefix(root)?
         .to_str()

@@ -262,6 +262,8 @@ pub(crate) struct AnchorStep {
     pub descriptor: Descriptor,
     pub chain: Vec<PhysicalBlock>,
     pub final_proof: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_basis: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,6 +293,12 @@ pub(crate) struct ReadyMaterial {
 
 impl ReadyMaterial {
     pub fn prepare(inputs: PublicInputs, install: &Install, pid: Pid) -> Result<Self> {
+        Self::prepare_with_history(inputs, install, pid, false)
+    }
+
+    /// G1 accepts the verified GFR controller's lifecycle chain. Physical
+    /// contributions still need a valid Final and real execution from genesis.
+    pub fn prepare_with_history(inputs: PublicInputs, install: &Install, pid: Pid, suite: bool) -> Result<Self> {
         let setup = inputs.setup()?;
         let schedules = inputs.plans()?;
         let finality = NativeFinality(schedules.clone());
@@ -336,22 +344,31 @@ impl ReadyMaterial {
             return Err(Error("RESUME cut on regional Install"));
         }
         let mut prior_initial = inputs.genesis.anchor.clone();
+        let mut references = vec![inputs.genesis.anchor.clone()];
         for (r, step) in install.history.iter().enumerate() {
             let tip = step.chain.last().ok_or(Error("M1 empty anchor history"))?;
+            let prior_plan = if suite {
+                let reference = references.iter().find(|reference| reference.block == step.descriptor.plan.reference_block)
+                    .ok_or(Error("missing verified G1 historical reference"))?;
+                match step.plan_basis.as_deref() {
+                    Some(basis) => schedules.validate_historical_plan(&step.descriptor.plan, &Reference(reference),
+                        &HistoricalPlan::decode(basis).map_err(|_| Error("invalid prior G1 plan basis"))?),
+                    None => schedules.validate_plan(&step.descriptor.plan, &Reference(reference)),
+                }
+            } else {
+                schedules.validate_plan(&step.descriptor.plan, &Reference(&prior_initial))
+            };
             if step.descriptor.anchor != anchor.anchor
-                || step.descriptor.plan.session
+                || (!suite && step.descriptor.plan.session
                     != (SessionId {
                         beta: 0,
                         r: r as u64,
-                    })
+                    }))
                 || (tip.metadata.height != step.descriptor.plan.window.h_max
-                    && !(basis.is_some() && r + 1 == install.history.len()
+                    && !((suite || basis.is_some() && r + 1 == install.history.len())
                         && step.descriptor.plan.window.h_min <= tip.metadata.height
                         && tip.metadata.height < step.descriptor.plan.window.h_max))
-                || !matches!(
-                    schedules.validate_plan(&step.descriptor.plan, &Reference(&prior_initial)),
-                    PlanOutcome::Ready(_)
-                )
+                || !matches!(prior_plan, PlanOutcome::Ready(_))
                 || !finality.check(&step.descriptor, tip, &step.final_proof)
             {
                 return Err(Error("M1 anchor history proof/plan mismatch"));
@@ -383,6 +400,7 @@ impl ReadyMaterial {
                 native_hash: last.native_hash,
                 state: last.state.clone(),
             };
+            references.push(anchor.anchor.clone());
         }
         let descriptor = &install.descriptor;
         let force = descriptor.plan.cause == BoundaryCause::Force;
@@ -396,14 +414,17 @@ impl ReadyMaterial {
         } else {
             SessionId { beta: 0, r: install.history.len() as u64 }
         };
-        let reference = if force || resume { &anchor.anchor } else { &prior_initial };
+        let reference = if force || resume { &anchor.anchor } else if suite {
+            references.iter().find(|reference| reference.block == descriptor.plan.reference_block)
+                .ok_or(Error("missing verified G1 successor reference"))?
+        } else { &prior_initial };
         let validated_plan = match basis {
             Some(basis) => schedules.validate_historical_plan(&descriptor.plan, &Reference(reference), &basis),
             None => schedules.validate_plan(&descriptor.plan, &Reference(reference)),
         };
         if anchor != install.execution
             || descriptor.anchor != anchor.anchor
-            || descriptor.plan.session != expected_session
+            || (!suite && descriptor.plan.session != expected_session)
             || descriptor.plan.region != pid.region()
             || schedules.validate_descriptor(descriptor).is_err()
             || !matches!(validated_plan, PlanOutcome::Ready(_))

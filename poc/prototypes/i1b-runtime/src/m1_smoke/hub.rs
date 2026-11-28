@@ -28,7 +28,7 @@ use super::{
     profile::*,
     public::{Public, Submitted, initial_descriptor},
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, durable_file},
-    force_suite::{config::RunInput, g1, types::{ProbeRequest, ReaderStream, Service, TraceOutcome}},
+    force_suite::{config::RunInput, events as fsgov, g1, types::{L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
@@ -100,7 +100,15 @@ enum Event {
     SuiteDeliverL1(u64),
     SuiteProbeRound(u64),
     SuiteProbeReply(ProbeRequest),
+    SuiteProbeReceive(g1::ProbeAck),
     SuiteProbeClose(u64, RegionId),
+    SuiteSignerClock(u8),
+    SuiteSignerL1(u8, u64),
+    SuiteSignerOrdering(u8, Arc<FinalizedBlock>),
+    SuiteSignerProbe(u8, u64, RegionId, u64, Arc<Value>),
+    SuiteSignerSign(u8, u64),
+    SuitePrepareTx(u64),
+    SuiteGovernancePoll,
     CloseProbe(u32, p::Work),
     OfflineRegion,
     Heartbeat,
@@ -179,7 +187,9 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
     let (public, suite) = if let Some((input, package)) = args {
-        (Public::new_suite(&root, &input)?, Some(g1::Runtime::new(&root, &input, &package)?))
+        let public=Public::new_suite(&root, &input)?;
+        let suite=g1::Runtime::new(&root,&input,&package,&public)?;
+        (public,Some(suite))
     } else {
         (Public::new_mode(&root, force, scenario.is_some(),resume,m5.is_some())?, None)
     };
@@ -251,11 +261,13 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
     hub.trace.sync_all()?;
     hub.frames.sync_all()?;
     if let Some(suite) = hub.suite.take() {
-        let finished = suite.l1.finish();
+        let g1::Runtime {l1, governance, evidence, ..}=suite;
+        drop(governance);
+        let finished = l1.finish();
         let stopped = if result.is_ok() && finished.is_ok() { "END_CONDITION" }
             else if result.as_ref().err().is_some_and(|error| error.to_string().contains("scheduler bound")) { "RESOURCE_LIMIT" }
             else { "REJECT" };
-        let sealed = suite.evidence.seal(stopped);
+        let sealed = evidence.seal(stopped);
         return result.and(finished).and(sealed);
     }
     result
@@ -365,6 +377,13 @@ impl Hub {
                 "governance_readers":m5::SIGNER_READERS,"reader_delays_us":[0,10_000,20_000],
                 "threshold":2,"t_prep_us":m5::PREP_US,"t_ready_us":m5::READY_US,
                 "epsilon_us":m5::EPSILON_US});
+        }
+        if let Some(suite)=&self.suite {
+            profile = json!({"schema":"force-native-runtime-v1","run_id":poc_types::hex(&suite.run_id),
+                "profile_hash":poc_types::hex(&suite.profile_hash),"profile_ref":"inputs/profile.json",
+                "native_config_ref":public_config.reference()?,"native_config_hash_rule":"PoC/M1/runtime/v1(configRef)",
+                "native_codec":"rotation.native.v1","trace_identity":"collector event ids; Grant/Ack original event_id in native_frame",
+                "clock_and_links":suite.clocks,"hard_end_us":suite.hard_end_us,"seed":SEED});
         }
         durable_file(&self.root.join("profile.json"), &serde_json::to_vec_pretty(&profile)?)?;
         for number in 0..15u8 {
@@ -1431,6 +1450,37 @@ impl Hub {
                 "plan_basis_height":state.plan_bases[&descriptor.cid].height,"l1_floor":state.l1_floor}))?;
             return Ok(());
         }
+        if self.suite.is_some() {
+            for event in &record.events {
+                if let LifecycleBody::SessionAssigned { descriptor } = &event.body {
+                    let anchor = &descriptor.anchor;
+                    if anchor.block.height > self.public.inputs.genesis.anchor.block.height
+                        && self.history.last().and_then(|step| step.chain.last()).map(|tip| tip.digest()).transpose()? != Some(anchor.block.block_id)
+                    {
+                        let accepted = match finalized {
+                            Some(value) if value.key().block_hash == anchor.block.block_id => value.clone(),
+                            _ => self.accepted_result(anchor.block.block_id)?,
+                        };
+                        let prior = accepted.result();
+                        let basis = self.public.replay.public_state().plan_bases.get(&prior.descriptor.cid).map(|basis| basis.encode());
+                        self.history.push(AnchorStep { descriptor: prior.descriptor.clone(), chain: prior.chain.clone(),
+                            final_proof: prior.final_proof.clone(), plan_basis: basis });
+                    }
+                    let file = self.root.join(format!("descriptor-b{}-r{}.bin", descriptor.plan.session.beta, descriptor.plan.session.r));
+                    durable_file(&file, &descriptor.encode_checked()?)?;
+                    let binding = json!({"assignment_position":record.position,"record_id":delivery.id(),
+                        "session":descriptor.plan.session,"cid":descriptor.cid,"events":record.events});
+                    durable_file(&file.with_extension("assignment.json"), &serde_json::to_vec(&binding)?)?;
+                }
+            }
+            let suite=self.suite.as_mut().expect("Force mode");
+            let release=suite.governance.resolve(record,self.now.tick,&mut suite.evidence)?;
+            self.suite_release(release)?;
+            if record.position.kind == ReplayKind::Expire {
+                self.log("PublicHalt",None,json!({"position":record.position,"record_id":delivery.id()}))?;
+            }
+            return Ok(());
+        }
         if let [closed, assigned] = record.events.as_slice()
             && let (
                 LifecycleBody::SessionClosed {
@@ -1454,6 +1504,7 @@ impl Hub {
                 descriptor: prior.descriptor.clone(),
                 chain: prior.chain.clone(),
                 final_proof: prior.final_proof.clone(),
+                plan_basis: None,
             });
             durable_file(
                 &self
@@ -1499,6 +1550,7 @@ impl Hub {
                     descriptor: prior.result().descriptor.clone(),
                     chain: prior.result().chain.clone(),
                     final_proof: prior.result().final_proof.clone(),
+                    plan_basis: None,
                 });
                 self.pending_control = false;
                 self.governance_applied = true;
@@ -1507,10 +1559,6 @@ impl Hub {
             self.log("ForceActivated", None, activation)?;
         } else if self.m5.is_some() && record.position.kind==ReplayKind::Expire {
             self.log("PublicHalt",None,json!({"position":record.position,"record_id":delivery.id()}))?;
-        } else if self.suite.is_some() {
-            if record.position.kind == ReplayKind::Expire {
-                self.log("PublicHalt",None,json!({"position":record.position,"record_id":delivery.id()}))?;
-            }
         } else if self.scenario.is_some() {
             if let InputRef::L1(control) = &record.input_ref
                 && self.pending_control
@@ -1545,6 +1593,8 @@ impl Hub {
             self.schedule(0, Event::SuiteDeliverL1(0))?;
             self.schedule(10 * SECOND, Event::Heartbeat)?;
             self.schedule(0, Event::SuiteProbeRound(0))?;
+            self.schedule(100_000, Event::SuiteGovernancePoll)?;
+            for signer in 0..3 { self.schedule(1_000, Event::SuiteSignerClock(signer))?; }
             for slot in 1..=end / slot_us {
                 self.schedule(slot * slot_us, Event::SuiteMine(slot))?;
                 self.schedule(slot * slot_us + finality_us, Event::SuiteFinalize(slot))?;
@@ -1786,6 +1836,7 @@ impl Hub {
                     let detail = self.public.finalize(staged, self.now.tick)?;
                     self.log("PublisherRecorded", None, detail)?;
                     self.replay(Some(&result))?;
+                    if self.suite.is_some() { self.suite_ordering(self.public.finalized_row(self.public.next_q - 1)?)?; }
                     if self.scenario.is_some() || self.m5.is_some() {
                         let block = self.public.finalized_row(self.public.next_q - 1)?;
                         self.advertise_espresso(block)?;
@@ -1819,6 +1870,10 @@ impl Hub {
                     l1::ready(&tick)?;
                     let mined = host.apply(l1_adapter::Action::Mine { slot })?;
                     let block = &l1::ready(&mined)?["included_block"];
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    suite.included.insert(slot,block.clone());
+                    let release=suite.governance.receipt(block,false,self.now.tick,&mut suite.evidence)?;
+                    self.suite_release(release)?;
                     self.log("L1Included", None, json!({"height":slot,"block":block}))?;
                 }
                 Event::SuiteFinalize(slot) => {
@@ -1827,6 +1882,11 @@ impl Hub {
                     l1::ready(&tick)?;
                     let finalized = host.apply(l1_adapter::Action::Finalize { through_height: slot })?;
                     l1::ready(&finalized)?;
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let block=suite.included.get(&slot).ok_or_else(||problem("finalized Force block missing"))?;
+                    let release=suite.governance.receipt(block,true,self.now.tick,&mut suite.evidence)?;
+                    self.suite_release(release)?;
+                    self.suite_advertise_l1(slot)?;
                     self.log("L1Finalized", None, json!({"height":slot}))?;
                     self.schedule(self.now.tick, Event::SuiteDeliverL1(slot))?;
                 }
@@ -1839,8 +1899,10 @@ impl Hub {
                             || !suite.faults.reader("public-a", ReaderStream::L1Control, &format!("b{block}")) { break; }
                         let row = suite.l1.deliver("public-a", block)?;
                         self.public.deliver_anvil(row.verified_block())?;
+                        if block == 0 { suite.included.insert(0,row.verified_block().clone()); }
                         self.log("L1ReaderVisible", None, json!({"reader":"public-a","height":block}))?;
                     }
+                    if height==0 { self.suite_advertise_l1(0)?; }
                     self.replay(None)?;
                 }
                 Event::SuiteProbeRound(round) => {
@@ -1849,14 +1911,80 @@ impl Hub {
                     let response = suite.clocks.probe_response_us;
                     let close = suite.clocks.probe_close_us;
                     let requests = suite.probe_round(round)?;
-                    for request in requests { self.schedule(self.now.tick + response, Event::SuiteProbeReply(request))?; }
+                    for request in requests { self.schedule(self.now.tick + response / 2, Event::SuiteProbeReply(request))?; }
                     for region in 0..3 { self.schedule(self.now.tick + close, Event::SuiteProbeClose(round, RegionId::new(region)?))?; }
                     self.schedule(self.now.tick + period, Event::SuiteProbeRound(round + 1))?;
                 }
-                Event::SuiteProbeReply(request) => self.suite.as_mut().expect("Force mode").answer_probe(request, self.now.tick)?,
+                Event::SuiteProbeReply(request) => {
+                    let suite = self.suite.as_mut().expect("Force mode");
+                    let delay = suite.clocks.probe_response_us - suite.clocks.probe_response_us / 2;
+                    if let Some(ack) = suite.answer_probe(request, self.now.tick)? {
+                        self.schedule(self.now.tick + delay, Event::SuiteProbeReceive(ack))?;
+                    }
+                }
+                Event::SuiteProbeReceive(ack) => self.suite.as_mut().expect("Force mode").receive_probe(ack, self.now.tick)?,
                 Event::SuiteProbeClose(round, region) => {
-                    let count = self.suite.as_mut().expect("Force mode").close_probe(&self.root, &self.public.inputs.registry, round, region, self.now.tick)?;
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let delays=suite.clocks.signer_reader_delivery_us;
+                    let (count,report) = suite.close_probe(&self.root, &self.public.inputs.registry, round, region, self.now.tick)?;
+                    let report=Arc::new(report);
+                    for (signer, delay) in delays.into_iter().enumerate() {
+                        self.schedule(self.now.tick+10_000+delay,Event::SuiteSignerProbe(signer as u8,round,region,self.now.tick,Arc::clone(&report)))?;
+                    }
                     self.log("ProbeReport", None, json!({"round":round,"region":region,"authenticated_replies":count}))?;
+                }
+                Event::SuiteSignerClock(signer) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    suite.governance.clock(signer,self.now.tick,suite.clocks.rpc_one_way_us,suite.clocks.replica_lease_us,&mut suite.evidence)?;
+                    let delay=suite.clocks.replica_refresh_us;
+                    self.schedule(self.now.tick+delay,Event::SuiteSignerClock(signer))?;
+                }
+                Event::SuiteSignerL1(signer,height) => {
+                    let name=format!("signer-{signer}");
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    for h in suite.governance.next_l1_height(signer)..=height {
+                        if !suite.faults.service(Service::L1Reader)||!suite.faults.reader(&name,ReaderStream::L1Control,&format!("b{h}")){break;}
+                        let row=suite.l1.deliver(&name,h)?;
+                        suite.governance.l1(signer,self.now.tick,row.verified_block(),&self.public.inputs,&mut suite.evidence)?;
+                    }
+                    let released=suite.governance.observe(signer,self.now.tick,&self.public,&suite.l1,&mut suite.evidence)?;
+                    self.suite_release(released)?;
+                }
+                Event::SuiteSignerOrdering(signer,row) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let name=format!("signer-{signer}");
+                    if suite.faults.reader(&name,ReaderStream::Espresso,&format!("q{}",row.proposal.q)) {
+                        suite.governance.espresso(signer,self.now.tick,(*row).clone(),&mut suite.evidence)?;
+                    }
+                    let release=suite.governance.observe(signer,self.now.tick,&self.public,&suite.l1,&mut suite.evidence)?;
+                    self.suite_release(release)?;
+                }
+                Event::SuiteSignerProbe(signer,round,region,produced,report) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let release=suite.governance.probe(signer,self.now.tick,produced,region,round,&report,&mut suite.evidence)?;
+                    self.suite_release(release)?;
+                }
+                Event::SuiteSignerSign(signer,id) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let release=suite.governance.sign_due(signer,id,self.now.tick,&mut suite.evidence)?;
+                    self.suite_release(release)?;
+                }
+                Event::SuitePrepareTx(id) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let release=suite.governance.prepare_due(id,suite.l1.next_nonce,self.now.tick,&mut suite.evidence)?;
+                    self.suite_release(release)?;
+                }
+                Event::SuiteGovernancePoll => {
+                    for which in 0..3 {
+                        let suite=self.suite.as_mut().expect("Force mode");
+                        let release=suite.governance.observe(which,self.now.tick,&self.public,&suite.l1,&mut suite.evidence)?;
+                        self.suite_release(release)?;
+                    }
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let release=suite.governance.poll(self.now.tick,&mut suite.evidence)?;
+                    let period=suite.clocks.governance_poll_us;
+                    self.suite_release(release)?;
+                    self.schedule(self.now.tick+period,Event::SuiteGovernancePoll)?;
                 }
                 Event::L1(event) => self.run_l1(event)?,
                 Event::M4Batch(height)=>self.m4_batch(height)?,
@@ -1895,6 +2023,7 @@ impl Hub {
                             "live_at_proposal":row.proposal.live_at_proposal}))?;
                     }
                     self.replay(None)?;
+                    if self.suite.is_some() { self.suite_ordering(row.clone())?; }
                     self.advertise_espresso(row)?;
                 }
                 Event::GovernancePoll => {
@@ -2296,6 +2425,49 @@ impl Hub {
         self.schedule(self.now.tick + gov::HEARTBEAT, Event::Heartbeat)
     }
 
+    fn suite_release(&mut self, actions: fsgov::Released) -> M1Result<()> {
+        for (signer,request_id) in actions.sign {
+            self.schedule(self.now.tick+fsgov::SIGN_DELAY_US,Event::SuiteSignerSign(signer,request_id))?;
+        }
+        if let Some(request_id)=actions.prepare {
+            self.schedule(self.now.tick+fsgov::SEND_DELAY_US,Event::SuitePrepareTx(request_id))?;
+        }
+        if let Some(tx)=actions.tx {
+            let suite=self.suite.as_mut().expect("Force mode");
+            let hide = !suite.l1.was_queued(tx.tx_hash) && suite.faults.take_lost_reply(L1Lane::Governance);
+            let archive=self.root.parent().ok_or_else(||problem("Force attempt root missing"))?;
+            let receipt=suite.l1.enqueue(archive,self.now.tick,tx.clone(),hide)?;
+            self.log("GovernanceActionReleased",None,json!({"tx":tx,"receipt":receipt}))?;
+        }
+        Ok(())
+    }
+
+    fn suite_advertise_l1(&mut self, height:u64) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        let block=suite.included.get(&height).ok_or_else(||problem("advertised Force header missing"))?;
+        let delays=suite.clocks.signer_reader_delivery_us;
+        for (signer,_) in delays.iter().enumerate() {
+            suite.governance.advertise_l1(signer as u8,self.now.tick,block,&mut suite.evidence)?;
+        }
+        for (signer,delay) in delays.into_iter().enumerate(){
+            self.schedule(self.now.tick+delay,Event::SuiteSignerL1(signer as u8,height))?;
+        }
+        Ok(())
+    }
+
+    fn suite_ordering(&mut self,row:FinalizedBlock) -> M1Result<()> {
+        let row=Arc::new(row);
+        let suite=self.suite.as_mut().expect("Force mode");
+        let delays=suite.clocks.signer_reader_delivery_us;
+        for (signer,_) in delays.iter().enumerate() {
+            suite.governance.advertise_espresso(signer as u8,self.now.tick,&row,&mut suite.evidence)?;
+        }
+        for (signer,delay) in delays.into_iter().enumerate(){
+            self.schedule(self.now.tick+delay,Event::SuiteSignerOrdering(signer as u8,Arc::clone(&row)))?;
+        }
+        Ok(())
+    }
+
     fn advertise_l1(&mut self, _height: u64, block: Value) -> M1Result<()> {
         let block = Arc::new(block);
         for id in 0..self.governors.len() {
@@ -2498,7 +2670,7 @@ impl Hub {
             let state = self.public.replay.public_state();
             let info = json!({"height":state.entries.len(),"replay_pc":state.pc,"branch":state.branch,
                 "hard_end_us":suite.hard_end_us,"run_id":poc_types::hex(&suite.run_id),"workers_started":self.workers.len(),
-                "governance_wired":false,"independent_delivery_wired":false});
+                "governance_wired":true,"independent_delivery_wired":false});
             self.log("ForceRuntimeStopped", None, info.clone())?;
             return Ok(durable_file(&self.root.join("summary.json"), &serde_json::to_vec_pretty(&info)?)?);
         }

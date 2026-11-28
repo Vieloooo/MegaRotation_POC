@@ -1,5 +1,6 @@
 //! Force suite inputs and faults owned by the existing controlled Hub.
 
+use super::events::Governance;
 use super::{
     config::{ClockAndLinks, RunInput, reference_bytes},
     evidence::Evidence,
@@ -148,10 +149,13 @@ pub(crate) struct Runtime {
     pub fault_input: Vec<FaultInput>,
     pub faults: Faults,
     pub l1: SuiteL1,
+    pub governance: Governance,
+    pub included: BTreeMap<u64, serde_json::Value>,
     pub hard_end_us: u64,
     pub max_events: u64,
     pub evidence: Evidence,
     probes: BTreeMap<(u64, RegionId), ProbeRound>,
+    probe_responders: Vec<ProbeResponder>,
     fault_steps: BTreeMap<u64, (FaultBatch, u64)>,
 }
 
@@ -161,21 +165,110 @@ struct ProbeRound {
     replies: Vec<ProbeReply>,
 }
 
+struct ProbeResponder {
+    pid: Pid,
+    key: commonware_cryptography::ed25519::PrivateKey,
+    next_sequence: u64,
+    last_round: Option<u64>,
+    directory: std::path::PathBuf,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct ProbeAck {
+    pub pid: Pid,
+    round: u64,
+    region: RegionId,
+    produced_us: u64,
+    challenge_bytes: Vec<u8>,
+    signature: Vec<u8>,
+    grant: super::types::FileRef,
+    sequence: u64,
+}
+
+impl ProbeResponder {
+    fn receive(
+        &mut self,
+        attempt: super::types::DeliveredEvent,
+        request: ProbeRequest,
+    ) -> M1Result<ProbeAck> {
+        let tick = attempt.delivered_us;
+        check(
+            request.pid == self.pid
+                && request.region == self.pid.region()
+                && request.start_us <= tick
+                && tick <= request.close_us
+                && self.last_round.is_none_or(|round| round < request.round),
+            "probe challenge scope or round mismatch",
+        )?;
+        let ack = ProbeAck {
+            pid: self.pid,
+            round: request.round,
+            region: request.region,
+            produced_us: tick,
+            signature: probe::sign(&self.key, &request),
+            challenge_bytes: request.challenge_bytes,
+            grant: attempt.raw_ref,
+            sequence: self.next_sequence,
+        };
+        durable_file(
+            &self.directory.join(format!("{:08}-ack.json", ack.sequence)),
+            &serde_json::to_vec(&ack)?,
+        )?;
+        self.next_sequence += 1;
+        self.last_round = Some(ack.round);
+        Ok(ack)
+    }
+}
+
 impl Runtime {
-    pub fn new(root: &Path, input: &RunInput, package: &Path) -> M1Result<Self> {
+    pub fn new(
+        root: &Path,
+        input: &RunInput,
+        package: &Path,
+        public: &crate::m1_smoke::public::Public,
+    ) -> M1Result<Self> {
         fs::create_dir(root.join("fault-receipts"))?;
         fs::create_dir(root.join("probe-rounds"))?;
+        fs::create_dir(root.join("probe-identities"))?;
+        let mut probe_responders = Vec::new();
+        for i in 0..15 {
+            let pid = Pid::new(i)?;
+            let directory = root.join(format!("probe-identities/pid-{i}"));
+            fs::create_dir(&directory)?;
+            probe_responders.push(ProbeResponder {
+                pid,
+                key: commonware_cryptography::ed25519::PrivateKey::from_seed(
+                    303_000 + u64::from(i),
+                ),
+                next_sequence: 1,
+                last_round: None,
+                directory,
+            });
+        }
+        let l1 = SuiteL1::start(root, &input.inputs, input.clocks.l1_finality_us)?;
+        let governance = Governance::open(
+            root,
+            public,
+            &l1,
+            input.run_id,
+            input.profile_hash,
+            input.scenario.grace_us,
+            input.policy.clone(),
+        )?;
         Ok(Self {
             run_id: input.run_id,
             profile_hash: input.profile_hash,
             clocks: input.clocks.clone(),
             fault_input: batches(input, package)?,
             faults: Faults::default(),
-            l1: SuiteL1::start(root, &input.inputs, input.clocks.l1_finality_us)?,
+            l1,
+            governance,
+            included: BTreeMap::new(),
             hard_end_us: input.scenario.end.hard_end_us,
             max_events: input.scenario.profile.limits.max_events,
             evidence: Evidence::new(root, input)?,
             probes: BTreeMap::new(),
+            probe_responders,
             fault_steps: BTreeMap::new(),
         })
     }
@@ -202,10 +295,11 @@ impl Runtime {
         Ok(requests)
     }
 
-    pub fn answer_probe(&mut self, request: ProbeRequest, tick: u64) -> M1Result<()> {
+    pub fn answer_probe(&mut self, request: ProbeRequest, tick: u64) -> M1Result<Option<ProbeAck>> {
         let recipient = format!("probe-pid-{}", request.pid.get());
         let available = self.faults.service(Service::Probe) && self.faults.reachable(request.pid);
-        self.evidence.record(
+        let attempt = self.evidence.record_at(
+            request.start_us,
             tick,
             "probe-dispatch",
             &recipient,
@@ -218,28 +312,44 @@ impl Runtime {
             },
         )?;
         if !available {
+            return Ok(None);
+        }
+        self.probe_responders[usize::from(request.pid.get())]
+            .receive(attempt, request)
+            .map(Some)
+    }
+
+    pub fn receive_probe(&mut self, ack: ProbeAck, tick: u64) -> M1Result<()> {
+        let recipient = format!("probe-pid-{}", ack.pid.get());
+        if !self.faults.service(Service::Probe) || !self.faults.reachable(ack.pid) {
+            self.evidence.record_at(
+                ack.produced_us,
+                tick,
+                &recipient,
+                "probe-round",
+                "ProbeReplyAck",
+                &serde_json::to_value(&ack)?,
+                TraceOutcome::Wait,
+            )?;
             return Ok(());
         }
-        let key = commonware_cryptography::ed25519::PrivateKey::from_seed(
-            303_000 + u64::from(request.pid.get()),
-        );
-        let signature = probe::sign(&key, &request);
         let reply = ProbeReply {
-            challenge_bytes: request.challenge_bytes,
-            pid: request.pid,
-            signature,
+            challenge_bytes: ack.challenge_bytes.clone(),
+            pid: ack.pid,
+            signature: ack.signature.clone(),
             received_us: tick,
         };
-        self.evidence.record(
+        self.evidence.record_at(
+            ack.produced_us,
             tick,
             &recipient,
             "probe-round",
             "ProbeReplyAck",
-            &serde_json::to_value(&reply)?,
+            &serde_json::json!({"ack":ack,"reply":reply}),
             TraceOutcome::Committed,
         )?;
         self.probes
-            .get_mut(&(request.round, request.region))
+            .get_mut(&(ack.round, ack.region))
             .ok_or_else(|| problem("probe reply outside issued round"))?
             .replies
             .push(reply);
@@ -253,7 +363,7 @@ impl Runtime {
         number: u64,
         region: RegionId,
         tick: u64,
-    ) -> M1Result<u32> {
+    ) -> M1Result<(u32, serde_json::Value)> {
         let report = self
             .probes
             .remove(&(number, region))
@@ -283,7 +393,7 @@ impl Runtime {
             &serde_json::json!({"report":value,"outcomes":outcomes}),
             TraceOutcome::Committed,
         )?;
-        Ok(round.count())
+        Ok((round.count(), value))
     }
 
     pub fn commit_fault(&mut self, root: &Path, input: FaultInput, tick_us: u64) -> M1Result<u64> {

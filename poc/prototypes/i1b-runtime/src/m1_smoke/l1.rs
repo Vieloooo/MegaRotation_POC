@@ -1,4 +1,5 @@
 use super::{M1Result, check, problem, profile::PublicInputs};
+use super::force_suite::types::{L1Enqueue, L1EnqueueReceipt, L1EnqueueStatus};
 use batch_services::{accepted_view::{FinalizedBlock, InboxGateway}, crypto::{InboxSigners, decode_fixed}};
 use poc_types::domain::{
     FinalizedL1Reader, Hash32, InputMissing, InputStatus, L1BlockRef, L1Header, L1Position,
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     env,
-    fs::File,
+    fs::{self, File},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -99,6 +100,10 @@ pub(super) struct SuiteL1 {
     pub config: l1_adapter::Config,
     pub signers: InboxSigners,
     pub signing: Rc<RefCell<Port>>,
+    pub next_nonce: u64,
+    pub included_slot: u64,
+    pub finalized_slot: u64,
+    queued: Vec<(L1Enqueue, L1EnqueueReceipt, u64)>,
     deployment: String,
     deployment_hash: String,
     next_id: u64,
@@ -136,7 +141,7 @@ impl SuiteL1 {
         let gateway = InboxGateway::connect(string(&bootstrap, "endpoint")?.parse()?, config.clone(), signers)?;
         let mut host = Self { gateway, config, signers, signing: Rc::new(RefCell::new(port)),
             deployment: string(&bootstrap,"deployment_raw")?, deployment_hash: string(&bootstrap,"deployment_hash")?,
-            next_id: 1, directory };
+            next_id: 1, directory, next_nonce:1, included_slot:0, finalized_slot:0, queued:Vec::new() };
         host.record_rpc(0)?;
         Ok(host)
     }
@@ -151,6 +156,8 @@ impl SuiteL1 {
         let command = l1_adapter::Command { id, action };
         let reply = self.gateway.apply(command.clone());
         self.record(&command, &reply)?;
+        self.included_slot=reply.included_height;
+        self.finalized_slot=reply.finalized_height;
         Ok(reply)
     }
 
@@ -170,6 +177,52 @@ impl SuiteL1 {
         let (reply, block) = self.gateway.read_finalized_block(id, reader, height);
         self.record(&command, &reply)?;
         Ok(block?)
+    }
+
+    pub fn cursor(&mut self, reader: &str, height: u64) -> M1Result<Result<batch_services::accepted_view::CurrentCursor, batch_services::accepted_view::ReadError>> {
+        let (records, result) = self.gateway.read_current_cursor(&mut self.next_id, reader, height);
+        for (command, reply) in records { self.record(&command,&reply)?; }
+        Ok(result)
+    }
+
+    pub fn enqueue(&mut self, archive_root: &Path, tick: u64, action: L1Enqueue, hide_reply: bool) -> M1Result<L1EnqueueReceipt> {
+        if let Some((previous, receipt, _)) = self.queued.iter().find(|(row,_,_)|row.action_id == action.action_id || row.tx_hash == action.tx_hash) {
+            check(previous.lane == action.lane && previous.raw_tx_ref.sha256 == action.raw_tx_ref.sha256 && previous.nonce == action.nonce
+                && previous.tx_hash == action.tx_hash, "conflicting original Force transaction")?;
+            return Ok(receipt.clone());
+        }
+        check(action.release_seq > 0 && action.nonce == self.next_nonce, "invalid Force transaction release or nonce")?;
+        check(self.queued.last().is_none_or(|(prior,_,_)|prior.release_seq <= action.release_seq), "unordered Force Ack release")?;
+        let slot = self.included_slot + 1;
+        check(!self.queued.iter().any(|(old,_,offered)|*offered == slot && old.lane == action.lane), "Force per-slot lane capacity exhausted")?;
+        let raw = super::force_suite::config::reference_bytes(archive_root, &action.raw_tx_ref)?;
+        check(batch_services::frame::commitment(&raw) == action.tx_hash, "Force raw transaction hash mismatch")?;
+        let sequence=self.queued.len() as u64 + 1;
+        let queued_path = self.directory.join(format!("queue-{sequence:08}.json"));
+        super::worker::durable_file(&queued_path,&serde_json::to_vec(&json!({"queue_seq":sequence,"slot":slot,"action":action}))?)?;
+        ready(&self.apply(l1_adapter::Action::Tick { reference_us:tick })?)?;
+        let reply = self.apply(l1_adapter::Action::Submit { raw:batch_services::crypto::hex(&raw) })?;
+        let status = match &reply.outcome {
+            l1_adapter::Outcome::Ready { result } => {
+                check(result["submitted_tx_hash"] == batch_services::crypto::hex(action.tx_hash.as_bytes()), "Anvil queued a different transaction")?;
+                if hide_reply { L1EnqueueStatus::Unknown } else { L1EnqueueStatus::Queued }
+            }
+            l1_adapter::Outcome::Wait { .. } => L1EnqueueStatus::Unknown,
+            _ => return Err(problem(format!("Force Submit {reply:?}"))),
+        };
+        let receipt = L1EnqueueReceipt { queue_seq:sequence, tx_hash:action.tx_hash, status };
+        super::worker::durable_file(&self.directory.join(format!("queue-{sequence:08}-reply.json")),&serde_json::to_vec(&receipt)?)?;
+        self.queued.push((action,receipt.clone(),slot));
+        self.next_nonce += 1;
+        Ok(receipt)
+    }
+
+    pub fn lane_available(&self, lane: super::force_suite::types::L1Lane) -> bool {
+        !self.queued.iter().any(|(action,_,slot)|*slot == self.included_slot + 1 && action.lane == lane)
+    }
+
+    pub fn was_queued(&self, hash:Hash32) -> bool {
+        self.queued.iter().any(|(action,_,_)|action.tx_hash == hash)
     }
 
     fn record(&mut self, command: &l1_adapter::Command, reply: &l1_adapter::Reply) -> M1Result<()> {

@@ -37,7 +37,7 @@ struct PublicMaterial {
     worker_l1_projection: L1Fixture,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InitialPolicy {
     format: String,
@@ -411,7 +411,7 @@ pub(crate) fn sha(bytes: &[u8]) -> Id {
     Sha256::digest(bytes).into()
 }
 
-fn decode_sha(text: &str) -> M1Result<Id> {
+pub(crate) fn decode_sha(text: &str) -> M1Result<Id> {
     check(
         text.len() == 64
             && text

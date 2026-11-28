@@ -101,7 +101,7 @@ fn run_worker(pid: Pid, root: PathBuf, auto_force: bool, force_suite: bool) -> R
     let member = u32::from(pid.member().get());
     let native = cfg.signer(member, profile::fixture_key(pid))?;
     let mut replica = Replica::new(cfg.clone(), member, native)?;
-    let material = ReadyMaterial::prepare(launch.inputs.clone(), &launch.install, pid)?;
+    let material = ReadyMaterial::prepare_with_history(launch.inputs.clone(), &launch.install, pid, launch.suite_run.is_some())?;
     if force_suite {
         replica.prepare_force_suite(material);
     } else {
@@ -370,7 +370,7 @@ impl ForceSuiteWorker {
         if config.binding(member) != self.cfg.binding(member) {
             return Ok(ForceReply::Reject);
         }
-        let Ok(material) = ReadyMaterial::prepare(self.launch.inputs.clone(), &install, self.pid)
+        let Ok(material) = ReadyMaterial::prepare_with_history(self.launch.inputs.clone(), &install, self.pid, self.launch.suite_run.is_some())
         else {
             return Ok(ForceReply::Reject);
         };
