@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T20:55 巡检：最小leaf代码链提前消费与短预检实测
+
+原FS03已交nonce接口候选17d33a918493a2388ff8e640c87f0c8d05e6428f。owner报告locked/offline编译、精确真实Anvil leaf测试1/1通过，WAIT后换报价/重复/reopen仍保留原terms，prepared raw/hash一致，批次尚未提交。独立Verifier/Tester仍收尾，不标最终组件或F1通过。协调只读Git依赖切片确认代码链为c9c10701080a9f6f72ab57a851c017aa264734f5→17d33a918493a2388ff8e640c87f0c8d05e6428f，实际只写g1_delivery.rs、原fs03_component harness、授权5行delivery.rs getter，均不写共享mod。已精确steer FS01允许先按此链接线/编译，并同步FS03保留候选不amend；不再等待整个feature结束。正式集成验收仍待独立封口。
+
+FS04短预检原件已读并复算三份主输出hash：0/8/32三个native进程各自非阻塞获取/释放锁，wall分别0.013/1.544/7.227s，输出200/122438/489146字节，无资源触界。共40实际case、8种掩码、360 step、700认证计入、20 proposal；签名/广播/EVM/有效控制均0。checkpoint SHA-256 58cd5186676c13dd7b11b65d8fe5024e5a488a377c912ff90bd3531492c32b8e，源binary仍固定305/046e…，原341 LOCK_BUSY不改绑。仅有限预检，不外推全矩阵耗时或宣称32768/64覆盖；同一程序读多case，不按mask启动进程。
+
+FS01 host仍精确e321且已准备各角色接点，尚未收到leaf前不自造临时实现。FS02来源合同34e5dcee710a254cee5d46362a6d4f42171e9074已冻结，当前尚未交guard代码验收结果。FS04正在原actual_g1路径扩展共用630 intake，无新程序/生产路径改动；旧deadline失败仍保留。
+
+本轮四项活跃，未增加/恢复其他聊天。六项原生状态与cursor已更新，lead保存Ultra，default沿显式ACK；紧凑wait_threads6s超时后本机读取/精确steer成功。心跳进程核实存在且继续写日志；无HALT证据，monitor.enabled=true。
+
 ## 2026-11-28T20:48 巡检：host接点、nonce保留与F15最小修复
 
 FS01的36d修复已完成独立窄复核与少/零贡献目标回归，完整K4尚未重跑；新增host接点e321993d9757b2a1473a5568808b0b0c6095ad2b已锁定离线编译，交真实逐提交GFR/ChainView原件与按角色typed/sealed L1。精确提交已转原FS03，不把编译接点当Inbox/双D已运行。
