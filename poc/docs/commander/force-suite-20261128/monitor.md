@@ -1,5 +1,13 @@
 # 首批派发与巡检记录
 
+## FS04 阶段完成与 FS06 补位准备
+
+FS04最终P2提交 `8a4d18f76c72842ef8f422896682cbb72df85291` 已由独立Verifier与最终SHA的Tester完成轻量验收：12组自检、46个CLI样例、19个报告负例均符合预期。Tester检查点SHA-256为 `104d2d4396208e944f2e092fc0e7b101bff569a18030a7738a42ef0c860a7a9d`，协调者已复算匹配，native状态确认该轮completed/idle。FS04转入waiting-real-evidence，完整feature仍未完成，F1仍为INCONCLUSIVE_NOT_EXECUTED；不抢占活跃槽等待未来输入。
+
+FS06只建设最小离线数据回放组件，先用明确测试夹具的r2 bundle和INCONCLUSIVE报告验证字段/交互；真实K1–K4/长跑验收待真实证据。报告中的输入候选SHA与checker SHA必须分别保留。数据参照点及FS04剩余原始签名、frames、journal、gpos、完整前缀接线要求都写入派发提示词。
+
+桌面worktree准备接口本轮未返回操作路径/ID；终止等待后核对Git worktree和预期目录，尚无FS06路径，不重复建聊天。后续采用已安装Codex原生managed-worktree CLI做仅初始化的短轮次，确认准确工作树/HEAD与新thread ID后，再通过已验证本机服务接入同一聊天；不手工git worktree add，不使用其他任务工作树，不绕过权限或更换模型。
+
 ## 首次周期巡检：共享类型依赖已释放
 
 FS01-R1 `899e7698e3a99a86063fc08b51c139c2ffdf6946` 已交共享DTO/端口及模块登记，导入路径为 `poc_native_runtime::m1_smoke::force_suite::types`。实现方实际 `cargo check --lib --locked` 通过，独立静态复核未发现消费阻塞；不等于完整FS01或F1通过。协调者已通过精确active turn steering将该SHA交给FS02/03/05；不需要等待FS01-R2。FS02/03各自专属Builder测试harness路径已补记在冻结记录。
