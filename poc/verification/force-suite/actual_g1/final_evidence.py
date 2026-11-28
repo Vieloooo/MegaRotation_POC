@@ -80,18 +80,11 @@ def _inputs(archive, files, publication, binding):
     }
 
 
-def check_final(archive, files, publication, binding, build):
+def invoke_final(binary, inputs, publication):
+    """Run the reviewed executable only after the caller binds every input FileRef."""
     proof = publication["final"]["original"]
-    assertion = {"id": "009_H1_FINAL_CRYPTO", "verdict": "INCONCLUSIVE", "original": proof,
-                 "scope": "native Final certificate and original h1 subject"}
-    if build is None or archive.overlay is not None:
-        return {**assertion, "detail": "no trusted Final tool supplied for this original invocation"}
-    try:
-        manifest, record, binary = _trusted_build(*build)
-    except (Missing, ValueError, TypeError, KeyError, OSError) as error:
-        return {**assertion, "detail": f"Final helper unavailable or untrusted: {error}"}
-    policy, inputs = _inputs(archive, files, publication, binding)
-    command = [str(binary.path), *(str(blob.path) for blob in inputs.values())]
+    roles = ("registry", "config", "result", "package_registry", "package_config")
+    command = [str(binary.path), *(str(inputs[role].path) for role in roles)]
     try:
         process = subprocess.run(command, capture_output=True, timeout=30, check=False)
         outcome = json_value(process.stdout)
@@ -106,10 +99,28 @@ def check_final(archive, files, publication, binding, build):
                 digest(inputs["result"].raw[lo:lo + width]), publication["computed_subject"], publication["cid"])
                  and outcome["reason"] == "FINAL_VERIFIED", "Final child context differs from archived h1 binding")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-        return {**assertion, "detail": f"Final helper could not supply a bound result: {error}", "build_record": manifest.loc()}
-    artifacts = {"originals": {name: blob.loc() for name, blob in inputs.items()}, "source_pins": policy.loc(),
-                 "build_record": manifest.loc(), "binary": binary.loc(), "build": record, "command": command,
-                 "child_output_sha256": digest(process.stdout), "child": outcome}
+        raise Missing(f"Final helper could not supply a bound result: {error}") from error
+    return {"originals": {name: blob.loc() for name, blob in inputs.items()}, "binary": binary.loc(), "command": command,
+            "child_output_sha256": digest(process.stdout), "child": outcome}
+
+
+def check_final(archive, files, publication, binding, build):
+    proof = publication["final"]["original"]
+    assertion = {"id": "009_H1_FINAL_CRYPTO", "verdict": "INCONCLUSIVE", "original": proof,
+                 "scope": "native Final certificate and original h1 subject"}
+    if build is None or archive.overlay is not None:
+        return {**assertion, "detail": "no trusted Final tool supplied for this original invocation"}
+    try:
+        manifest, record, binary = _trusted_build(*build)
+    except (Missing, ValueError, TypeError, KeyError, OSError) as error:
+        return {**assertion, "detail": f"Final helper unavailable or untrusted: {error}"}
+    policy, inputs = _inputs(archive, files, publication, binding)
+    try:
+        artifacts = invoke_final(binary, inputs, publication)
+    except Missing as error:
+        return {**assertion, "detail": str(error), "build_record": manifest.loc()}
+    outcome = artifacts["child"]
+    artifacts.update(source_pins=policy.loc(), build_record=manifest.loc(), build=record)
     if not outcome["crypto_valid"]:
         return {**assertion, "verdict": "FAIL", "detail": outcome["reason"], **artifacts}
     return {**assertion, "verdict": "PASS", "detail": "original h1 Final and its internally computed subject verified", **artifacts}

@@ -213,16 +213,28 @@ def check_native(tape, tape_path, indexed, events, failure, wire, proto, run):
         if identity is not None and head_name in indexed:
             scope["head"] = _head(body, indexed[head_name], identity, "root-step", count, checksum, wire)
             checked_files.add(head_name)
-        if identity is not None and witness_name in indexed:
-            witness_head = indexed.get(witness_name + ".head")
-            cid, witness_records, scope["witness"] = _witness(indexed[witness_name], witness_head, identity, wire)
-            checked_files.add(witness_name)
-            if witness_head is not None:
-                checked_files.add(witness_name + ".head")
+        witness_sets = {}
+        if identity is not None:
+            for source, witness_blob in indexed.items():
+                if not re.fullmatch(re.escape(witness_name) + r"(?:-[0-9a-f]{64})?", source):
+                    continue
+                witness_head = indexed.get(source + ".head")
+                cid, witness_records, info = _witness(witness_blob, witness_head, identity, wire)
+                need(cid is not None and cid not in witness_sets and source in (witness_name, witness_name + "-" + cid),
+                     "indexed witness ledger CID or role", witness_blob)
+                witness_sets[cid] = witness_records, info
+                checked_files.add(source)
+                if witness_head is not None:
+                    checked_files.add(source + ".head")
+                if source == witness_name:
+                    scope["witness"] = info
+        if witness_sets:
+            scope["witnesses_by_cid"] = {cid: info for cid, (_, info) in witness_sets.items()}
             for record in records:
                 receipt = record["carried_witness_receipt"]
+                witness_records, _ = witness_sets.get(record["ack"]["cid"], ({}, None))
                 witness = witness_records.get(receipt["sequence"])
-                need(record["ack"]["cid"] == cid and witness is not None and receipt["hash"] == witness[0],
+                need(witness is not None and receipt["hash"] == witness[0],
                      "Ack witness receipt differs from indexed witness ledger", record["ack"]["detail"])
                 record["indexed_witness_record"] = witness[1]
         counts.append(scope)

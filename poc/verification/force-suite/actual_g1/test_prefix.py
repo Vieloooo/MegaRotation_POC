@@ -42,6 +42,16 @@ def row_vector(parent, metadata, credits, transfers=()):
 
 
 class PrefixPreparation(unittest.TestCase):
+    def test_future_authorized_force_cannot_be_reported_as_applied(self):
+        adapter = _local_decoder("frozen_delivery")
+        position = {"kind": "Force", "key_us": 54_000_000, "index": {"L1": {"block": 22, "tx": 0, "log": 0}}}
+        control = {"act_us": position["key_us"], "position": position["index"]["L1"], "originals": {"receipt": {"case": "source fixture"}}}
+        terminal = 51_510_250
+        self.assertEqual(adapter._applied([control], [], [], {}, terminal, [], prefix, {}), [])
+        self.assertEqual(control["activation_status"], "INCLUDED_AND_FINALIZED_FUTURE_ACTIVATION")
+        with self.assertRaisesRegex(Rejected, "application before activation"):
+            adapter._applied([control], [{"data": {"detail": {"position": position}}}], [], {}, terminal, [], prefix, {})
+
     def test_full_positions_and_cross_key_receipt_conflict(self):
         force = position("L1", 100, {"block": 1, "tx": 2, "log": 3})
         resume = {**position("L1", 102, {"block": 1, "tx": 2, "log": 3}), "kind": "Resume"}

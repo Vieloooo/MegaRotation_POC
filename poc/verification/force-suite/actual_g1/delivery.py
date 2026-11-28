@@ -179,7 +179,7 @@ def _accepted(value, recipient, batch, loc):
     return evidence["reference_us"]
 
 
-def _batch(archive, indexes, events, headers, record, config, helpers):
+def _batch(archive, indexes, events, headers, record, config, helpers, *, previous_cursor=None):
     codec, _, abi, _, _ = helpers
     tx, receipt, proof, raw, send_loc, sender, chain = record
     loc = proof["receipt"]
@@ -196,16 +196,22 @@ def _batch(archive, indexes, events, headers, record, config, helpers):
          and abi.decode_event(logs[0]) == ("CursorAdvanced", [sender, rid, prev, nxt, commitment]),
          "actual Inbox calldata/receipt cursor and commitment", loc)
     origin = config["genesisOrigin"]
-    need(prev == [0, origin, bytes(32), 0, b""] and nxt == [1, origin, bytes(32), 1, gpos] and first == last == 1,
-         "original h1 Inbox cursor/range", loc)
+    if previous_cursor is None:
+        need(prev == [0, origin, bytes(32), 0, b""] and nxt == [1, origin, bytes(32), 1, gpos] and first == last == 1,
+             "original h1 Inbox cursor/range", loc)
+    else:
+        need(prev == previous_cursor and first == prev[0] + 1 and last == nxt[0] and 1 <= last - first + 1 <= 2,
+             "original Inbox cursor chain and batch range", loc)
     keys = ("height", "origin", "frames_digest", "source_kind", "source")
     submission = abi.jsonable({"request_id": rid, "prev": dict(zip(keys, prev)), "next": dict(zip(keys, nxt)), "commitment": commitment,
                                "da_certificate": da_signature, "first_height": first, "last_height": last,
                                "gpos": gpos, "certifier_signature": certifier_signature})
     batch = {"position": {"block": block, "tx": tx_index, "log": 0}, "rpc_log_index": int(logs[0]["logIndex"], 16),
              "receipt": receipt, "tx": tx, "timestamp_s": timestamp, "chain": chain, "inbox": config["inbox"],
-             "config_ref": hex_bytes(config["configRef"], 32), "submission": submission, "commitment": commitment, "gpos": gpos}
-    bfile = _one(indexes["inbox_rows"].values(), "indexed batcher Inbox acceptance", loc)
+             "config_ref": hex_bytes(config["configRef"], 32), "submission": submission, "commitment": commitment,
+             "gpos": gpos, "cursor_wire": nxt}
+    bfile = _one((blob for blob in indexes["inbox_rows"].values() if blob.json()["position"] == batch["position"]),
+                 "indexed batcher Inbox acceptance", loc)
     indexed = bfile.json()
     visible = _accepted(indexed["accepted"], "batcher", batch, bfile)
     need(indexed["reader"] == "batcher" and indexed["visible_us"] == visible and indexed["position"] == batch["position"]

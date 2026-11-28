@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the pinned actual G1 K4 failed prefix and emit a separate FS04 companion report."""
+"""Read a pinned actual G1 attempt and emit an independent FS04 companion report."""
 
 import argparse
 from collections import Counter
@@ -19,12 +19,16 @@ PINS_SHA = "3300929c70524725c1cff48fdf75c1ffdd6250cbf7d1ba78703a2ec33a3a638c"
 CONTROL_PINS = SUITE / "independent/actual-g1-630/input-bindings.json"
 DELIVERY_PINS = SUITE / "independent/actual-g1-009/input-bindings.json"
 DELIVERY_SOURCE_PINS = SUITE / "independent/actual-g1-009/source-pins.json"
+FROZEN_PINS = SUITE / "independent/k3-001/input-bindings.json"
+FROZEN_SOURCE_PINS = SUITE / "independent/k3-001/source-pins.json"
 APPROVED = {
     "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6": (PINS_PATH, PINS_SHA),
     "b417f6d072aa8f1eaf4de92018019728a19fba371127b82875f2671e638e3f14": (
         CONTROL_PINS, "0e61446e69b4b68d9a21eb1ed7b6b26fc2d04cd9439d234a8c17b51e387c337b"),
     "996602404c7f16ec7ff9ab3ce36ce4f3ddfe463358126f275c4b10c87c4519ce": (
         DELIVERY_PINS, "60a83c906741cc348f89e7d8de5bdbcdafc8f0bf898c36e67e1110b5e3c52425"),
+    "8585802f2e424a43d0be0ce0071b5856d205fdb2fd037267e208d0da72addc15": (
+        FROZEN_PINS, "4609d04528cff8df20bdd8e5296fbb2a9bb70590d6d3a95d6473c9b0df06d260"),
 }
 SHARED = {
     SUITE / "evidence.py": "29bb6223138485df32f5cfaa534a5f3a0a54fcadf48e6d517e070d0cecb0d637",
@@ -61,7 +65,8 @@ EVENTS = {"Grant", "AckCommitted", "ProbeChallenge", "ProbeRoundClosed", "RunFai
           "ProofObserved", "RegionalDelivered", "GAccepted", "Handoff", "ForceRuntimeStopped", "GfrReplayRecord",
           "Create", "Prepare", "Ready", "Enter", "L1Included", "L1Finalized", "AuthorityDeployed",
           "GovernanceActionReleased", "PublicHalt", "BatchPreparedAck", "BatchActionReleased", "DeliveryEvent",
-          "DeliveryL1Visible"} | GOVERNANCE_EVENTS
+          "DeliveryL1Visible", "DGenesisObserved", "FrozenPrefix", "GPadding", "SlowGfrL1Withheld",
+          "SlowGfrL1Delivered", "SlowGfrWait", "IndependentGfrCommitted", "SamePositionGfrComparison"} | GOVERNANCE_EVENTS
 OBSERVATIONS = ("ProofObserved", "RegionalDelivered", "GAccepted", "Handoff")
 PELG_SOURCE = {"path": "poc/crates/sim-espresso/src/wire.rs",
                "sha256": "a6c82e2004810bec14bc728043221aa4750382a283725b62f2d930536e80d2fe"}
@@ -136,7 +141,10 @@ def _sources(candidate, pins, source):
     declared = pins.get("producer_codec_sources") or [
         {"revision": candidate, "path": path, "sha256": checksum} for path, checksum in CONTROL_CODECS.items()
     ]
-    if "shared_delivery_helpers" in pins:
+    if pins.get("prefix_adapter"):
+        ledger = read(FROZEN_SOURCE_PINS)
+        need(ledger.sha256 == "e3f59a93634d6fcd840dcfb4cd26798e660d270e7d829371954bb8e268d162fb", "unapproved frozen-prefix source ledger", ledger)
+    elif "shared_delivery_helpers" in pins:
         ledger = read(DELIVERY_SOURCE_PINS)
         need(ledger.sha256 == "c115aa163ba8c30794ecdb3349f9cdf6aa901298dbc6a05fb117954c7b38e322", "unapproved 009 source ledger", ledger)
         groups = ledger.json()["sources"]
@@ -220,7 +228,7 @@ def _binding(archive, result):
     schema_check(profile, validated["input_schema"].json(), "actual G1 profile", "SuiteProfile")
     schema_check(scenario, validated["input_schema"].json(), "actual G1 scenario", "ScenarioInput")
     need(profile_file.sha256 == manifest["config_hash"] and profile == scenario["profile"]
-         and scenario["provenance"] == "scenario" and scenario["case_id"] == outer["case_id"] == "K4"
+         and scenario["provenance"] == "scenario" and scenario["case_id"] == outer["case_id"] == pins.get("case_id", "K4")
          and scenario["seeds"] == manifest["seeds"] and scenario["run_id"] == manifest["run_id"]
          and profile["limits"] == manifest["limits"] and profile["backend_kind"] == manifest["backend_kind"]
          and scenario["end"] == outer["end"] and len(scenario["fault_batches"]) == outer["fault_batch_count"],
@@ -239,7 +247,8 @@ def _binding(archive, result):
         need({path: item["sha256"] for path, item in children.items()} == {files[k]["path"]: files[k]["sha256"] for k in roles},
              f"actual {field} index role binding", blob)
         input_indexes[field] = {"index": blob.loc(), "files": list(children.values())}
-    result["binding"].update(input_files=archived, input_package_references=referenced, input_indexes=input_indexes)
+    result["binding"].update(input_files=archived, input_package_references=referenced, input_indexes=input_indexes,
+                             case_id=scenario["case_id"])
     return bundle, scenario, files, native_proto, pins
 
 
@@ -376,6 +385,8 @@ def _l1(files):
                 hex_bytes(value["hash"], 32)
                 old, _ = headers.setdefault(number, (value, envelope))
                 need(old["hash"] == value["hash"] and old["timestamp"] == value["timestamp"], "conflicting observed L1 header", envelope)
+                if any(isinstance(tx, str) for tx in old["transactions"]) and all(isinstance(tx, dict) for tx in value["transactions"]):
+                    headers[number] = value, envelope
             elif method == "evm_mine":
                 mines.append(envelope)
             elif method == "eth_sendRawTransaction":
@@ -455,7 +466,7 @@ def _consume(archive, result, final_build=None):
     expected = ("ForceRuntimeStopped", "COMMITTED", "END_CONDITION") if completed else ("RunFailed", "REJECT", "REJECT")
     need(len(terminal) == 1 and (terminal[0]["row"]["kind"], terminal[0]["row"]["outcome"], manifest["stop_reason"]) == expected
          and terminal[0]["row"]["seq"] == trace["last"]["seq"] == pins.get("last_seq", trace["last"]["seq"])
-         and (trace["last"]["tick_us"] == hard_end if completed else trace["last"]["tick_us"] < hard_end),
+         and (trace["last"]["tick_us"] == pins.get("stop_tick_us", hard_end) if completed else trace["last"]["tick_us"] < hard_end),
          "runtime outcome is not bound to the actual terminal trace row", refs["trace"])
     end, = terminal
     result["runtime"].update(trace_endpoint=trace["last"], trace=end["loc"], terminal_kind=end["row"]["kind"],
@@ -483,6 +494,10 @@ def _consume(archive, result, final_build=None):
     if completed:
         if "signer_decisions" not in indexes:
             raise Missing("completed governance decision index")
+        if pins.get("prefix_adapter"):
+            _local_decoder("frozen_delivery").check_case(archive, result, pins, input_refs, bundle, scenario,
+                                                         indexes, events, refs["trace"], originals, end, final_build)
+            return
         delivery = _local_decoder("delivery") if "shared_delivery_helpers" in pins else None
         frontier = next((ref["sha256"] for ref in result["binding"]["producer_codec_sources"]
                          if ref["path"].endswith("viewer-gfr/src/frontier.rs")), None)
@@ -512,7 +527,7 @@ def _consume(archive, result, final_build=None):
 
 
 def _checker():
-    names = ("intake.py", "native.py", "probes.py", "controls.py", "delivery.py", "final_evidence.py",
+    names = ("intake.py", "native.py", "probes.py", "controls.py", "delivery.py", "final_evidence.py", "prefix.py", "frozen_delivery.py",
              "final_crypto/Cargo.toml", "final_crypto/Cargo.lock", "final_crypto/src/main.rs", "final_crypto/src/tests.rs")
     status = _git("status", "--porcelain", "--", *(str(HERE / name) for name in names))
     return {"revision": _git("rev-parse", "--verify", "HEAD").decode().strip(), "dirty": bool(status),
@@ -528,7 +543,7 @@ def check_prefix(root, *, fixture_overrides=None, final_build=None):
               "runtime_attempts_observed": 0, "completed_f1_cases": 0, "passed_f1_cases": 0,
               "independently_verified_controls": 0, "effective_control_total": None, "control_completeness": False,
               "missing_facts": ["independent Hub released-output proof at native persistence boundaries",
-                                "governance replay and whole-K4/F1 conformance"], "first_difference": None}
+                                "governance replay and whole F1 conformance"], "first_difference": None}
     try:
         _consume(Archive(root, fixture_overrides), result, final_build)
         result["evidence_integrity"] = "CHECKED_AVAILABLE_PREFIX"
