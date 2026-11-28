@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 新链 bootstrap 与首笔真实自动 Force 已观察
+
+G1部署修复 `630b5ef4f8b596b94597adf740eecc3820c89544` 保留origin3，slot3同一受控事件Tick→提交部署nonce0→Mine，并以成功收据/预测地址/初始化日志作为开放队列条件。锁定离线构建通过；新链新目录 `fs01/g1/k4-control-630b5ef-1` 实际在τ6/b3/tx0收到status1，同一部署hash `0x7e4a…dac612` 的Authority地址匹配，Inbox发出CursorInitialized(h0,origin3)。旧496失败链/包未复用或改绑。
+
+同一新attempt已观察到真实自动控制：τ15.310提出id1/mask2，signer0/1分别15.320/15.330签署，15.340 nonce1广播 `0xaa75f115e9fc7d0649099c1b0b3840c9999d3949eca0e89bf5d4da0934d0d3a8`；b8/t16 receipt status1，Force日志mask2、act26，tx内/RPC log索引均0。此时尚待GFR实际激活、后续WINDOW_BUDGET/Expire与完整46s结束条件，不能提前标K4通过。
+
+FS04对实际批量fixture已确认：原341载体固定order012，只能覆盖默认/循环重标号。协调者将一个具体test-only缺口交FS02：可选合法permutation的fixture顺序输入，默认012、拒绝expected字段不变，生产adf96算法与共享schema不改；只少量新顺序/默认回归后交新具名候选，不扩任意duty/context接口。这不阻塞G1，旧341计数不升级成完整六种置换已跑。
+
+FS04继续旧失败prefix的实际intake，新链目录未封存前不推尾段或混入旧包；新旧收据、候选与原始hash分别保留。正常缺陷修复没有HALT条件，监控继续。
+
 ## 启动收据定位与批量端口正式交接
 
 FS02载体阶段已正常completed/clean，受验 `341341fbff10c333180dd66184e9d9db148d131a`、仅报告HEAD `c1430b862efb386715dc68660f7a30933d8645a9`。17/171/392/11计数、3份非法输入拒绝与原组件12/12回归由独立Verifier和Tester确认；所有签署动作/真实签名/广播/EVM/有效控制仍0。正式API和已审binary hash已交FS04；先做小批次墙钟/step/输出字节预检、数据盘TMPDIR，不因固定启动开销直接推全矩阵保证，不长占锁阻塞G1。固定fixture只覆盖NEXT branch0/window1–10/缺高2/授权7，其余context不伪装已跑。

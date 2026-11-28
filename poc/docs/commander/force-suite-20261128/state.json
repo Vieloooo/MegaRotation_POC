@@ -18,14 +18,14 @@
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "FS02 port delivered and handed to P3 with resource preflight; independent bootstrap origin3/b1 failure diagnosed and routed to G1; no HALT",
+    "last_check": "new chain b3 bootstrap and b8 first automatic mask2 Force receipt observed; actual act/budget/HALT/tail pending; FS02 minimal order fixture gap assigned",
     "local_interval_seconds": 180,
     "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-28T20:00:17.655873+08:00",
+    "last_check_at": "2026-11-28T20:08:42.700244+08:00",
     "latest_scope_verdict": "no substantive off-track finding in bounded source-first read-only review",
-    "active_job_count": 2
+    "active_job_count": 3
   },
   "jobs": {
     "FS01": {
@@ -61,22 +61,33 @@
       "g1_prefix_bundle": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-prefix-496f09c-1/evidence-bundle.json",
       "g1_prefix_bundle_sha256": "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6",
       "g1_prefix_status": "FAILED/INCONCLUSIVE at tau29.002/seq10358; formal K4 not completed",
-      "current_blocker": "worker5 historical anchor full-window guard rejects valid SessionEnd h1; minimal owner fix ongoing",
+      "current_blocker": "new630 control attempt ongoing; GFR act/budget/HALT/tail not yet accepted",
       "bootstrap_finding": {
         "source_prefix": "496f09c542291e0e17b264ee293af71ea6d6976b",
         "tx_hash": "0x7e4a0e0f80cf5b6a00fcda3648d62c9fd236d3999dc47e3f782f3b63a5dac612",
         "fact": "b1 tx0 formal deployment receipt status0/null; constructor genesisOrigin3 requires current block>=3",
         "fix_owner": "FS01 hub.rs/l1.rs",
         "required_action": "preserve origin3; submit immediately before slot3 Mine in controlled order; require successful receipt/address/bootstrap evidence",
-        "delivery": "native turn/steer acknowledged; no new contract/ABI/path needed"
+        "delivery": "native turn/steer acknowledged; no new contract/ABI/path needed",
+        "status": "fixed-in-new-chain-receipt-observed",
+        "fix_sha": "630b5ef4f8b596b94597adf740eecc3820c89544",
+        "new_receipt": "tau6/b3/tx0 status1; predicted Authority and Inbox CursorInitialized(h0,origin3) matched"
+      },
+      "current_attempt": {
+        "candidate_sha": "630b5ef4f8b596b94597adf740eecc3820c89544",
+        "directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-control-630b5ef-1",
+        "sealed": false,
+        "first_control_tx": "0xaa75f115e9fc7d0649099c1b0b3840c9999d3949eca0e89bf5d4da0934d0d3a8",
+        "observed_control": "id1/mask2 proposed15.310; signer0/1 15.320/15.330; broadcast15.340 nonce1; b8/t16 status1 mask2/act26",
+        "formal_k4_pass": false
       }
     },
     "FS02": {
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
       "title": "FS02 Force地区探测与自动治理",
       "worktree": "/home/jy/.codex/worktrees/force-fs02/megaroation_poc",
-      "status": "waiting-matrix-consumption",
-      "phase": "actual-step-port-delivered; full-corpus-FS04-pending",
+      "status": "active",
+      "phase": "test-only-order-input-gap",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
@@ -102,13 +113,15 @@
       "delivery_sha": "751de6f161649bf190fbcd3126d93c98d7216855",
       "feature_complete": false,
       "limits": "Full C2 same-flow replay and integrated F1 matrix/cases remain open",
-      "last_native_turn_id": "01a221eb-a963-7173-8eec-c7f0b4f26cb6",
+      "last_native_turn_id": "01a2220c-35d7-7e00-9e63-4d82eea0ef49",
       "last_native_turn_status": "inProgress",
       "independent_replay": "5/5 targeted existing cases passed; 7 filtered; host content-filter interruption, not human stop; original agent not resumed",
       "rule_batch_proposal_sha": "802764f01706aef7c9746502ab274c5e061bca72",
       "rule_batch_candidate_sha": "341341fbff10c333180dd66184e9d9db148d131a",
       "rule_batch_status": "independent+Tester 17 cases/171 steps/392 COUNTED/11 proposals; malformed input3 rejected; component12/12; full matrix not run",
-      "rule_batch_delivery_sha": "c1430b862efb386715dc68660f7a30933d8645a9"
+      "rule_batch_delivery_sha": "c1430b862efb386715dc68660f7a30933d8645a9",
+      "rule_batch_delivered_sha": "341341fbff10c333180dd66184e9d9db148d131a",
+      "rule_batch_order_gap": "optional legal permutation fixture order; production algorithm frozen"
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",
