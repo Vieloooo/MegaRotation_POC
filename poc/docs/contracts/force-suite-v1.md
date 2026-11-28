@@ -1,6 +1,6 @@
 # Force 专项公共接口 FS01-I v1
 
-2026-11-28，待协调者冻结。基线 `64cf3edb88275b9bb62c617c7b5c427471b807b1`。本合同供 FS02–06 审查和接线。FS02/03 组件提交、FS04 判定格式和同候选运行结果均待后续交付。
+2026-11-28，P1 协调修订 r2，待协调者冻结。基线 `64cf3edb88275b9bb62c617c7b5c427471b807b1`，在 FS01-I `e9ecc486263df3ffa029baebfc8227409d1f893a` 上依次消费协调依赖 `6a701b2a1ec5229ccca173b4b3b1ffa08300a859`、`7684f210873117617683c22d6e1dc408c4076ecf`。本合同供 FS02–06 审查和接线；FS04 来源检查点 `d8f3745f1d0e1f72cb36bf75501c1bc5589730bf` 已只读查阅，不代表其接受本接口。FS02/03 组件提交及同候选运行结果仍待后续交付。
 
 ## 1. 依据与所有权
 
@@ -10,6 +10,7 @@
 | [v10 Session §§3–4](../../../formalization_v10/02_session_program_zh_v0_1.md)、[Manager §§3–4](../../../formalization_v10/03_session_manager_zh_v0_1.md)、[GFR §§3–5](../../../formalization_v10/09_finality_rules_zh_v0_1.md)、[Authority §§3.9、3.11–12](../../../formalization_v10/01_l1_authority_zh_v0_1.md) | 各 cid 独立 Enter/Close；有序重放、实际 Tail/锚、历史 Plan、逐高过期检查、连续 G 接纳及独立 D。 |
 | Regional BFT gitlink `691cfc14daaa53c1a08cbd87dd3fe0cd60a214e6` 的 DESIGN §3.1；Commonware `2026.10.0` 的 `consensus/src/simplex/mod.rs`、`utils/src/faults.rs` | Notarize/Nullify 观察、Finalization 与完整区块交付分别记录。每区五人取 N3f1 quorum=4，按该区真实有序 signer 注册表验域和 subject。 |
 | [批次合同 §§2–7](task-contract-batch-services-v1.md)、[派生合同 §§3–9](task-contract-derivation-v1.md)、[I1b 合同](task-contract-i1b-v1.md) | 复用 BS-FRAME-v1、cursor、既有 native/DEP/执行、GFR position 编码及受控持久化。以下文件布局、故障投递和端口属于 adapter 约定。 |
+| [P1 协调决议 §§1–3](../commander/force-suite-20261128/interface-decisions.md) | adapter 明确未广播提案 age<1s、广播前 payload 变化换号重提，以及治理持久快照加既有证据重放引用的最小范围；不修改 F1/v10。 |
 
 输入指纹采用 SHA-256，均为原始文件字节。F1 `7ea69c1ccce973a7e76d342a46a8250104663eb2458403f12f2dc9a823a72246`，C2 `dcc4d9b4180df3aee21b4c43e3c05e085985fd6b258ed9395d37c48c692f9b77`，[时间规范](../milestones/仿真时间参数与恢复窗口规范.md) `7254372888f0c016652335e9b7dc78de813ea43595df30394b249e1fa519b1a7`，长跑日程见 §2。
 
@@ -52,6 +53,8 @@
 | signer.step | FS02 每次消费 `SignerObservation=(signer_id,delivered_event,clock_sample_and_lease_ref,l1_advertised,l1_verified,espresso_advertised,espresso_verified,replay_pc,tail_ref,branch,cid?,g_head_ref,gprime_head_ref,d_head_ref,q,theta_us,x_begin_us?,x_progress_us?,probe_round_refs,history_policy_ref,submission_budget_ref,missing[])`。tips 带高度、块 hash/前缀引用；观察记录 C2 §5 三次完整 q/θ 历史，行政授权、分支 enabledMask 与实际 floor 的精确历史依据分别可读。probe_round_refs 解出本轮 challenge/响应/收讫/关闭记录。submission_budget_ref 指本人已交付的 §4 预算，缺失为 null 并列入 missing。时间与已知缺口按该 signer 自己的到达流形成，隔离 Hub 真值、其他 signer 私有输入及将来日程。 |
 | signer.step 出口 | 返回 `(new_state,decision_log,pending_actions[])`。日志含 observation 引用、reason、候选/order/mask 与签名依据。提案、本人签署及广播前复核各自保存所核的 submission_budget_ref，未知、过期或承诺无法赶上则禁止签署/首次广播。`GovernanceAction=(kind,request_id,control_seq,payload_ref,digest,signer_or_sender,proof_ref)`，kind 为 propose/sign/submit/reconcile；sign 的 proof_ref 为个人签名；仅 submit/reconcile 另有三个必填键 `raw_tx_ref,tx_hash,nonce`，绑定原交易，submit 须 2 名不同成员同 digest。无动作保留 reason 和输入位置；不能由动作直接写 GFR。 |
 
+未广播提案自首次持久化起仅在 `age_us<1000000` 有效，等号及以后到期；重放、续租或重试不重置其原起点。能确认尚未广播时，期限到达或复查失去守卫即持久销记旧提案及其未释放动作，保留签名、原字节和全部预留 requestId/controlSeq；再次满足守卫的提案使用高于此前全部已预留及链上已接纳相应序号的新 requestId/controlSeq。广播前候选变化若使规范 payload 的任何字段改变（包括候选纯扩张导致完整 mask 改变），同样弃旧并用新号重提，不原位修改已签字节，不混入旧签名。仅当 payload 未变且全部守卫仍成立时才可沿用。已经广播或不能证明尚未广播时，不因 age、候选变化或恢复而释放槽位、改名单或换 hash；保持原 raw tx/hash 对账或原样重发，激活仍按实际 Tail/history/Ref 处理。
+
 native-15 使用 15 个固定身份的常驻原生进程。region-model 用相同端口及下游验证，单独封存标记；模型签名 fixture 与原生 Final 原始帧必须可辨。四份 ping 不生成 Ready/Enter/Final。Force 须有覆盖 act 的 Espresso watermark 及完整 finalized L1 前缀，按实际 Tail/锚及历史 policy 安装（同 branch 跨 regular 可有效，stale branch 或 HALT 为 NOOP），以新职责首个合格实体块进 G 记录生产恢复。
 
 ## 4. 已提交 G、统一 L1 与独立 D
@@ -73,8 +76,8 @@ Batcher/Certifier 各验自己的 finalized cursor、真实父状态与连续区
 [evidence-schema.json](../../scenarios/force-suite/evidence-schema.json) 的根为 EvidenceBundle。manifest 绑定精确候选/dirty、实际 binary 集/工具链/lock、合同与 FS04 独立预期、两 schema、profile/case 原字节、三个 seed、backend、命令、资源上限、首末交付尝试的 EventPoint、归档 attempt 与命名暂停。原始流缺失以 null 保留缺口，禁止推定零事件。完成的空流须封存可读的空记录文件；正式候选须 clean 且 hash 全部可解析并验证。
 
 - streams 各指向原文件或归档索引（UTF-8 JSON 的 FileRef 数组，顺序固定）。trace 含全部实交付事件及 outcome；frames 为 Grant/Ack 原字节；fault_receipts 供诊断。identity_journals 按 15 身份/cid 保存 Clock、Ready、签名、terminal；probe_rounds、signer_decisions、public_bytes、L1 原交易/收据、DA/frames、G/G′/D 行保留完整来源。输入和对照的 binary、工具链集也用同一索引语义。每行依 seq/原始位置回到对应原文。
-- Snapshot v1 绑定 run_id、config_hash、切面 through（EventPoint.seq 指定 trace 行，tick_us 等于该行 delivered_us，event_sha256 是含末尾单个 LF 的整行原始 UTF-8 字节 SHA-256）和六组组件 refs；各引用内容含该组件快照 codec 版本。Hub 保存队列、随机流、已处理故障和待释放效果；regions 保存所有身份/所有 cid 的 terminal、签过的 subject、journal head 与去重索引；公共读者各存前缀/pc/G。FS02 保存轮次/探测、逐 signer 进度/历史 policy、已预留序号/签名/在途原交易。L1 保存实链前缀及队列/对账，FS03 保存批次/认证 cursors、DA、逐高 G′ 和两读者 D。仅可在 Hub 验 Ack 并持久提交、所有组件同一切面封存的 COMMITTED 行截快照。错 run/config/seq/hash 或组件不齐拒绝采用。
-- 创世自 trace.seq=1、快照自 through.seq+1 顺序重放原始流，保留其间全部 WAIT/REJECT/REPLAY；比较 C2 §11 的轮次/可达、最后合格进展键、逐高 G′、request/digest/raw tx、历史 policy 和恢复首块。冻结目标另存 EventPoint、gpos、H*、完整前缀记录引用。输入 bundle 首先以 check_report=null 封存；FS04 核验该原件，最终索引链接其未改字节和不透明报告的 FileRef。报告的语义、schema 与判定归 FS04。
+- Snapshot v1 明确 `scope=governance-replay`：仅要求完整治理持久快照，绑定 run_id、config_hash 和治理已持久处理到的 through（EventPoint.seq 指定 COMMITTED trace 行，tick_us 等于该行 delivered_us，event_sha256 是含末尾单个 LF 的整行原始 UTF-8 字节 SHA-256）。components.governance 记录 codec 版本、轮次/探测、各 signer 自己的前缀/pc/进度/历史 policy、日志序号、全部预留号/签名/在途原交易、逐高 G′ 及恢复跟踪。必需的 region_journals、public_readers 是既有逐身份 journal 和公共日志/读者重放位置的证据引用；可选 hub、l1、delivery_readers 仅引用实际已有证据或重放位置，各自保留类型/版本/覆盖范围，不承诺它们具有在线快照或 restore。另由 streams.trace 提供同一已交付事件流。治理快照错 run/config/seq/hash、状态不完整或必需引用缺失时拒绝采用。无需其他组件在同一切面原子封存，不把新增 Hub/native engine/Anvil/DA/D 在线 snapshot/restore 设为本 PoC 前置；已有 terminal/签名/journal 状态仍须保留，必测实际触达的持久边界仍须验证。
+- 治理离线重放从创世或完整治理快照的 through.seq+1，按原顺序消费各 signer 实际收到的同一事件流，保留相关 WAIT/REJECT/REPLAY 和其原位置；比较 C2 §11 的轮次/可达、最后合格进展键、逐高 G′、request/digest/raw tx、历史 policy 和恢复首块。使用既有 journal、公共日志、交付证据及其位置核对输入，输出只与记录的决定/动作比对，不重新向网络或 L1 释放，不据此声称整个运行系统已恢复。冻结目标仍另存 EventPoint、gpos、H*、完整前缀记录引用。输入 bundle 首先以 check_report=null 封存；FS04 核验该原件，最终索引链接其未改字节和不透明报告的 FileRef。报告的语义、schema 与判定归 FS04。
 - 无效版本、重复键异内容、域/签名/对象矛盾、synthetic 混入正式输入或后端混标为 REJECT；尚缺合法前缀、初始时钟样本或其他必需输入时原位 WAIT；已检测到 ClockUnsafe 必须执行上文 terminal 守卫。资源触界持久记录最后提交位置、未完成工作与 RESOURCE_LIMIT，保全既有证据。明确违例或服务承诺超界优先 FAIL；否则必要证据/前提/覆盖缺失及资源中断为 INCONCLUSIVE，列明范围。生产进程不作 PASS 判定。
 
 ## 6. 接口验收用例
@@ -85,7 +88,9 @@ Batcher/Certifier 各验自己的 finalized cursor、真实父状态与连续区
 | 4 份及时 ping 但停产；3 份及时 ping 仍有完整新实体 | 同一入口分别形成 ONLINE 与生产停滞、探测不足与生产进展。第 4 份恰在截止计入，迟 1 µs 不计；3/4 distinct Final signer、错域/重复、proof 先到再补 body/祖先分辨验证、完整交付和 G 接纳。 |
 | 关闭有 pending work 的 cid 后 reload、重投旧 Grant，再安装另一合法 cid | 旧身份/签名/terminal 可审计，旧实例无新签名，新 cid 独立 Ready/Enter。四名同 cid 须独立在首槽前至少 1000 µs Enter；按共同参与区间实测 view 同步的 399000 µs 余量。 |
 | 一名公共读者缺控制，随后补齐；两签者前缀错开 | 慢读者原位 WAIT，补齐后相同位置两读者一致；仅一人具备材料不广播。对 h2 的 42s 截止，仅将预算最迟收录从 24s 换成 26s，完成上界从 40.75s 变为 42.75s，后者不得签。两人同合法 payload、广播前守卫仍满足才可受控释放。 |
+| 未广播提案 age=999999/1000000/1000001 µs；广播前 mask 纯扩张或其他 payload 变化；广播后/结果未知时同样变化 | 有效/到期/到期；已知未广播的旧提案和动作作废，审计保留，新号重新通过守卫；仅 payload 未变且守卫成立可沿用。已广播/未知始终对账原交易，不生成第二条控制。 |
+| 治理快照加既有 journal/公共/事件引用；不提供 Hub/native/Anvil/DA/D 在线状态 | 可做 C2 §11 的治理创世/快照离线重放比较；不要求跨组件原子快照，不声称已验证在线恢复。缺真实治理状态或必需重放输入仍拒绝采用/等待材料，不清旧 terminal/签名。 |
 | 同块控制和批次，含 padding；DA 迟于原生末块 | 保留实际 tx/log 顺序和三个收据时刻；按精确 gpos 读真实父状态，已接纳缺 DA 时两名 D 各自等待，补齐后连续重执行。 |
 | 小上限或 hash/身份错误，及相同输入 650ms 对照 | 区分 RESOURCE_LIMIT、WAIT 和 REJECT；失败目录保留。暂停不改 run_id、任何协议字节或虚拟顺序。两种后端分别报告。 |
 
-待决仅为协调者接受本稿与独立审查后登记合同 SHA/hash。FS04 后续交付其独立预期/报告版本，FS02/03 后续交付组件 SHA；本次合同无这些依赖 SHA。端口实现、R01–R08 执行、K1–K4 和长跑在对应候选另验。
+待决仅为协调者接受本稿与独立审查后登记合同 SHA/hash。FS04 来源检查点仅只读消费，字段映射/报告及本接口接受仍由 FS04 后续复核；FS02/03 后续交付组件 SHA。端口实现、R01–R08 执行、K1–K4 和长跑在对应候选另验，本次不进入 FS01-R。
