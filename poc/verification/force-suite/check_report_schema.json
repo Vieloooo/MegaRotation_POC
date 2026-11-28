@@ -1,0 +1,460 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:megaroation:fs04:check-report:v1",
+  "title": "FS04 local CheckReport v1 (P1 draft; no executable checker yet)",
+  "type": "object",
+  "required": [
+    "report_version",
+    "binding",
+    "assertions",
+    "axes",
+    "coverage",
+    "summary",
+    "normalization_whitelist"
+  ],
+  "properties": {
+    "report_version": {
+      "const": "fs04-report-v1"
+    },
+    "binding": {
+      "type": "object",
+      "required": [
+        "baseline_sha",
+        "fs01_contract_sha",
+        "candidate_sha",
+        "checker_sha",
+        "source_manifest_sha256",
+        "expectations_sha256",
+        "contract_sha256",
+        "scenario_sha256",
+        "profile_sha256",
+        "manifest_sha256",
+        "backend",
+        "run_id",
+        "attempt_id",
+        "seeds",
+        "dirty"
+      ],
+      "properties": {
+        "baseline_sha": {
+          "$ref": "#/$defs/git_sha"
+        },
+        "fs01_contract_sha": {
+          "$ref": "#/$defs/git_sha"
+        },
+        "candidate_sha": {
+          "$ref": "#/$defs/git_sha"
+        },
+        "checker_sha": {
+          "$ref": "#/$defs/git_sha"
+        },
+        "source_manifest_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "expectations_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "contract_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "scenario_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "profile_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "manifest_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "backend": {
+          "enum": [
+            "native",
+            "region-model",
+            "rule-fixture"
+          ]
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dirty": {
+          "type": "boolean"
+        },
+        "seeds": {
+          "type": "object",
+          "required": [
+            "fault",
+            "scheduler",
+            "workload"
+          ],
+          "properties": {
+            "fault": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "scheduler": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "workload": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "assertions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "case_id",
+          "axis",
+          "source_ref",
+          "input_position",
+          "guard",
+          "expected",
+          "observed",
+          "verdict",
+          "reason_codes",
+          "evidence_refs",
+          "first_difference"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "case_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "axis": {
+            "enum": [
+              "correctness",
+              "service_commitments",
+              "evidence",
+              "coverage"
+            ]
+          },
+          "source_ref": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "input_position": {
+            "$ref": "#/$defs/evidence_ref"
+          },
+          "guard": {
+            "type": "object",
+            "required": [
+              "statement",
+              "assumptions"
+            ],
+            "properties": {
+              "statement": {
+                "type": "string",
+                "minLength": 1
+              },
+              "assumptions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "status",
+                    "evidence_refs"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "status": {
+                      "enum": [
+                        "VERIFIED",
+                        "VIOLATED",
+                        "UNKNOWN"
+                      ]
+                    },
+                    "evidence_refs": {
+                      "$ref": "#/$defs/evidence_refs"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "expected": {},
+          "observed": {},
+          "verdict": {
+            "$ref": "#/$defs/verdict"
+          },
+          "reason_codes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence_refs": {
+            "$ref": "#/$defs/evidence_refs"
+          },
+          "first_difference": {
+            "$ref": "#/$defs/difference"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "verdict": {
+                  "const": "PASS"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidence_refs": {
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "axes": {
+      "type": "object",
+      "required": [
+        "correctness",
+        "service_commitments",
+        "evidence",
+        "coverage"
+      ],
+      "properties": {
+        "correctness": {
+          "$ref": "#/$defs/verdict"
+        },
+        "service_commitments": {
+          "$ref": "#/$defs/verdict"
+        },
+        "evidence": {
+          "$ref": "#/$defs/verdict"
+        },
+        "coverage": {
+          "$ref": "#/$defs/verdict"
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "required_count",
+        "executed_count",
+        "passed_count",
+        "required_ids",
+        "missing_ids",
+        "actual_counts"
+      ],
+      "properties": {
+        "required_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executed_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "passed_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "required_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "missing_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "actual_counts": {
+          "type": "object"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "verdict",
+        "reason_codes",
+        "first_difference",
+        "missing_intervals",
+        "configuration_failures",
+        "limits",
+        "resource_boundary"
+      ],
+      "properties": {
+        "verdict": {
+          "$ref": "#/$defs/verdict"
+        },
+        "reason_codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "first_difference": {
+          "$ref": "#/$defs/difference"
+        },
+        "missing_intervals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence_ref"
+          }
+        },
+        "configuration_failures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "resource_boundary": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "normalization_whitelist": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "field_path",
+          "reason"
+        ],
+        "properties": {
+          "field_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "git_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "FAIL",
+        "INCONCLUSIVE"
+      ]
+    },
+    "evidence_ref": {
+      "type": "object",
+      "required": [
+        "artifact",
+        "sha256",
+        "locator"
+      ],
+      "properties": {
+        "artifact": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidence_ref"
+      }
+    },
+    "difference": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "field",
+            "expected",
+            "observed",
+            "evidence_refs"
+          ],
+          "properties": {
+            "field": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expected": {},
+            "observed": {},
+            "evidence_refs": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/evidence_refs"
+                },
+                {
+                  "minItems": 1
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
