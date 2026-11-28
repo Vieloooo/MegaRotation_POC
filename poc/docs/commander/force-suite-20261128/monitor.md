@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T00:12 巡检：K3 checker 四项守卫窄修，G4 等待运行结果
+
+先读state/dispatch；紧凑wait_threads用登记6ID/原cursor仍6s超时，原生delta与heartbeat读取正常，更新原turn cursor。FS01、FS04两活跃，其余四个正常completed等待；lead Ultra本轮元数据核实，default沿明确ACK，内部6.2角色及实际tier接口限制保留。没有新任务/未知聊天操作，未恢复HUMAN_REVIEW或用户停止聊天。
+
+FS01同50a候选/clean原turn，尚无新增运行结果。Tester direct目录可见源码pin、工具链和构建环境记录、进行中日志；release overflow-checks=true、target在data盘、jobs2。继续等待六项回归、binary和固定短场景，正常冷编译/等待不HALT，不从日志存在推通过。FS05不提前重跑。
+
+FS04独立review-record.md（SHA256 1b9af558d20f6237e15657cd47cec37b7f213b4947c78ec63d7a0b253d606f08）确认6e原件主要结论和5个语义负例，但另4个反例揭示验收守卫漏检：删slow排序观察仍成功；删实际Batcher commit保留comparison FileRef仍成功；同typed position后续record可覆盖所选freezecut；把第一Force及对应resolution移到act26前1μs仍成功。原CLI exit1是预期h14/r2 coverage FAIL，wholeF1 INCONCLUSIVE，不能与上述checker缺口混为一个结果。H3/wave/完整G准入/governance等原有限范围缺证仍明确。
+
+唯一writer仅在frozen_delivery.py/intake.py补排序watermark、各snapshot真实commit/time/完整pc顺序、按所选原record tracecut隔离、每笔应用time>=自身activation。沿现有API/原包，不建snapshot/恢复框架，不改Final工具/原失败事实；修后新具名SHA再独立复核、有限反例重放及Tester。FS06继续等正式接受报告。当前2/5，未见明确off-track，无HALT/用户介入项；工作未完，monitor.enabled=true。
+
 ## 2026-11-29T00:09 巡检：G4 源码补口放行，50a 等待 release 回归
 
 先读state/dispatch；登记6ID/原cursor的紧凑wait_threads6秒超时后原生读取成功，原turn/cursor已更新。FS01、FS04仍两活跃，其余四个正常completed等待；保存Ultra本轮核实，default沿已有ACK，内部6.2角色及实际服务档接口限制保留。heartbeat PID实见，snapshot/wake exit0继续；没有创建新任务、修改未知聊天或恢复停止/HUMAN_REVIEW聊天。
