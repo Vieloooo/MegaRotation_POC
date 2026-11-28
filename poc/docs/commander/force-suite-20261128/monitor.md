@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T20:48 巡检：host接点、nonce保留与F15最小修复
+
+FS01的36d修复已完成独立窄复核与少/零贡献目标回归，完整K4尚未重跑；新增host接点e321993d9757b2a1473a5568808b0b0c6095ad2b已锁定离线编译，交真实逐提交GFR/ChainView原件与按角色typed/sealed L1。精确提交已转原FS03，不把编译接点当Inbox/双D已运行。
+
+FS01明确原Delivery::prepare返回WAIT时可能已持久选择job的LegacyTerms/nonce。协调读取现有私有Plan后批准FS03仅加非mutating getter，固定名称reserved_terms(&self)->Option<LegacyTerms>并由leaf同名转发；真实持久terms给Hub统一保留，不据WAIT清nonce。只补WAIT/重复读取/重新open的必要验证，原算法/plan生命周期/签名历史不变，新候选单列与a952差异。FS01已ACK仍独占共享调度/唯一Gateway/报价/nonce/Ack释放，未抢写leaf/原组件。
+
+另一个有来源证据的F15同键缺陷已交原FS02：独立6.2-astra/high先读v10同键全序/Force/Expire与C2/F1，确认governance.rs APPLIED guard的deadline<=act误拒等键。冻结合同fs02-applied-samekey.md只允许<=收敛为<及三值/完整Force与Expire位置的直接回归；其他guard/发送预算/首G严格截止保留。恢复监视同键判断只是未复现线索，不默认扩改。K2/K3/K4固定时刻不触发，此项不阻塞首条纵向链。原正常completed FS02在同一ID显式Ultra/default载入后queue，新turn01a22231-c62d-7801-9d3b-2436e2068655已inProgress；未创建重复聊天或恢复用户停止聊天。
+
+FS04已定位630成功bootstrap、同一笔真实控制、act26、预算33与PublicHalt42.001；7次release同raw/hash只能计1控制。已冻结ad857199bd59c2a205fad713d0332b1d41b64b40的共用intake补充，旧630 deadline32.75保留独立FAIL，缺失全F1证据不抹失败。305短资源预检另以186c90ea5b030885547a6a97fd7fb08c9d6562a9冻结原0/8/32输入，未交执行结果；旧341 LOCK_BUSY不换标。未要求等待全矩阵，当前630 decoder仍主线。
+
+当前FS01/FS02/FS03/FS04四项活跃，FS05/FS06等待，未超五job。原生快照已更新四项实际turn/model/cursor，保存lead仍6.1-sol/ultra；续派default已ACK。紧凑wait_threads6s超时后原生读取成功，heartbeat进程核实存在，monitor.enabled=true。未发现明确off-track或需要HALT的证据。
+
 ## 2026-11-28T20:39 巡检：顺序端口交付，原FS03具体接口补位
 
 FS02已正常completed：代码305661738c4c079f01cf5d7f09fe92b4e0095b89，文档ddd613e88b2a5583693891b24b69b9760536009a。独立与Tester通过7顺序case/63step/164认证计入/7proposal，两份默认回归保持旧输出字节，10负例拒绝；实际签名/广播/EVM/有效控制均0，未跑全矩阵。协调复算binary046eae9925fb8f1cea984abfdbb3089108d5ef98e073d3249f47b6e7bae4a86d、Tester manifest c42b31f196480514fb17e70b0937ee80f4fbd8528ec32b592e8bc5767f1e5829，已给FS04最终pin与API。原FS02转等待，不为填槽重启。

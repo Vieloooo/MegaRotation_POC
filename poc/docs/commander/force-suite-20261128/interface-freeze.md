@@ -26,3 +26,8 @@
 协调接受FS01交接提交 `4ee5bc8256931133ca3ad565ad11fa21b8f14f1d` 的 `poc/docs/force-suite/fs01/g1-delivery-handoff.md`，从代码基线273e6f7后的同一提交在原FS03 managed工作树建立具名新分支。FS03唯一新增源码owner为 `poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/g1_delivery.rs`（含inline tests），必要时用原批准fs03_component测试harness。FS01明确不写leaf，仍独占mod登记、Hub/GFR停点/原件、唯一Gateway、nonce、各role投递、Grant/Ack释放与全局证据。原受验delivery/delivery_source算法不在本次改动范围。
 
 接口只是原组件薄转发：真实精确G pc与原件、sealed L1前缀/cursor、DA由外部按角色投递；PreparedBatch不直接入队；两个D不接G或case。私有seal使用既有真实Anvil harness，不造JSON。先可编译接口/最少必要验证，实际h1 Inbox/双D由FS01同binary集成。已验组件和开发smoke不能升级F1结论。任务派回原正常completed聊天，不恢复人工停止聊天；最大五活跃上限不变。
+
+## 具体边界补充（2026-11-28）
+
+- FS03原owner另获准delivery.rs仅新增从现有私有Plan读取已保留LegacyTerms的只读accessor（若leaf确需）。prepare返回WAIT仍可能已有持久nonce；leaf把真实terms交Hub，不能据WAIT释放/复用nonce。不改原交付算法、Plan生命周期或签名历史，不为getter另建存储。新候选明确标出这项与a952字节的差异，原受验报告不改绑。
+- 原FS02独占F15同键APPLIED最小guard修复及直接回归，冻结合同fs02-applied-samekey.md；新提交按owner消费，FS01不默改组件。当前K4不依赖此边界，仍优先G1/FS03。
