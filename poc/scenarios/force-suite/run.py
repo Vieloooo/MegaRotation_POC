@@ -4,6 +4,7 @@
 import argparse
 from hashlib import file_digest
 from importlib.metadata import version
+import json
 from pathlib import Path
 import os
 import re
