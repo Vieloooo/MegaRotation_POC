@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FS01-I v1 EvidenceBundle",
+  "$ref": "#/$defs/EvidenceBundle",
+  "$defs": {
+    "FileRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path","sha256"],
+      "properties": {
+        "path": {"type":"string","pattern":"^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"},
+        "sha256": {"type":"string","pattern":"^[a-f0-9]{64}$"}
+      }
+    },
+    "Position": {"type":"string","pattern":"^([a-f0-9]{2}){19,35}$"},
+    "EventPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq","tick_us","event_sha256"],
+      "properties": {
+        "seq": {"type":"integer","minimum":1,"maximum":18446744073709551615},
+        "tick_us": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+        "event_sha256": {"type":"string","pattern":"^[a-f0-9]{64}$"}
+      }
+    },
+    "Manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate",
+        "dirty",
+        "backend_kind",
+        "run_id",
+        "attempt_id",
+        "config_hash",
+        "seeds",
+        "inputs",
+        "command",
+        "wall_pause",
+        "limits",
+        "start",
+        "last",
+        "stop_reason"
+      ],
+      "properties": {
+        "candidate": {"type":"string","pattern":"^[0-9a-f]{40}$"},
+        "dirty": {"type":"boolean"},
+        "backend_kind": {"enum":["native-15","region-model"]},
+        "run_id": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "attempt_id": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"},
+        "config_hash": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "seeds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fault","scheduler","workload"],
+          "properties": {
+            "fault": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+            "scheduler": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+            "workload": {"type":"integer","minimum":0,"maximum":18446744073709551615}
+          }
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profile",
+            "scenario",
+            "contract",
+            "independent_expectations",
+            "input_schema",
+            "evidence_schema",
+            "binaries",
+            "toolchain",
+            "lockfile"
+          ],
+          "properties": {
+            "profile": {"$ref":"#/$defs/FileRef"},
+            "scenario": {"$ref":"#/$defs/FileRef"},
+            "contract": {"$ref":"#/$defs/FileRef"},
+            "independent_expectations": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "input_schema": {"$ref":"#/$defs/FileRef"},
+            "evidence_schema": {"$ref":"#/$defs/FileRef"},
+            "binaries": {"$ref":"#/$defs/FileRef"},
+            "toolchain": {"$ref":"#/$defs/FileRef"},
+            "lockfile": {"$ref":"#/$defs/FileRef"}
+          }
+        },
+        "command": {"type":"array","items":{"type":"string"},"minItems":1},
+        "wall_pause": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["grant_boundary","duration_us"],
+              "properties": {
+                "grant_boundary": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"},
+                "duration_us": {"type":"integer","minimum":1,"maximum":18446744073709551615}
+              }
+            },
+            {"type":"null"}
+          ]
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_events","max_evidence_bytes","dep_through_height","l1_through_block","payer_initial_balance"],
+          "properties": {
+            "max_events": {"type":"integer","minimum":1,"maximum":18446744073709551615},
+            "max_evidence_bytes": {"type":"integer","minimum":1,"maximum":18446744073709551615},
+            "dep_through_height": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+            "l1_through_block": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+            "payer_initial_balance": {"type":"integer","minimum":0,"maximum":18446744073709551615}
+          }
+        },
+        "start": {"anyOf":[{"$ref":"#/$defs/EventPoint"},{"type":"null"}]},
+        "last": {"anyOf":[{"$ref":"#/$defs/EventPoint"},{"type":"null"}]},
+        "stop_reason": {"enum":["END_CONDITION","RESOURCE_LIMIT","REJECT","WAIT_AT_END","INTERRUPTED"]}
+      }
+    },
+    "Snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version","scope","run_id","config_hash","through","components"],
+      "properties": {
+        "version": {"const":1},
+        "scope": {"const":"governance-replay"},
+        "run_id": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "config_hash": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "through": {"$ref":"#/$defs/EventPoint"},
+        "components": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["region_journals","public_readers","governance"],
+          "properties": {
+            "hub": {"$ref":"#/$defs/FileRef"},
+            "region_journals": {"$ref":"#/$defs/FileRef"},
+            "public_readers": {"$ref":"#/$defs/FileRef"},
+            "governance": {"$ref":"#/$defs/FileRef"},
+            "l1": {"$ref":"#/$defs/FileRef"},
+            "delivery_readers": {"$ref":"#/$defs/FileRef"}
+          }
+        }
+      }
+    },
+    "FrozenPrefix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["through","gpos","height","rows"],
+      "properties": {
+        "through": {"$ref":"#/$defs/EventPoint"},
+        "gpos": {"$ref":"#/$defs/Position"},
+        "height": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+        "rows": {"$ref":"#/$defs/FileRef"}
+      }
+    },
+    "ReportLink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input_bundle","report"],
+      "properties": {"input_bundle":{"$ref":"#/$defs/FileRef"},"report":{"$ref":"#/$defs/FileRef"}}
+    },
+    "EvidenceBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version","provenance","manifest","streams","snapshot","frozen_prefix","check_report"],
+      "properties": {
+        "version": {"const":"fs01-i-v1"},
+        "provenance": {"enum":["recorded","synthetic"]},
+        "manifest": {"$ref":"#/$defs/Manifest"},
+        "streams": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "trace",
+            "frames",
+            "fault_receipts",
+            "identity_journals",
+            "probe_rounds",
+            "signer_decisions",
+            "public_bytes",
+            "l1_transactions_receipts",
+            "da_frames",
+            "g_rows",
+            "inbox_rows",
+            "d_rows"
+          ],
+          "properties": {
+            "trace": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "frames": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "fault_receipts": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "identity_journals": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "probe_rounds": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "signer_decisions": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "public_bytes": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "l1_transactions_receipts": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "da_frames": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "g_rows": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "inbox_rows": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]},
+            "d_rows": {"anyOf":[{"$ref":"#/$defs/FileRef"},{"type":"null"}]}
+          }
+        },
+        "snapshot": {"anyOf":[{"$ref":"#/$defs/Snapshot"},{"type":"null"}]},
+        "frozen_prefix": {"anyOf":[{"$ref":"#/$defs/FrozenPrefix"},{"type":"null"}]},
+        "check_report": {"anyOf":[{"$ref":"#/$defs/ReportLink"},{"type":"null"}]}
+      }
+    }
+  }
+}
