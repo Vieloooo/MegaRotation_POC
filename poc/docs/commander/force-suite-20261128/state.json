@@ -9,14 +9,14 @@
   "max_active_jobs": 5,
   "heavy_lock": "/tmp/megaroation-poc-heavy.lock",
   "monitor": {
-    "enabled": false,
+    "enabled": true,
     "interval_seconds": 180,
-    "mechanism": "blocked-app-transport; filesystem-checkpoints-recorded",
-    "scope": "while-coordinator-turn-active; no-background-automation-claimed",
+    "mechanism": "local-native-websocket-heartbeat + foreground wait_threads",
+    "scope": "registered Force chats only; stop if coordinator interrupted/failed",
     "background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "transport_error": "codex_app/send_message_to_thread: HTTP request to http://127.0.0.1:50761/mcp failed; compact snapshots also timed out",
-    "resume_condition": "restore-desktop-chat-management-connection; inspect-current-status-before-retrying-any-mutation",
-    "future_chat_speed": "standard-default; project-config-written; per-thread-telemetry-unavailable",
+    "transport_error": null,
+    "resume_condition": null,
+    "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator"
   },
   "jobs": {
@@ -24,34 +24,51 @@
       "thread_id": "01a22171-5933-70a3-a912-f927d0c9fc88",
       "title": "FS01 Force共用接口与运行基础",
       "worktree": "/home/jy/.codex/worktrees/105f/megaroation_poc",
-      "status": "checkpoint-ready-contract-not-frozen",
-      "phase": "FS01-I-contract-schema-checkpoint",
+      "status": "active",
+      "phase": "P1-interface-scope-revision",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
-      "model_verification": "pending-host-metadata",
-      "wait_cursor": "6c6794d2-a1ad-490f-84f6-7fb348025b74:1",
+      "model_verification": "saved thread metadata: gpt-6.1-sol/ultra",
+      "wait_cursor": "1fe633c5-1c31-4951-9955-f374581c92dc:2",
       "candidate_sha": "e9ecc486263df3ffa029baebfc8227409d1f893a",
       "status_evidence": "filesystem git checkpoint; live chat state unavailable",
       "scope_review": "Do not require whole Hub/native/Anvil/DA/D atomic snapshot implementation for P1/PoC; coordinator scope reminder delivery failed",
-      "last_message_delivery": "failed-transport; do-not-assume-received-or-halted"
+      "last_message_delivery": "native queue succeeded; new active turn observed",
+      "service_tier": "default",
+      "service_tier_verification": "thread/settings/update acknowledged; current in-flight turn not relabeled"
     },
-    "FS02": {"status": "queued", "phase": "await-FS01-interface"},
-    "FS03": {"status": "queued", "phase": "await-FS01-interface"},
+    "FS02": {
+      "status": "queued",
+      "phase": "await-FS01-interface"
+    },
+    "FS03": {
+      "status": "queued",
+      "phase": "await-FS01-interface"
+    },
     "FS04": {
       "thread_id": "01a22171-748f-70e0-b3a9-f7ed0d554f1c",
       "title": "FS04 Force独立预期与检查器",
       "worktree": "/home/jy/.codex/worktrees/fce4/megaroation_poc",
-      "status": "checkpoint-ready-source-expectations",
-      "phase": "FS04-E-source-first-expectations",
+      "status": "active",
+      "phase": "P2-independent-interface-review-and-minimal-checker",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
-      "model_verification": "pending-host-metadata",
-      "wait_cursor": "223367e9-f00c-42d5-b0c6-43cfcc40fc56:1",
+      "model_verification": "saved thread metadata: gpt-6.1-sol/ultra",
+      "wait_cursor": "20a13f61-9769-409d-904f-723fd6a88803:2",
       "candidate_sha": "d8f3745f1d0e1f72cb36bf75501c1bc5589730bf",
       "source_first_sha": "32c8ef5",
-      "status_evidence": "filesystem git checkpoint; live chat state unavailable"
+      "status_evidence": "filesystem git checkpoint; live chat state unavailable",
+      "service_tier": "default",
+      "service_tier_verification": "thread/settings/update acknowledged; current in-flight turn not relabeled",
+      "last_message_delivery": "native queue succeeded; new active turn observed"
     },
-    "FS05": {"status": "queued", "phase": "await-FS01-interface"},
-    "FS06": {"status": "queued", "phase": "await-interface-and-free-job-slot"}
+    "FS05": {
+      "status": "queued",
+      "phase": "await-FS01-interface"
+    },
+    "FS06": {
+      "status": "queued",
+      "phase": "await-interface-and-free-job-slot"
+    }
   }
 }

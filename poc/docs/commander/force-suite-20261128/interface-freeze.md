@@ -1,0 +1,19 @@
+# Force 接口冻结：组件开发基线 v1-r2
+
+2026-11-28，协调者接受FS01-I修订 `a0ce12ba328a6a83c39b447d8e84b627b5088609` 作为FS01-R/FS02/FS03/FS05组件开发接口。公共合同 `poc/docs/contracts/force-suite-v1.md` 的SHA-256为 `8c2c2fad677a9a30299be489125bd5496d5264f6e5d52be087650acfda967e9b`；独立来源预期仍由FS04先行提交 `32c8ef5231d38d9e4295f13c69d94314130130b3`，其P1检查点 `d8f3745f1d0e1f72cb36bf75501c1bc5589730bf` 与最小消费者合同 `f790cdde397b2dc06b83b65e4c3403bc0f86b69a` 可消费。
+
+冻结依据：协调决议7684f21的三项边界落实；FS01修订有独立静态/边界复核、13项schema检查及完整归档，未声称运行验收；FS04先于实现冻结期望，原e9接口可启动短轨迹消费者，修订a0的跨功能只读复核仍在继续。若其提出具体语义阻塞，协调者修订具名合同并通知受影响方；不能以假定它已接受全部实现替代复核。
+
+冻结范围为字段语义、owner、版本/证据绑定、提案半开期限/payload换号规则、治理离线快照范围。它不是FS01或F1通过。原始Grant/Ack/journal字节定位、签名/正文/祖先解码及完整G/D前缀验证必须在真实集成验收前闭合；当前消费者对未支持事实保持INCONCLUSIVE，不能删门槛换PASS。
+
+## 本轮实施分工
+
+- FS01-R优先交最小可编译共享DTO/接口提交，再做同一身份两次cid安装、关闭/签名历史与连续受控运行。批准新增 `m1_smoke/force_suite/types.rs` 并完成同crate模块登记。为多cid必需的 `native_config.rs`、`native_replica.rs`、`native_step_journal.rs` 最小适配单独归FS01；有明确修改再记录准确清单。proto、公共crate types、manifest/lock或ABI变化仍交协调者单writer决定，不自动扩大。
+- FS02从同一step实现认证探测、C2守卫和多请求policy/签名对账，先交小组件及接线说明；不能写Hub或共享types。共享Rust类型由FS01提供，不因等待类型实现而另造协议。
+- FS03复用Batcher/Certifier/DA/独立D，先交连续FIFO与N64的薄adapter/服务事件，再接真实G/L1；不改治理或共享driver。
+- FS04继续最小oracle/checker与接口复核，明确组件可判定范围和未解码事实；用户要求的F1必测保留，新增全面笛卡尔积不阻塞首条真实通路。
+- FS05先交统一输入loader、四份case配置、日程/manifest/结束条件和测试编排，不预设Force输出。先开发后等集成执行，组件checkpoint可释放槽位。
+
+保持五个活跃job上限。FS06在第一个组件job释放槽后接入。所有功能chat为Ultra/default，内部6.2角色effort不变。重build/仿真取唯一heavy lock。先打通共用程序的规定测试，不增加生产系统、通用框架或完整原生恢复工程前置。
+
+协调基线仅汇入精确的接口/schema/独立来源与协调记录提交；原运行逻辑不变。FS01/04原始提交ID保留可追溯，后续组件/正式验收必须使用命名的新集成SHA，不改绑旧报告。

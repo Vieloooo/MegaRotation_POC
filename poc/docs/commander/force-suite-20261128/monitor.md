@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 最新恢复情况
+
+用户重连后，native `wait_threads`状态查询恢复，确认FS01/FS04原P1轮次正常completed/idle，按已授权下一阶段继续；不是恢复用户停止的聊天。旧MCP消息桥仍引用失效地址，因此续派改用本机受支持的 `codex queue --resume`，两项入队成功且新active轮次已观察到。无需重复创建已有聊天。
+
+已确认本机control socket使用WebSocket，使用受支持的 `thread/read` / `thread/settings/update` 获得保存配置：FS01、FS04均为 `gpt-6.1-sol/ultra`；两者后续轮次的 `serviceTier=default` 更新均已ACK。协调聊天保存配置也统一为Ultra/default；配置更新不重写正在执行的轮次遥测。
+
+本轮专用heartbeat已实际启动（PID `2106292`，间隔180秒），位于数据盘 `.build/commander-jobs/force-suite-20261128/coordinator/heartbeat.py`。只检查state登记的Force聊天；协调聊天空闲时通过原生队列唤醒管理；协调聊天最后轮次若interrupted/failed则停止，不自动恢复用户停止的会话。首次日志已记录正确的两个active轮次。通过state的monitor.enabled可以关闭，本轮完成后关闭。它不是系统级cron或PoC产品监控系统。
+
+日志：`/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator/heartbeat.jsonl`。本机辅助control.py同时支持精确turn/interrupt，只有明确off-track且先登记证据时才调用。后续新chat如旧create_thread桥仍失败，使用native managed-worktree工具及同一本机服务的thread API，逐项登记实际ID并核验Ultra/default；不能重复创建不明结果的任务。
+
+以下保留首次断连时的历史记录，不再代表当前阻塞状态。
+
 2026-11-28。协调者已实际创建两个managed-worktree聊天，创建请求均为 `gpt-6.1-sol/ultra`。源基线为 `64cf3edb88275b9bb62c617c7b5c427471b807b1`。创建完成后取得真实thread IDs并成功读取过初始紧凑状态；后续聊天管理连接失败，不能将文件状态当作实时聊天状态。
 
 | 功能 | 实际聊天/工作树 | 可审查检查点 |
