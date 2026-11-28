@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T21:53 巡检：首条完整纵向smoke与下一最小阶段
+
+009真实K4同程序开发run封包至46s/seq32351，15workers正常退出；bundle SHA996602404c7f16ec7ff9ab3ce36ce4f3ddfe463358126f275c4b10c87c4519ce，outer c3574699510fd45d0346bc4830bebc10a436b725a1954d7a631938e984d466d8协调直接复算。manifest COMPLETED/suiteINC，G/Inbox/DA/D索引实存，snapshot与K4 frozen_prefix仍null。owner核14145原件ref/hash、h1双D、nonce2控制、预算/HALT及恢复后无唤醒。不是正式四case/完整F1通过；新原包已交原FS04独立核。
+
+重锁交接完成：FS02 20ade独立动态+同SHA Tester五目标通过，最终docs d86a90033bdde5ae7a24b795e7b332d1db911000，原b500证据不重绑。FS06验收源码4b053f5a4821f83eaf8e8f4a77ea3dadb7862648，文档820938eb8f19a9f1a1e78a9bdb6d78b2815ea970只增两报告；实际630导出25.83s/峰值464284KiB，31,907事件/50DOM行/seq11869首差浏览器通过，33,659,713字节原报告文本hash匹配。浏览器11进程RSS求和峰值1828136KiB含共享页重复、11.755s，不冒充唯一RSS。fce4 sourcehold明确解除，进程/锁释放。真实页面仍显示旧630 scopedFAIL/wholeF1 INC，不因导入成功升级PASS。
+
+只读Explorer查正式入口发现必要缺口：009仅传hard_end，K1/K2/K3 h60/h40/h20冻结/双D排空停止未接，frozen_prefix恒null；long日程已有同CLI至1860，但1800 p*同缺。650ms before-first-controlled-grant已真实接入；K3 grace3由scenario声明式进入GFR/Governance，材料可共用，不扩G2。根合同g2-freeze-end-handoff.md冻结后，续派原FS01正常completed上下文补最小共用结束逻辑/证据，并消费已验20ade。
+
+FS06解除hold且新009已封，根合同fs04-actual009-handoff.md冻结后续派原FS04：扩现有同一decoder，独立核G/Inbox/DA/双D h1与正确42截止/控制尾段，unsupportedFinal/G/D原始proof仍明确缺证，不复制程序、不建snapshot系统。两项均在原managed worktree/同chat，以Ultra/default显式ACK续派；实际新turn FS01=01a22268-020d-7392-b28a-79019fd143f4、FS04=01a22268-0451-7e20-9fb0-23f840d764e1。
+
+当前两项活跃（FS01 G2、FS04新009），FS02/03/05/06正常等待阶段输入。不是HUMAN_REVIEW或恢复用户停止聊天；未新建重复功能任务。heartbeat存在/持续180s日志，原生cursor已核；monitor.enabled=true，无HALT证据。正式四case、完整矩阵、固定长跑及配对仍待统一已验revision，不能标任务完成。
+
 ## 2026-11-28T21:31 巡检：FS04最终pins交付，FS06真实验证放行
 
 FS04已正常completed，最终checker8b308e6361f0d3f007b9995757e44ed4280d9730；同SHA Tester7组测试、7语义篡改拒绝、48工件hash通过。协调直接复算report `fs04/actual-g1-630/tester-8b308e6/630-report.json` SHA-256 `67c1cc8e4af6aabc05d1c8970f4f8562344ba2bb2f8cc0f04a686aeb4f42d831`，外部 `fs06-pins.json` SHA `52ff3647c2e659e7a9338bcd9ab9443b0c5b47dc71f77399b3d0ba5dfa560904`；原fce4 HEAD8b/clean，逐一核7个源码/绑定文件hash匹配。原bundleb417…/outer6402…不改，630 scopedFAIL与wholeF1 INC保留。

@@ -35,3 +35,7 @@
 ## FS06 actual companion格式分支（2026-11-28）
 
 接受FS04 90b65938cd32e3e33b719ea192ffb232335865fe的现有API/字段交接，FS06独占原replay/和web/force-suite路径做单viewer薄适配，合同fs06-actual-companion.md。P2原pin/校验不变，不改FS04 checker/schema或生产模块。上游最终已验checker/报告pins到达前只做格式准备/fixture回归，不宣称真实630已导入验收；到达后同一候选验实际31k分页/首差。真实scopedFAIL与wholeF1 INC分开显示，不生成P2完整coverage。
+
+## G2正式入口与新009检查（2026-11-28）
+
+009真实K4纵向开发smoke已封46s。共享EndCondition透传、权威G冻结p*/完整前缀、双D覆盖停和long1800freeze/1860继续只归FS01，合同g2-freeze-end-handoff.md；现有650ms Grant暂停/K3 grace声明式链已接通，不另写case程序。已验FS02 b500→20ade按源提交集成，其他owner不写reducer。新009原包检查只归原FS04 actual_g1/专属independent，合同fs04-actual009-handoff.md；仍共用decoder、不调用生产GFR/D作oracle、不为缺证加全系统snapshot前置。FS06已完成静态页并明确释放fce4 hold，旧8b报告/pins/630页面均保留。
