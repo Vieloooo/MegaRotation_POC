@@ -1,5 +1,25 @@
 # 首批派发与巡检记录
 
+## 2026-11-28 20:32 补位：首条真实K4控制smoke封存
+
+630真实开发smoke已封存到46s/seq31907，manifest stop_reason=END_CONDITION，owner报告退出0。协调直接复算 evidence-bundle.json SHA-256 `b417f6d072aa8f1eaf4de92018019728a19fba371127b82875f2671e638e3f14`、manifest `6402bf3164e0bbf2fa93c41c20abb4ce1fc68db310f20c624318aef7f165ee78`，均来自原目录k4-control-630b5ef-1。owner报告公共Expire42s、PublicHalt42.001s，43.8恢复后round44三区各5回包，至46无新G/唤醒；独立对照尚待FS04。公共deadline错误/治理持久性仍待新候选，Inbox/D等关键流和snapshot仍null，不能提升为正式K4/F1通过。
+
+已精确steer原FS04当前turn消费新封存包：复用共用decoder/检查逻辑、每包输入pin/输出隔离，不逐attempt复制checker，保留旧496及630原件和归档报告。FS04旧包intake命名交付9e3aa0c0324c6fccfb8ef3cde4060d29d8b2270a，先收尾同SHA轻量复跑再消费新包。G1继续既有最小deadline/持久性修复后接FS03链路；若出现可独立转交原FS03 owner的具体输入/路径再补位，不空占第五槽。
+
+FS02已取得短窗口完成305锁定离线编译并释锁，继续既定少量回放，不追加矩阵。三项活跃，无HALT证据，monitor保持enabled；任务完成后关闭。
+
+## 2026-11-28 20:30 巡检：K4预算守卫与公共截止缺陷
+
+已登记六聊天原生状态核对：FS01/G1、FS02顺序载体补充、FS04 intake三项活跃，其他三项保持等待，未新建/恢复聊天。保存模型仍为功能lead 6.1-sol/ultra，default沿既有显式ACK；新增只读范围Verifier为6.2-sol/xhigh，项目配置default。紧凑wait_threads 8s无返回，转本机WebSocket获取最新消息/原生cursor；heartbeat进程2136912存在且继续写180s快照，监控保持enabled。
+
+630新K4 attempt尚未封存：controlled seq11869/τ26.001实际Force关闭β0、B分配β1，锚h1/window20–29；截至本轮现场尾段τ39.6。owner逐原件核到三名signer分别33.001/33.011/33.021 WINDOW_BUDGET，候选C/mask4的下一收录t34、a_max44、完成上界50.75晚于h2 Expire42，无新提案。尚无完整46s包，不能断言无第二控制或K4通过。
+
+协调现场定位的applied.deadline=32.75并非纯诊断：owner确认适配层误把健康恢复上界传给WAIT_FIRST_G。下一具名候选将以原生SessionEnd与最早缺高Expire取早者，本例min(48,42)=42；SessionEnd依据h_max+1槽，协调早先47估算已纠正并同步FS04。当前运行/旧失败原包均保留，不换运行中代码、不倒写证据。此为正常最小缺陷修复，不HALT。
+
+FS02新顺序载体源码候选305661738c4c079f01cf5d7f09fe92b4e0095b89只改fs02_rule_batch.rs，独立静态接受；仍等G1持有的heavy lock，未编译/运行通过。FS04旧341资源预检收据为LOCK_BUSY、实际启动0，未提供性能或全矩阵结论。
+
+FS04新intake候选7c9617e0af69603cc086f12f180277ea2937d26d只新增actual_g1四文件及专属README。owner报告19439原件定位、2515 Grant/Ack/root关联及5个拒绝副本已独立复核，同SHA Tester/报告仍在收尾。协调只读Verifier复算旧496包/manifest pin一致、检查新路径归属：保留τ29.002/seq10358运行FAILED和effective_control_total=null，结果固定INCONCLUSIVE；没有46s补造、通用系统扩张或生产owner越权证据。第一份630新包到达后须单独绑定，不能改旧包结论。
+
 ## 新链 bootstrap 与首笔真实自动 Force 已观察
 
 G1部署修复 `630b5ef4f8b596b94597adf740eecc3820c89544` 保留origin3，slot3同一受控事件Tick→提交部署nonce0→Mine，并以成功收据/预测地址/初始化日志作为开放队列条件。锁定离线构建通过；新链新目录 `fs01/g1/k4-control-630b5ef-1` 实际在τ6/b3/tx0收到status1，同一部署hash `0x7e4a…dac612` 的Authority地址匹配，Inbox发出CursorInitialized(h0,origin3)。旧496失败链/包未复用或改绑。
