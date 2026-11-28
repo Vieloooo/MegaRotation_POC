@@ -271,7 +271,18 @@ impl Delivery {
             ));
         }
         let cert_range = cert_source.read(&query_for(&plan, cert_cursor))?;
-        if batch_range.snapshot != cert_range.snapshot
+        // Each source checks the required RESUME against its own control coverage.
+        // Agree on the committed batch inputs even when the verified prefixes differ.
+        let batch = &batch_range.snapshot;
+        let cert = &cert_range.snapshot;
+        if batch.source_fixture != cert.source_fixture
+            || batch.gpos != cert.gpos
+            || batch.position != cert.position
+            || batch.config != cert.config
+            || batch.dep != cert.dep
+            || batch.parent != cert.parent
+            || batch.native_parent != cert.native_parent
+            || batch.blocks != cert.blocks
             || batch_range.native_hashes != cert_range.native_hashes
         {
             return Err(invalid(

@@ -893,7 +893,6 @@ fn fifo_finalized_and_independent_n64() {
     for row in &rest {
         stages.push(record_g(&run, row, &mut eid).unwrap());
     }
-    fixture.capture(&mut g_cert, 1, 6, 6_070_000, &reference);
     let b_cursor = host.cursor(2, BATCH);
     assert!(matches!(
         service.prepare(
@@ -908,6 +907,22 @@ fn fifo_finalized_and_independent_n64() {
         Err(ReadError::Wait(_))
     ));
     host.deliver(2, CERT);
+    // The two G views bind the same committed range. Only the Certifier's
+    // captured proof covers the later L1 block, which contains no RESUME.
+    let cert_coverage = host.read(2, CERT).accepted()[0].position();
+    g_cert
+        .capture(
+            ChainView {
+                genesis: &fixture.genesis,
+                entries: &fixture.entries,
+                pc: Some(&position(6)),
+            },
+            cert_coverage,
+            &[],
+            6_070_000,
+            &fixture.acceptances(1, 6, &reference),
+        )
+        .unwrap();
 
     // Deliberately delay later batches to b63, b64 and b65 to exercise N64 boundaries.
     // Reader B receives all headers and later DA while the first acceptance stays unresolved.

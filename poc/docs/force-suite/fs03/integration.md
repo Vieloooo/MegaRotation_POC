@@ -18,7 +18,9 @@ the dedicated `tests/fs03_component.rs` loads them with `#[path]` meanwhile.
    row keeps its own public position/key; the query gpos is the captured
    `encode_position(pc)`. Retain the exact job gpos on both source views.
    `read(&SourceQuery)` returns a range carrier implementing existing
-   `BatchSource`; unavailable named material is WAIT.
+   `BatchSource`; unavailable named material is WAIT. Each source must
+   separately cover the cursor's required RESUME. Sufficient control
+   coverage may differ between readers; the certified content must agree.
 2. Use `Delivery::open(run_root, service_config, batcher_reader,
    certifier_reader, submitter_key, certifier_key, da_key)`, with distinct
    reader names and `source_fixture=delivery_source::SOURCE_ID`.
