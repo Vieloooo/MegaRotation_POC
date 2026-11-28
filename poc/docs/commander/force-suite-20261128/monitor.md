@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 首次周期巡检：共享类型依赖已释放
+
+FS01-R1 `899e7698e3a99a86063fc08b51c139c2ffdf6946` 已交共享DTO/端口及模块登记，导入路径为 `poc_native_runtime::m1_smoke::force_suite::types`。实现方实际 `cargo check --lib --locked` 通过，独立静态复核未发现消费阻塞；不等于完整FS01或F1通过。协调者已通过精确active turn steering将该SHA交给FS02/03/05；不需要等待FS01-R2。FS02/03各自专属Builder测试harness路径已补记在冻结记录。
+
+独立只读范围巡检先读来源/冻结合同后，抽查五个worktree的Git差异路径和少量关键代码：未发现每case独立程序、预设Force、G复制为D、清terminal/signed历史、子模块改动或共享路径越权等HALT条件。此为进行中的有限范围预审，不是候选协议正确性验收。
+
+FS04接口接受记录 `8461b6f3d9fb3b25bd98e2b2ff646fcd01aa9ac9` 确认精确r2可供FS02/03/05开发。其小消费者修复候选 `1aeb204c78f59636488319768ee0192246b64653` 已独立复验，正在封存/Tester轻量复跑；尚未按完整feature释放，也不声称F1 PASS。FS06继续排队，等实际阶段交付后释放活跃槽。
+
+桌面紧凑快照本轮再次超时，已改用同一已验证本机WebSocket的thread/read、thread/turns/list(full)获取实际状态和最新公开消息，不重新排队未知任务。summary items视图可能缺普通助手消息，不能把消息缺失当作没有进展。周期heartbeat仍实际运行，本次触发已由其wake回执确认。
+
 ## 五功能并行波次
 
 组件开发基线为 `82fc03a2fd3140dcc7605204319bce8827a3fd89`，汇入已审查接口/schema和来源预期，未改变旧运行逻辑。接口冻结记录见[interface-freeze.md](interface-freeze.md)。FS01/FS04已续派；新增三项使用native工具创建的managed worktree，以及同一本机服务的thread/start、settings/update和原生消息队列启动。旧MCP写入桥失败不再阻塞派发。

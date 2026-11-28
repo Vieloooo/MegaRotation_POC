@@ -12,6 +12,7 @@
 - FS01在实现阶段明确提出的 `poc/prototypes/i1b-runtime/src/driver.rs` witness切换最小适配也单归FS01：仅在旧cid已持久终止、其运行静止后切换新cid的验证上下文，保留旧签名/terminal/witness证据并做针对性回归；不借机建设通用runtime热切换框架。该R2工作不阻塞R1共享类型先行提交。
 - FS02从同一step实现认证探测、C2守卫和多请求policy/签名对账，先交小组件及接线说明；不能写Hub或共享types。共享Rust类型由FS01提供，不因等待类型实现而另造协议。
 - FS03复用Batcher/Certifier/DA/独立D，先交连续FIFO与N64的薄adapter/服务事件，再接真实G/L1；不改治理或共享driver。
+- R1共享类型发布后，FS02/FS03可分别写专属 `poc/prototypes/i1b-runtime/tests/fs02_component.rs`、`tests/fs03_component.rs` 作为Builder组件回归harness，按路径加载自有模块并重导出上游types；不抢写共享mod.rs，也不占用Verifier的independent路径。正式Hub模块登记与接线仍由FS01/集成writer负责。
 - FS04继续最小oracle/checker与接口复核，明确组件可判定范围和未解码事实；用户要求的F1必测保留，新增全面笛卡尔积不阻塞首条真实通路。
 - FS05先交统一输入loader、四份case配置、日程/manifest/结束条件和测试编排，不预设Force输出。先开发后等集成执行，组件checkpoint可释放槽位。
 

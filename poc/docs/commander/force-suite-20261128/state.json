@@ -13,16 +13,18 @@
     "interval_seconds": 180,
     "mechanism": "local-native-websocket-heartbeat + foreground wait_threads",
     "scope": "registered Force chats only; stop if coordinator interrupted/failed",
-    "background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
     "transport_error": null,
     "resume_condition": null,
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "five active chats confirmed; no substantive off-track finding; native turn steering and precise interrupt available",
+    "last_check": "native snapshots and read-only scope review; R1 propagated to FS02/FS03/FS05; no substantive off-track finding",
     "local_interval_seconds": 180,
     "registered_feature_count": 5,
-    "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children"
+    "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
+    "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
+    "last_check_at": "2026-11-28T18:15:31.089598+08:00",
+    "latest_scope_verdict": "no substantive off-track finding in bounded source-first read-only review"
   },
   "jobs": {
     "FS01": {
@@ -30,13 +32,13 @@
       "title": "FS01 Force共用接口与运行基础",
       "worktree": "/home/jy/.codex/worktrees/105f/megaroation_poc",
       "status": "active",
-      "phase": "FS01-R1-shared-types-then-minimal-multi-cid",
+      "phase": "R1-compiled-and-released; R2-minimal-worker",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
       "model_verification": "saved native metadata: gpt-6.1-sol/ultra",
       "wait_cursor": "1fe633c5-1c31-4951-9955-f374581c92dc:9",
       "candidate_sha": null,
-      "status_evidence": "filesystem git checkpoint; live chat state unavailable",
+      "status_evidence": "native current turn active; R1 exact commit compiled by owner and statically reviewed",
       "scope_review": "r2 narrowed snapshot prerequisite; coordinator component freeze accepted",
       "last_message_delivery": "native queue succeeded; new active turn observed",
       "service_tier": "default",
@@ -44,7 +46,8 @@
       "interface_sha": "a0ce12ba328a6a83c39b447d8e84b627b5088609",
       "approved_extra_paths": [
         "poc/prototypes/i1b-runtime/src/driver.rs (minimal quiescent witness switch only)"
-      ]
+      ],
+      "r1_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946"
     },
     "FS02": {
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
@@ -60,7 +63,17 @@
       "candidate_sha": null,
       "model_verification": "saved native metadata: gpt-6.1-sol/ultra",
       "service_tier_verification": "explicit thread/start and settings/update default acknowledged",
-      "wait_cursor": "b1facda2-5510-406b-a214-e1ad7e05e95e:2"
+      "wait_cursor": "b1facda2-5510-406b-a214-e1ad7e05e95e:2",
+      "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
+      "latest_dependency_delivery": {
+        "turn": "01a22199-c882-7ca1-bd43-656d44e03211",
+        "steered": {
+          "turnId": "01a22199-c882-7ca1-bd43-656d44e03211"
+        }
+      },
+      "approved_extra_paths": [
+        "poc/prototypes/i1b-runtime/tests/fs02_component.rs (Builder harness only)"
+      ]
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",
@@ -76,7 +89,17 @@
       "candidate_sha": null,
       "model_verification": "saved native metadata: gpt-6.1-sol/ultra",
       "service_tier_verification": "explicit thread/start and settings/update default acknowledged",
-      "wait_cursor": "f9bdaef4-6bd6-4a92-ae2d-e437a6f1c7c3:2"
+      "wait_cursor": "f9bdaef4-6bd6-4a92-ae2d-e437a6f1c7c3:2",
+      "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
+      "latest_dependency_delivery": {
+        "turn": "01a22199-d3fa-7360-8a90-48c036c9ccf8",
+        "steered": {
+          "turnId": "01a22199-d3fa-7360-8a90-48c036c9ccf8"
+        }
+      },
+      "approved_extra_paths": [
+        "poc/prototypes/i1b-runtime/tests/fs03_component.rs (Builder harness only)"
+      ]
     },
     "FS04": {
       "thread_id": "01a22171-748f-70e0-b3a9-f7ed0d554f1c",
@@ -90,11 +113,13 @@
       "wait_cursor": "20a13f61-9769-409d-904f-723fd6a88803:8",
       "candidate_sha": null,
       "source_first_sha": "32c8ef5",
-      "status_evidence": "filesystem git checkpoint; live chat state unavailable",
+      "status_evidence": "native current turn active; small consumer candidate awaiting final tester/checkpoint release",
       "service_tier": "default",
       "service_tier_verification": "thread/settings/update acknowledged; current in-flight turn not relabeled",
       "last_message_delivery": "native queue succeeded; new active turn observed",
-      "source_expectations_sha": "d8f3745f1d0e1f72cb36bf75501c1bc5589730bf"
+      "source_expectations_sha": "d8f3745f1d0e1f72cb36bf75501c1bc5589730bf",
+      "component_candidate_sha": "1aeb204c78f59636488319768ee0192246b64653",
+      "interface_review_sha": "8461b6f3d9fb3b25bd98e2b2ff646fcd01aa9ac9"
     },
     "FS05": {
       "thread_id": "01a2219b-2ad5-7191-8515-136464fe99aa",
@@ -110,7 +135,14 @@
       "candidate_sha": null,
       "model_verification": "saved native metadata: gpt-6.1-sol/ultra",
       "service_tier_verification": "explicit thread/start and settings/update default acknowledged",
-      "wait_cursor": "44f89f7b-fb09-4f56-bd98-06ea6697a963:1"
+      "wait_cursor": "44f89f7b-fb09-4f56-bd98-06ea6697a963:1",
+      "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
+      "latest_dependency_delivery": {
+        "turn": "01a2219b-2bcd-7ad0-92c3-6c17b6be94d1",
+        "steered": {
+          "turnId": "01a2219b-2bcd-7ad0-92c3-6c17b6be94d1"
+        }
+      }
     },
     "FS06": {
       "status": "queued",
