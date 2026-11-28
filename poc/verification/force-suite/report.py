@@ -1,5 +1,6 @@
 """FS04 P2 report construction and semantic validation."""
 
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
@@ -103,18 +104,7 @@ def _summary(intake, assertions, axes, coverage):
     }
 
 
-def build_report(intake):
-    if intake.binding is None:
-        problem = intake.problem
-        return {
-            "report_version": "fs04-intake-diagnostic-v1",
-            "manifest_sha256": intake.bundle.sha256 if intake.bundle else None,
-            "summary": {
-                "verdict": "FAIL" if problem else "INCONCLUSIVE",
-                "reason_codes": (["EVIDENCE_REJECTED"] if problem else ["MISSING_REPORT_BINDING"]) + intake.gaps,
-                "diagnostic": str(problem) if problem else "Required original binding bytes unavailable.",
-            },
-        }
+def _intake_assertions(intake):
     manifest_ref = intake.bundle.locate("json:/manifest")
     stream_ref = intake.bundle.locate("json:/streams/trace")
     metadata = intake.bundle.locate("json:/manifest/inputs")
@@ -135,7 +125,7 @@ def build_report(intake):
     good_inputs = intake.inputs_complete
     good_trace = intake.trace_complete and intake.trace_raw_complete and not problem
     rows = list(intake.rows.values())
-    assertions = [
+    return [
         assertion("bundle-inputs", "FS01-I §§2,5", "Check approved input pins and original input bindings",
                   metadata, True, good_inputs, "PASS" if good_inputs else "INCONCLUSIVE"),
         assertion("ordered-trace", "FS01-I §§3,5", "Check e9/r2 row order, raw references and declared cuts",
@@ -145,12 +135,27 @@ def build_report(intake):
                   rejection if problem else manifest_ref, "consistent declared evidence", intake.known_empty,
                   "FAIL" if problem else "INCONCLUSIVE" if intake.gaps else "PASS", tuple(intake.gaps), failure),
     ]
+
+
+def build_report(intake):
+    if intake.binding is None:
+        problem = intake.problem
+        return {
+            "report_version": "fs04-intake-diagnostic-v1",
+            "manifest_sha256": intake.bundle.sha256 if intake.bundle else None,
+            "summary": {
+                "verdict": "FAIL" if problem else "INCONCLUSIVE",
+                "reason_codes": (["EVIDENCE_REJECTED"] if problem else ["MISSING_REPORT_BINDING"]) + intake.gaps,
+                "diagnostic": str(problem) if problem else "Required original binding bytes unavailable.",
+            },
+        }
+    assertions = _intake_assertions(intake)
     axes, coverage = _derive(assertions, intake)
-    return {
+    return deepcopy({
         "report_version": "fs04-report-v1", "binding": {**intake.binding, **_checker_binding()},
         "scope": _scope(intake), "assertions": assertions, "axes": axes, "coverage": coverage,
         "summary": _summary(intake, assertions, axes, coverage), "normalization_whitelist": [],
-    }
+    })
 
 
 def _locator(reference, intake):
@@ -192,6 +197,9 @@ def validate_report(report, bundle):
     # P2 registers no field paths for normalization.
     require(not report["normalization_whitelist"], "normalization_whitelist", [], report["normalization_whitelist"])
     assertions = report["assertions"]
+    original = {row["id"]: row for row in _intake_assertions(intake)}
+    ids = [row["id"] for row in assertions]
+    require(len(ids) == len(original) and set(ids) == original.keys(), "assertions.id", list(original), ids)
     for row in assertions:
         refs = [row["input_position"], *row["evidence_refs"]]
         for assumption in row["guard"]["assumptions"]:
@@ -202,13 +210,12 @@ def validate_report(report, bundle):
             require(json.dumps(difference["expected"], sort_keys=True) != json.dumps(difference["observed"], sort_keys=True),
                     f"{row['id']}.difference", "distinct expected and observed", difference)
             refs.extend(difference["evidence_refs"])
-        if row["verdict"] == "PASS":
-            allowed = {"bundle-inputs": intake.inputs_complete,
-                       "ordered-trace": intake.trace_complete and intake.trace_raw_complete and not intake.problem,
-                       "archive-integrity": not intake.problem and not intake.gaps}
-            require(allowed.get(row["id"], False), f"{row['id']}.verdict", "verified P2 component only", row["verdict"])
         for ref in refs:
             _locator(ref, intake)
+        for field, expected in original[row["id"]].items():
+            observed = row[field]
+            require(json.dumps(observed, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                    f"assertions.{row['id']}.{field}", expected, observed)
     axes, coverage = _derive(assertions, intake)
     require(not intake.problem or axes["evidence"] == "FAIL", "axes.evidence", "FAIL", axes["evidence"])
     require(report["axes"] == axes, "axes", axes, report["axes"])

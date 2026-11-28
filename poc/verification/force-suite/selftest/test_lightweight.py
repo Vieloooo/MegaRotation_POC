@@ -207,6 +207,39 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(report["summary"]["verdict"], "INCONCLUSIVE")
         self.assertIn("CONTROLLED_JOINS_AND_COMPLETENESS_UNVERIFIED", report["summary"]["reason_codes"])
 
+    def test_stream_discriminator_preserves_opaque_prefixes(self):
+        fixture = self.fixture
+        fixture.streams["frames"] = fixture.put("out/opaque.bin", b"[")
+        fixture.streams["trace"] = fixture.put("out/opaque-trace.bin", b"{")
+        report = self.assessed()[1]
+        self.assertEqual(report["summary"]["verdict"], "INCONCLUSIVE")
+        self.assertIn("OPAQUE_STREAM:frames", report["summary"]["reason_codes"])
+        self.assertIn("OPAQUE_STREAM:trace", report["summary"]["reason_codes"])
+        for broken in (b"[", b"{}", b"[{}]"):
+            fixture.streams["frames"] = fixture.put("out/index.json", broken)
+            self.assertEqual(self.assessed()[1]["summary"]["verdict"], "FAIL")
+
+    def test_missing_trace_cannot_hide_conflicting_cuts(self):
+        fixture = self.fixture
+        fixture.streams["trace"] = None
+        self.assertEqual(self.assessed()[1]["summary"]["verdict"], "INCONCLUSIVE")
+        first, last = fixture.manifest["start"], fixture.manifest["last"]
+        for start, end in (({**first, "tick_us": last["tick_us"] + 1}, last),
+                           ({**first, "seq": 2}, first), (first, {**first, "event_sha256": last["event_sha256"]})):
+            fixture.manifest.update(start=start, last=end)
+            self.assertEqual(self.assessed()[1]["summary"]["verdict"], "FAIL")
+
+    def test_trace_fanout_preserves_source_event_bytes(self):
+        fixture = self.fixture
+        fixture.rows[-1]["recipient"] = 1
+        fixture.trace()
+        intake, report = self.assessed()
+        self.assertEqual(report["summary"]["verdict"], "INCONCLUSIVE")
+        self.assertEqual([row[0]["recipient"] for row in intake.rows.values()], [0, 0, 0, 1])
+        fixture.rows[-1]["raw_ref"] = fixture.rows[0]["raw_ref"]
+        fixture.trace()
+        self.assertEqual(self.assessed()[1]["summary"]["verdict"], "FAIL")
+
     def test_cli_raw_preservation_and_rejections(self):
         fixture = self.fixture
         bundle = fixture.save()
@@ -240,6 +273,9 @@ class IntakeTests(unittest.TestCase):
             lambda r: r["summary"].update(verdict="PASS"), lambda r: r["summary"].update(verdict="INCONCLUSIVE"),
             lambda r: r["axes"].update(evidence="INCONCLUSIVE"), lambda r: r["coverage"].update(executed_count=99),
             lambda r: r["coverage"]["missing_ids"].pop(), lambda r: r["assertions"].append(r["assertions"][0]),
+            lambda r: r["assertions"].pop(1),
+            lambda r: r["assertions"][0].update(observed=False),
+            lambda r: r["assertions"][0].update(source_ref=["invented source"]),
             lambda r: r["assertions"][0].update(evidence_refs=[]),
             lambda r: r["assertions"][0]["input_position"].update(locator="json:/manifest/unknown"),
             lambda r: r["assertions"][-1]["first_difference"].pop("expected"),

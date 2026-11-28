@@ -235,6 +235,7 @@ class Intake:
         self.inputs_complete = not self.gaps
         if manifest["stop_reason"] != "END_CONDITION":
             self.gap(manifest["stop_reason"])
+        self._manifest_range()
         self._streams(bundle["streams"])
         self._cuts(bundle)
         if inputs is not None:
@@ -303,15 +304,11 @@ class Intake:
             self.ref(profile[field], f"profile.{field}")
 
     def _chunks(self, artifact, field):
-        # A JSON array is the ordered index. No nested indexes or inferred binary decoding.
-        if not artifact.raw.lstrip().startswith(b"["):
+        # The local adapter uses .json for an ordered index and .jsonl for direct records.
+        if not artifact.path.endswith(".json"):
             return [artifact]
-        try:
-            artifact.raw.decode("utf-8")
-        except UnicodeDecodeError:
-            if not artifact.path.endswith(".json"):
-                return [artifact]
         index = strict_json(artifact.raw, field)
+        require(isinstance(index, list), field, "ordered FileRef array", index)
         return [self.ref(ref, f"{field}[{offset}]") for offset, ref in enumerate(index)]
 
     def _streams(self, streams):
@@ -326,7 +323,7 @@ class Intake:
             if artifact is None:
                 self.gap(f"MISSING_STREAM:{name}")
                 continue
-            chunks = self._chunks(artifact, field) if not artifact.path.endswith(".jsonl") else [artifact]
+            chunks = self._chunks(artifact, field)
             if all(chunk is not None and not chunk.raw for chunk in chunks):
                 self.known_empty.append(name)
             if name == "trace":
@@ -351,7 +348,7 @@ class Intake:
                 continue
             if not chunk.raw:
                 continue
-            if not chunk.path.endswith(".jsonl") and not chunk.raw.lstrip().startswith(b"{"):
+            if not chunk.path.endswith(".jsonl"):
                 self.gap("OPAQUE_STREAM:trace")
                 consecutive = False
                 continue
@@ -380,12 +377,25 @@ class Intake:
                 if self.ref(row["raw_ref"], f"{field}.raw_ref") is None:
                     self.trace_raw_complete = False
                 event, origin = row["event_id"], (row["source"], row["source_seq"])
-                identity = (*origin, row["recipient"], row["kind"], row["produced_us"], row["raw_ref"]["sha256"])
+                # A single source event can have separate attempts at multiple recipients.
+                identity = (*origin, row["kind"], row["produced_us"], row["raw_ref"]["sha256"])
                 require(events.setdefault(event, identity) == identity, f"{field}.original_event", events[event], identity)
                 require(origins.setdefault(origin, event) == event, f"{field}.source_seq", origins[origin], event)
                 self.rows[seq] = row, digest(line + b"\n"), chunk.locate(f"line:{line_number}")
                 previous_seq, previous_tick, consecutive = seq, tick, True
         self.trace_complete = len(self.rows) == previous_seq and all(chunk is not None for chunk in chunks) and "OPAQUE_STREAM:trace" not in self.gaps
+
+    def _manifest_range(self):
+        start, last = self.manifest["start"], self.manifest["last"]
+        if start is not None:
+            self.position = "json:/manifest/start"
+            require(start["seq"] == 1, "manifest.start.seq", 1, start["seq"])
+        if start is not None and last is not None:
+            self.position = "json:/manifest/last"
+            for key in ("seq", "tick_us"):
+                require(start[key] <= last[key], f"manifest.last.{key}", f"at least {start[key]}", last[key])
+            if start["seq"] == last["seq"]:
+                require(start == last, "manifest.last", start, last)
 
     def _cuts(self, bundle):
         manifest = self.manifest
@@ -395,8 +405,6 @@ class Intake:
             if self.trace_complete:
                 seq = (1 if key == "start" else len(self.rows)) if self.rows else None
                 require((point["seq"] if point is not None else None) == seq, f"manifest.{key}.seq", seq, point)
-            elif key == "start" and point is not None:
-                require(point["seq"] == 1, "manifest.start.seq", 1, point["seq"])
             elif key == "last" and point is not None and self.rows:
                 seq = max(self.rows)
                 require(point["seq"] >= seq and point["tick_us"] >= self.rows[seq][0]["delivered_us"],
