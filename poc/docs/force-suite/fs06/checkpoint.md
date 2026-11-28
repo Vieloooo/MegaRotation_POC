@@ -1,6 +1,6 @@
 # FS06 offline UI component checkpoint
 
-Status: component candidate prepared; independent review and browser checks pending. **Formal FS06 / F1 remains open.** The supplied archive is a TEST ONLY FS04 component fixture, with zero SUT cases established. No K1–K4 or long-run protocol execution is claimed.
+Status: **offline component checkpoint accepted**, after independent review and browser checks on source candidate `fb1f2bba420eca25025f2569416d767fe7aa3c64`. **Formal FS06 / F1 remains open.** The supplied archive is a TEST ONLY FS04 component fixture, with zero SUT cases established. No K1–K4 or long-run protocol execution is claimed. The delivery adds review documents to that candidate without changing implementation.
 
 ## Immutable inputs and ownership
 
@@ -32,6 +32,38 @@ Nine streams are null: D, DA, G, identity journals, Inbox, L1 transactions/recei
 ## Execution configuration
 
 Saved turn metadata confirms lead `gpt-6.1-sol/ultra`, Docer `gpt-6.2-astra/high`, Verifier `gpt-6.2-sol/xhigh`, Builder and Tester `gpt-6.2-sol/high`. Project configuration explicitly sets `service_tier="default"`; Fast is disabled by the user's dispatched settings. Available saved-turn telemetry and thread-table fields do not expose effective service tier, so runtime tier cannot independently be attested here. No global configuration was changed.
+
+## Consume and reproduce
+
+Primary standalone page: `/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs06/checkpoint-fb1f2bb/index.html` (94,891 bytes), SHA-256 `ebf39c188cc3abe117712d07d8e3c295b10d1c9ae319942bb24c0b9cf50a6167`. It opens directly from disk and requires no server. The page embeds the original report text, exact trace lines and bounded evidence previews; full original artifacts remain in the input archive.
+
+Run from this checkout with a **new** output directory:
+
+```sh
+FS_JOB=/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128
+python3 -B poc/verification/force-suite/replay/generate.py \
+  --bundle "$FS_JOB/fs06/provided-fixture/bundle.json" \
+  --report "$FS_JOB/fs04/p2-lightweight/tester-8a4d18f/r2/r2_three_ref_committed_snapshot.json" \
+  --fs04-root /home/jy/.codex/worktrees/fce4/megaroation_poc \
+  --sample --output "$FS_JOB/fs06/new-replay"
+```
+
+For another compatible case, replace the bundle/report pair; the renderer is unchanged. The pinned FS04 validator's existing `jsonschema` dependency is required. The original pre-report bundle (`check_report=null`) and detached report are supported. A final linked index gives a diagnostic requesting its original/attached pair. Opaque protocol records stay unknown. Region/pid/cid/request/height filters in the synthetic interaction fixture are explicitly marked fixture fields; real protocol-specific joins remain gated on supported codecs.
+
+The viewer embeds its own checkout HEAD and source hashes separately from the sample's candidate and checker bindings. Therefore a regeneration at a documentation-only descendant has new viewer-HEAD metadata and a different page digest. The archived page above records the actual tested source SHA. Implementation tree IDs are `84e1df6ca98549e53e26881dd1185f24c3a93235` for `poc/web/force-suite` and `59ae57c8069201a9f0d7e57205bda19ab6bc3ff5` for `poc/verification/force-suite/replay`.
+
+## Verification and measured scope
+
+- Builder's six focused generator tests, JavaScript syntax check and diff checks passed. These include report/locator/hash/index mutations, sample labels, u64/order/escaping, output preservation and a bound FS04 cut FAIL.
+- [Independent review](independent-review.md) accepts the exact source candidate. Four exported projections were compared to original byte hashes, raw line locations and complete FS04 report values. Wrong candidate/checker/run/attempt/profile pairing, missing/tampered/reordered members, unsupported report changes and unsafe output reuse were refused. The original fixture and report were unchanged. Valid bound FAIL retains its exact first-difference evidence; FS06 never replaces it with an import success verdict.
+- Tester ran the same candidate in Firefox 161.0 / geckodriver 0.37.1, viewport 1366×864, with `file:` pages in a loopback-only network namespace with no routes. All four browser cases passed. Page resource-entry lists were empty. The existing installed browser needed task-local executable stubs and core24 libraries; no packages or global configuration were changed.
+- Browser checks covered play/pause, step/back, native seek keys, filtering, details, last-page navigation, exact u64 values above `2^53`, same-tick cross-chunk order, synthetic request/height filters, and a valid bound FAIL jump to seq 5 / `streams/z-pagination.jsonl` line 5. Lead also inspected the primary screenshot.
+- Largest tested page: 321 attempts, 479,870 bytes. Event DOM was capped at 50 rows; the last page held 21. Source arrays and embedded data still scale with the complete input; this is no million-event or long-run capacity claim. Stream-reference display and large filter choices are also bounded.
+- Primary generation: 0.30s wall / 31,488 KiB maximum RSS. Across the four tester exports: 0.29–0.33s / 31,488–34,560 KiB. File navigation: about 138/58/67/77ms. Browser session: 8.31s, peak sampled summed process-group RSS 1,026,488 KiB at 11 processes; that sum counts shared pages repeatedly and includes browser infrastructure. These are host diagnostics, not protocol time or a service guarantee.
+
+Machine-readable generation/browser commands, input/report/page hashes and per-interaction outcomes: `/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs06/tester/candidate-fb1f2bb/{exports.json,browser/browser-checks.json}`. Independent CLI commands and comparisons: `fs06/independent/run_checks.py`, `compare_outputs.py` and `cli-i4paf8t5/` under the same data root. Screenshots accompany the raw results; they do not replace them. No Rust build, BFT/EVM run or heavy simulation was needed for this checkpoint.
+
+Tester handoff: `fs06/tester/handoff.md`, SHA-256 `1adfb40473a824683c95a1440001b068ef26e48a67eb8d5be0d3c3e65d6bc46f`. The verified 153-entry `fs06/tester/SHA256SUMS` has SHA-256 `9ee750699a2f0b87f1a703e562a3cefd59c119a5d705718b9f52648a2232bc13`. Both are under the same data root. Task-owned browser/geckodriver processes exited cleanly. The source-file checksum list and final delivery metadata are `fs06/source-SHA256SUMS` and `fs06/delivery.json`.
 
 ## Remaining formal gates
 
