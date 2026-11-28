@@ -50,5 +50,40 @@
       "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/derivation/independent_reference.py",
       "sha256": "c2d6dbfb9932e516b26680f16e7af7fd5329d5800b31a0f93fe41f13c3f8441d"
     }
-  ]
+  ],
+  "supplemental_originals": {
+    "provenance": "Source-first supplemental frozen original files; not present as producer FileRefs/index claims. Their exact bytes are independently pinned here; crosscheck to indexed raw evidence/profile where available.",
+    "files": [
+      {
+        "path": "runtime/genesis.bin",
+        "sha256": "be5327cff04fb42ddda75d5cba0994cc8669dbac1b5474675db3f39467fad925",
+        "bytes": 135
+      },
+      {
+        "path": "runtime/dep.bin",
+        "sha256": "432f3161df20e07ce6ad090e999489a9cc123aebfde9e24cc2b186af4a6bc245",
+        "bytes": 28686
+      },
+      {
+        "path": "runtime/genesis-descriptor.bin",
+        "sha256": "9456f1e05e1b2fa8c6743a66a57e05408cbde214e1fd00a17f1307049f42e15e",
+        "bytes": 959
+      },
+      {
+        "path": "runtime/g-commits/batcher-00010000000000a8f5e8040000000000000005.json",
+        "sha256": "0ff21befc563ab00969124f530899d1e120861cf702c246a4c330b43fd317bae",
+        "bytes": 588
+      },
+      {
+        "path": "delivery/readers/d-a/checkpoint.json",
+        "sha256": "1c0a2eff041b9c310f7ffd1db28aec21977a8428df17d2d564e316a79cc00271",
+        "bytes": 10197
+      },
+      {
+        "path": "delivery/readers/d-b/checkpoint.json",
+        "sha256": "1c0a2eff041b9c310f7ffd1db28aec21977a8428df17d2d564e316a79cc00271",
+        "bytes": 10197
+      }
+    ]
+  }
 }

@@ -1,0 +1,41 @@
+{
+  "saved_threads": [
+    {
+      "thread_id": "01a22171-748f-70e0-b3a9-f7ed0d554f1c",
+      "model": "gpt-6.1-sol",
+      "effort": "ultra",
+      "agent": null
+    },
+    {
+      "thread_id": "01a22172-0dc8-76f0-b043-05937a4becaf",
+      "model": "gpt-6.2-astra",
+      "effort": "high",
+      "agent": "/root/source_contract_review"
+    },
+    {
+      "thread_id": "01a2218c-afc1-74c3-99d1-677acbe6ea2e",
+      "model": "gpt-6.2-sol",
+      "effort": "xhigh",
+      "agent": "/root/p2_independent_preparation"
+    },
+    {
+      "thread_id": "01a22191-03a9-71d3-bccf-3812b280b484",
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "agent": "/root/p2_builder"
+    },
+    {
+      "thread_id": "01a221a7-b63c-7ac2-a141-124c25bec850",
+      "model": "gpt-6.2-sol",
+      "effort": "high",
+      "agent": "/root/p2_tester"
+    }
+  ],
+  "project_config": {
+    "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/.codex/config.toml",
+    "sha256": "382e33dec2ba570c632483896f22f41f66ba79125e3330a65b9903c108506577",
+    "service_tier": "default",
+    "fast_mode": "disabled by explicit default tier configuration"
+  },
+  "limits": "Read-only saved settings, not service runtime telemetry; no other chat registration/configuration writes."
+}
