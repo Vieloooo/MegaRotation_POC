@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     env,
-    fs::{self, File},
+    fs::File,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -103,6 +103,7 @@ pub(super) struct SuiteL1 {
     pub next_nonce: u64,
     pub included_slot: u64,
     pub finalized_slot: u64,
+    deployment_verified: bool,
     queued: Vec<(L1Enqueue, L1EnqueueReceipt, u64)>,
     deployment: String,
     deployment_hash: String,
@@ -141,7 +142,8 @@ impl SuiteL1 {
         let gateway = InboxGateway::connect(string(&bootstrap, "endpoint")?.parse()?, config.clone(), signers)?;
         let mut host = Self { gateway, config, signers, signing: Rc::new(RefCell::new(port)),
             deployment: string(&bootstrap,"deployment_raw")?, deployment_hash: string(&bootstrap,"deployment_hash")?,
-            next_id: 1, directory, next_nonce:1, included_slot:0, finalized_slot:0, queued:Vec::new() };
+            next_id: 1, directory, next_nonce:0, included_slot:0, finalized_slot:0,
+            deployment_verified:false, queued:Vec::new() };
         host.record_rpc(0)?;
         Ok(host)
     }
@@ -161,9 +163,28 @@ impl SuiteL1 {
         Ok(reply)
     }
 
-    pub fn deploy(&mut self) -> M1Result<()> {
+    pub fn deploy(&mut self, slot: u64) -> M1Result<()> {
+        check(!self.deployment_verified && self.next_nonce == 0 && slot == self.config.genesis_origin
+            && self.included_slot + 1 == slot, "Force deployment is outside its first eligible slot")?;
         let reply = self.apply(l1_adapter::Action::Submit { raw: self.deployment.clone() })?;
         check(ready(&reply)?["submitted_tx_hash"] == self.deployment_hash, "delivered a different deployment transaction")
+    }
+
+    pub fn verify_deployment(&mut self, block: &Value) -> M1Result<()> {
+        let receipt = block["receipts"].as_array().into_iter().flatten()
+            .find(|row| row["transactionHash"] == self.deployment_hash)
+            .ok_or_else(|| problem("Force Authority deployment receipt missing"))?;
+        let cursor = block["events"].as_array().into_iter().flatten().any(|row| {
+            row["event"] == "cursor_initialized" && row["position"]["tx_hash"] == self.deployment_hash
+                && row["cursor"]["height"] == self.config.genesis_height && row["cursor"]["origin"] == self.config.genesis_origin
+        });
+        let inbox_log = receipt["logs"].as_array().into_iter().flatten().any(|log| log["address"] == self.config.inbox);
+        check(block["number"] == self.config.genesis_origin && receipt["status"] == "0x1"
+            && receipt["contractAddress"] == self.config.authority && cursor && inbox_log,
+            format!("Force Authority deployment failed or did not initialize its Inbox at slot {}: {receipt}", self.config.genesis_origin))?;
+        self.deployment_verified = true;
+        self.next_nonce = 1;
+        Ok(())
     }
 
     pub fn deliver(&mut self, reader: &str, height: u64) -> M1Result<FinalizedBlock> {
@@ -180,12 +201,16 @@ impl SuiteL1 {
     }
 
     pub fn cursor(&mut self, reader: &str, height: u64) -> M1Result<Result<batch_services::accepted_view::CurrentCursor, batch_services::accepted_view::ReadError>> {
+        if !self.deployment_verified {
+            return Ok(Err(batch_services::accepted_view::ReadError::Wait("Force Inbox deployment not ready".into())));
+        }
         let (records, result) = self.gateway.read_current_cursor(&mut self.next_id, reader, height);
         for (command, reply) in records { self.record(&command,&reply)?; }
         Ok(result)
     }
 
     pub fn enqueue(&mut self, archive_root: &Path, tick: u64, action: L1Enqueue, hide_reply: bool) -> M1Result<L1EnqueueReceipt> {
+        check(self.deployment_verified, "Force Authority deployment not ready")?;
         if let Some((previous, receipt, _)) = self.queued.iter().find(|(row,_,_)|row.action_id == action.action_id || row.tx_hash == action.tx_hash) {
             check(previous.lane == action.lane && previous.raw_tx_ref.sha256 == action.raw_tx_ref.sha256 && previous.nonce == action.nonce
                 && previous.tx_hash == action.tx_hash, "conflicting original Force transaction")?;
@@ -218,7 +243,7 @@ impl SuiteL1 {
     }
 
     pub fn lane_available(&self, lane: super::force_suite::types::L1Lane) -> bool {
-        !self.queued.iter().any(|(action,_,slot)|*slot == self.included_slot + 1 && action.lane == lane)
+        self.deployment_verified && !self.queued.iter().any(|(action,_,slot)|*slot == self.included_slot + 1 && action.lane == lane)
     }
 
     pub fn was_queued(&self, hash:Hash32) -> bool {

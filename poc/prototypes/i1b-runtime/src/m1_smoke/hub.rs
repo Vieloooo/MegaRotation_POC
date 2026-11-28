@@ -94,7 +94,6 @@ enum Event {
     CutoffRetire(u32),
     L1(l1::Event),
     SuiteFault(g1::FaultInput),
-    SuiteDeploy,
     SuiteMine(u64),
     SuiteFinalize(u64),
     SuiteDeliverL1(u64),
@@ -1589,7 +1588,6 @@ impl Hub {
             for input in fault_input {
                 self.schedule(input.batch.tick_us, Event::SuiteFault(input))?;
             }
-            self.schedule(0, Event::SuiteDeploy)?;
             self.schedule(0, Event::SuiteDeliverL1(0))?;
             self.schedule(10 * SECOND, Event::Heartbeat)?;
             self.schedule(0, Event::SuiteProbeRound(0))?;
@@ -1863,13 +1861,18 @@ impl Hub {
                     let seq = self.suite.as_mut().expect("Force mode").commit_fault(&self.root, batch, self.now.tick)?;
                     self.log("FaultBatchCommitted", None, json!({"batch_id":id,"receipt_seq":seq}))?;
                 }
-                Event::SuiteDeploy => self.suite.as_mut().expect("Force mode").l1.deploy()?,
                 Event::SuiteMine(slot) => {
                     let host = &mut self.suite.as_mut().expect("Force mode").l1;
                     let tick = host.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?;
                     l1::ready(&tick)?;
+                    let deployment = slot == host.config.genesis_origin;
+                    if deployment { host.deploy(slot)?; }
                     let mined = host.apply(l1_adapter::Action::Mine { slot })?;
                     let block = &l1::ready(&mined)?["included_block"];
+                    if deployment {
+                        host.verify_deployment(block)?;
+                        self.log("AuthorityDeployed",None,json!({"height":slot,"receipts":block["receipts"],"events":block["events"]}))?;
+                    }
                     let suite=self.suite.as_mut().expect("Force mode");
                     suite.included.insert(slot,block.clone());
                     let release=suite.governance.receipt(block,false,self.now.tick,&mut suite.evidence)?;
