@@ -1,0 +1,106 @@
+{
+  "version": "fs04-p3-source-bindings-v1",
+  "accepted_p2": "8a4d18f76c72842ef8f422896682cbb72df85291",
+  "fs01_code": "aac7c16760125c2c5e1484364f7fa682fd9d07a0",
+  "fs01_handoff": "a17c70a66aaa67babf687ee60f948645dc118128",
+  "fs03_code": "a952925fd81caacbc26611cbe2243b381d353c97",
+  "legacy_m3_code": "7f4ade983ea78ebdff73d17b3cefc31609e7b507",
+  "files": [
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification/SHA256SUMS",
+      "sha256": "cc929000545be50e78272e4cd58c618c9e1a5692460389f5ca5d55407f4d4568",
+      "bytes": 57073
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification/t1-close/worker/root-step",
+      "sha256": "d85a6b810c8be6dc74df07239eec96e35f5a6372775f017aefb122a6f9ef3977",
+      "bytes": 286357
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification/t2-lease/worker/root-step",
+      "sha256": "39ff528afc8b18e3b2e53c1566847ee5e083891eb53cac7fc229ff36ad80b33a",
+      "bytes": 286144
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/crypto-verifier/check_votes.rs",
+      "sha256": "84896a0aa76559c8cc630031f623af8316e3696c5bb3cadbe8ebd9b47a94530c",
+      "bytes": 10213
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/crypto-verifier/check_votes",
+      "sha256": "0db7457b69a000e3225bf98968c1b6248e4b38d16f1a35293db0d9440c2e7480",
+      "bytes": 75539016
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/crypto-verifier/results.jsonl",
+      "sha256": "071f1d211a89429fc7c8acf0be15f05d3ec619e434504f473753797873444605",
+      "bytes": 4822
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs03/tester-a952925/SHA256SUMS",
+      "sha256": "0b8bc279d46333ef7bc5165a3e2e9f0c0ba115c514f7934700c45d738794347d",
+      "bytes": 20305
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs03/tester-a952925/run/stages.json",
+      "sha256": "33cfd0564ae515d1bbe4847bcaacdbc870ad5791e5405fbdc1e16e4ab3e85de1",
+      "bytes": 13211
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs03/tester-a952925/run/result.json",
+      "sha256": "f377f61e26c6fc6799b689472ed1b45f393cd518a0db1599a0030a258bba74d0",
+      "bytes": 1669
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs03/tester-a952925/run/fixture-source.json",
+      "sha256": "6465f934a3909c70fb85982e7764580b3761c9c7519ddabd968131e6b1ca98c1",
+      "bytes": 3296
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m3-auto-force/artifacts/tester-7f4ade9-seed42-run01/outage/manifest.json",
+      "sha256": "5045ce4c259cd41661a033fa051f6e9c855f700243591d71b51e784a3579f32e",
+      "bytes": 265214
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m3-auto-force/artifacts/tester-7f4ade9-seed42-run01/outage/manifest.sha256",
+      "sha256": "0404bdc048ebc29cb27701f6ffc9666fbd72d274008151c0d2c470bbc8f1745d",
+      "bytes": 80
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/proto/native.proto",
+      "sha256": "981ed3b55639aa7ead414bf7bb5059804323eecfd8f8f9541f2d7caf891d0cd2",
+      "bytes": 6649
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/m2-healthy-force/wire.py",
+      "sha256": "7128474f8382a8164b16f31a52d84c9467694a6c0ecf173cb9ad9381b4f0c8c1",
+      "bytes": 6776
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/independent_codec.py",
+      "sha256": "fe230c5a95a8ba726e36af795e672c326cadaf8e1f8d4d9b12ca6a830e0bab4d",
+      "bytes": 10767
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/receipt_checker.py",
+      "sha256": "d0c74823fa55a766a77c15a2e9b1a999d4388c7357704fad36412ab58f8afacf",
+      "bytes": 14864
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/golden_vectors.py",
+      "sha256": "aff8b4fd74b324e4109e7a7162fef08c126553b9a7d9c788b7416bf1954e9ce8",
+      "bytes": 17899
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/crates/viewer-gfr/src/codec.rs",
+      "sha256": "993c8bbe224372d34e9eb3c05f37365a492909444960ef47f828eddf3284baf1",
+      "bytes": 11700
+    }
+  ],
+  "limits": [
+    "FS01 individual Notarize only; no Regional Final/G",
+    "FS03 real Anvil/Inbox/DA/D but fixture G and stressed unhealthy40s",
+    "Legacy M3 is codec compatibility only, not F1/native15",
+    "No G1 unified bundle received at source freeze"
+  ]
+}
