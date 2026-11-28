@@ -21,6 +21,7 @@ DELIVERY_PINS = SUITE / "independent/actual-g1-009/input-bindings.json"
 DELIVERY_SOURCE_PINS = SUITE / "independent/actual-g1-009/source-pins.json"
 FROZEN_PINS = SUITE / "independent/k3-001/input-bindings.json"
 FROZEN_SOURCE_PINS = SUITE / "independent/k3-001/source-pins.json"
+G4_K3_PINS = Path("/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/g4-k3-001/input-bindings.json")
 APPROVED = {
     "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6": (PINS_PATH, PINS_SHA),
     "b417f6d072aa8f1eaf4de92018019728a19fba371127b82875f2671e638e3f14": (
@@ -29,6 +30,14 @@ APPROVED = {
         DELIVERY_PINS, "60a83c906741cc348f89e7d8de5bdbcdafc8f0bf898c36e67e1110b5e3c52425"),
     "8585802f2e424a43d0be0ce0071b5856d205fdb2fd037267e208d0da72addc15": (
         FROZEN_PINS, "4609d04528cff8df20bdd8e5296fbb2a9bb70590d6d3a95d6473c9b0df06d260"),
+    "128cdf18d2570565eae915a97f5d09832fdb86a1ceed363a101f54189efcbac9": (
+        G4_K3_PINS, "f6d8552f15f9e58b24439ca0836f40fee929b491ead5d478853b60fc932dc129"),
+}
+FROZEN_LEDGERS = {
+    "b431a1e815967582a464a2898a055995e93c708a": (
+        FROZEN_SOURCE_PINS, "e3f59a93634d6fcd840dcfb4cd26798e660d270e7d829371954bb8e268d162fb"),
+    "50a72e8b28fbb0d860163eec4f3ea43aa2b85f7b": (
+        G4_K3_PINS.with_name("source-pins.json"), "cb701d6595a8a6cdda7db875ccfd0cbcca755cf7df7b055931f667ec387baab3"),
 }
 SHARED = {
     SUITE / "evidence.py": "29bb6223138485df32f5cfaa534a5f3a0a54fcadf48e6d517e070d0cecb0d637",
@@ -137,13 +146,23 @@ def _git(*args):
     return subprocess.check_output(["git", "-C", str(REPO), *args])
 
 
+def _frozen_source_ledger(candidate, pins):
+    need(candidate in FROZEN_LEDGERS and candidate == pins.get("producer_candidate"), "unapproved frozen-prefix source producer")
+    path, checksum = FROZEN_LEDGERS[candidate]
+    ledger = read(path)
+    need(ledger.sha256 == checksum, "unapproved frozen-prefix source ledger", ledger)
+    if path != FROZEN_SOURCE_PINS:
+        need(pins.get("source_ledger") == {"path": str(path), "sha256": checksum, "bytes": len(ledger.raw)},
+             "frozen-prefix source ledger differs from approved input binding", ledger)
+    return ledger
+
+
 def _sources(candidate, pins, source):
     declared = pins.get("producer_codec_sources") or [
         {"revision": candidate, "path": path, "sha256": checksum} for path, checksum in CONTROL_CODECS.items()
     ]
     if pins.get("prefix_adapter"):
-        ledger = read(FROZEN_SOURCE_PINS)
-        need(ledger.sha256 == "e3f59a93634d6fcd840dcfb4cd26798e660d270e7d829371954bb8e268d162fb", "unapproved frozen-prefix source ledger", ledger)
+        ledger = _frozen_source_ledger(candidate, pins)
     elif "shared_delivery_helpers" in pins:
         ledger = read(DELIVERY_SOURCE_PINS)
         need(ledger.sha256 == "c115aa163ba8c30794ecdb3349f9cdf6aa901298dbc6a05fb117954c7b38e322", "unapproved 009 source ledger", ledger)

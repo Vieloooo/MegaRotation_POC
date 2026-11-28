@@ -4,9 +4,9 @@ from collections import defaultdict
 from pathlib import Path
 import struct
 
-from common import Missing, digest, hex_bytes, need, read
+from common import Missing, digest, hex_bytes, need
 from evidence import uint
-from intake import FROZEN_SOURCE_PINS, _local_decoder
+from intake import _frozen_source_ledger, _local_decoder
 
 US = 1_000_000
 FIELDS = ("height", "timestamp_us", "origin")
@@ -554,7 +554,7 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
          and prefix.WIRE.domain_hash("PoC/DepFixture/v1", supplementary["runtime/dep.bin"].raw) == _h(config["dep_fixture_hash"]),
          "original config-bound DEP package and runtime bytes disagree", dep_input)
     credits = {h: [(row["to"], row["amount"]) for row in values] for h, values in dep.items()}
-    source = read(FROZEN_SOURCE_PINS).json()
+    source = _frozen_source_ledger(pins["producer_candidate"], pins).json()
     expected = source["final_build_record"]
     specified = final_build or (Path(expected["path"]), expected["sha256"])
     tool = None
