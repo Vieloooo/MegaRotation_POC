@@ -1,5 +1,23 @@
 # 首批派发与巡检记录
 
+## 五功能并行波次
+
+组件开发基线为 `82fc03a2fd3140dcc7605204319bce8827a3fd89`，汇入已审查接口/schema和来源预期，未改变旧运行逻辑。接口冻结记录见[interface-freeze.md](interface-freeze.md)。FS01/FS04已续派；新增三项使用native工具创建的managed worktree，以及同一本机服务的thread/start、settings/update和原生消息队列启动。旧MCP写入桥失败不再阻塞派发。
+
+| 功能 | 实际thread ID | 工作树 / 当前责任 |
+| --- | --- | --- |
+| FS01 | `01a22171-5933-70a3-a912-f927d0c9fc88` | 原105f；R1共享DTO/types优先，随后最小多cid运行基础 |
+| FS02 | `01a22199-c728-7fc1-a882-3e76ce8c2ced` | `/home/jy/.codex/worktrees/force-fs02/megaroation_poc`；探测/治理组件 |
+| FS03 | `01a22199-d2df-7ad0-93d6-9e8746587999` | `/home/jy/.codex/worktrees/force-fs03/megaroation_poc`；连续批次/独立D组件 |
+| FS04 | `01a22171-748f-70e0-b3a9-f7ed0d554f1c` | 原fce4；最小checker与a0接口只读复核 |
+| FS05 | `01a2219b-2ad5-7191-8515-136464fe99aa` | `/home/jy/.codex/worktrees/force-fs05/megaroation_poc`；统一loader/case/manifest开发checkpoint |
+
+五项保存的thread元数据均已核对 `gpt-6.1-sol/ultra`；标准速度档在新chat启动前显式设置，并由settings/update ACK。内部agent按6.2角色配置/既有effort，不能把主聊天Ultra扩为所有角色Ultra。FS06未创建，等首个组件任务释放活跃槽再启动；正式K1–K4/长跑仍未执行。
+
+原生服务中的项目ID对现有聊天同样为null，桌面前端project UUID不可直接作为本机projectId；本轮按正确managed工作树/共同Git仓库绑定，不另造项目、不重复创建未知结果。新chat实际ID与模型/配置/队列回执记入数据盘各功能dispatch-result.json及本目录state.json。协调聊天cwd已恢复原checkout，后续轮次保存为Ultra/default。
+
+巡检PID以state.json和数据盘heartbeat.pid的当前值为准，早期PID记录为历史。180秒循环只读取本轮登记ID；协调聊天空闲/卸载且最后轮次正常完成时唤醒管理，最后轮次interrupted/failed则停止。CLI/native方法均由已安装版本实际schema与回执确认，未安装cron、未重启全局daemon。模型设置ACK是保存配置的证据，不重写历史in-flight遥测。
+
 ## 最新恢复情况
 
 用户重连后，native `wait_threads`状态查询恢复，确认FS01/FS04原P1轮次正常completed/idle，按已授权下一阶段继续；不是恢复用户停止的聊天。旧MCP消息桥仍引用失效地址，因此续派改用本机受支持的 `codex queue --resume`，两项入队成功且新active轮次已观察到。无需重复创建已有聊天。

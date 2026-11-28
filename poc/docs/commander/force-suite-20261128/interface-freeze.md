@@ -9,6 +9,7 @@
 ## 本轮实施分工
 
 - FS01-R优先交最小可编译共享DTO/接口提交，再做同一身份两次cid安装、关闭/签名历史与连续受控运行。批准新增 `m1_smoke/force_suite/types.rs` 并完成同crate模块登记。为多cid必需的 `native_config.rs`、`native_replica.rs`、`native_step_journal.rs` 最小适配单独归FS01；有明确修改再记录准确清单。proto、公共crate types、manifest/lock或ABI变化仍交协调者单writer决定，不自动扩大。
+- FS01在实现阶段明确提出的 `poc/prototypes/i1b-runtime/src/driver.rs` witness切换最小适配也单归FS01：仅在旧cid已持久终止、其运行静止后切换新cid的验证上下文，保留旧签名/terminal/witness证据并做针对性回归；不借机建设通用runtime热切换框架。该R2工作不阻塞R1共享类型先行提交。
 - FS02从同一step实现认证探测、C2守卫和多请求policy/签名对账，先交小组件及接线说明；不能写Hub或共享types。共享Rust类型由FS01提供，不因等待类型实现而另造协议。
 - FS03复用Batcher/Certifier/DA/独立D，先交连续FIFO与N64的薄adapter/服务事件，再接真实G/L1；不改治理或共享driver。
 - FS04继续最小oracle/checker与接口复核，明确组件可判定范围和未解码事实；用户要求的F1必测保留，新增全面笛卡尔积不阻塞首条真实通路。
