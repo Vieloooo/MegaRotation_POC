@@ -18,14 +18,14 @@
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "All six features dispatched; bounded stage deliveries collected; G1 and P3 active; no substantive off-track finding",
+    "last_check": "G1 M0 material/CLI preflight completed, controlled K4 wiring in progress; P3 locator needs forwarded; FS02 actual-step thin batch port started; bounded scope audit no HALT",
     "local_interval_seconds": 180,
     "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-28T19:16:19.696096+08:00",
+    "last_check_at": "2026-11-28T19:33:46.691353+08:00",
     "latest_scope_verdict": "no substantive off-track finding in bounded source-first read-only review",
-    "active_job_count": 2
+    "active_job_count": 3
   },
   "jobs": {
     "FS01": {
@@ -62,8 +62,8 @@
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
       "title": "FS02 Force地区探测与自动治理",
       "worktree": "/home/jy/.codex/worktrees/force-fs02/megaroation_poc",
-      "status": "waiting-integration",
-      "phase": "C-component-and-bounded-replay-delivered; full-F1-pending",
+      "status": "active",
+      "phase": "minimal-actual-step-rule-batch-test-port",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
@@ -81,15 +81,18 @@
         }
       },
       "approved_extra_paths": [
-        "poc/prototypes/i1b-runtime/tests/fs02_component.rs (Builder harness only)"
+        "poc/prototypes/i1b-runtime/tests/fs02_component.rs (Builder harness only)",
+        "poc/prototypes/i1b-runtime/tests/fs02_rule_batch.rs (single-process actual-step test port)",
+        "poc/prototypes/i1b-runtime/tests/common/fs02_fixture.rs (test fixture extraction if necessary)"
       ],
       "component_candidate_sha": "adf96aa687f737ba36135dd5aecf24de2c13fdc2",
       "delivery_sha": "751de6f161649bf190fbcd3126d93c98d7216855",
       "feature_complete": false,
       "limits": "Full C2 same-flow replay and integrated F1 matrix/cases remain open",
-      "last_native_turn_id": "01a221c8-7e8f-74f3-b75f-f9fe15a58c5d",
-      "last_native_turn_status": "completed",
-      "independent_replay": "5/5 targeted existing cases passed; 7 filtered; host content-filter interruption, not human stop; original agent not resumed"
+      "last_native_turn_id": "01a221eb-a963-7173-8eec-c7f0b4f26cb6",
+      "last_native_turn_status": "inProgress",
+      "independent_replay": "5/5 targeted existing cases passed; 7 filtered; host content-filter interruption, not human stop; original agent not resumed",
+      "rule_batch_proposal_sha": "802764f01706aef7c9746502ab274c5e061bca72"
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",

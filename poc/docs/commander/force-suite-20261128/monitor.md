@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## G1/M0 与 P3 接线协同巡检
+
+原FS01已消费必要组件提交链，保留协调状态，冻结G1小合同与K4独立断言。M0完成同一binary的六类实际输入材料导出、FS05严格绑定和Rust端解码/锁定离线构建；运行入口仍明确等待Hub事件接线，未把这类预检当真实bundle或SUT案例。当前继续认证探针、治理动作/真实Anvil收据与GFR事件流。
+
+FS04-P3在 `f0159403d5f5fde878b46a8765126761203deca1` / `802764f01706aef7c9746502ab274c5e061bca72` 冻结最小原件codec/locator及actual-step批量端口提案。具体trace→Grant/Ack→journal/witness/释放关联、receipt局部log序号与RPC全块logIndex区别、较晚job gpos包含较早G行的关系已即时交G1。P3不要求新通用归档/快照框架，也不阻塞首条K4开发smoke。
+
+为提前解除快速矩阵的真实SUT端口依赖，原FS02在已正常完成轮次后获派单进程薄测试端口，批准路径见冻结记录；生产step/selector不改，完整语料和oracle仍由FS04拥有。每个独立mask只新建case-local State，64路径保留中间状态；分开记录step、proposal、sign/broadcast、EVM/有效控制。批量端口不是每case新程序，新增的源输入没有expected输出。FS02少量smoke后给准确SHA，不在此重复全矩阵。
+
+截至本轮源优先只读范围复核，G1/P3没有HALT条件或新增owner阻塞。原生服务状态已核对Ultra保存配置；standard/default沿已ACK设置，当前tier遥测未暴露。当前主线G1、P3与FS02薄端口均在推进，其他已交阶段等实际缺口，不为填满槽位重启它们。正式F1案例与长跑仍未执行，monitor继续。
+
 ## 本轮末新增交付
 
 FS02限制收尾正常结束：原中断为宿主内容过滤，非人工停止，未恢复旧agent；对受验 `adf96aa687f737ba36135dd5aecf24de2c13fdc2` 的5个既有目标用例独立复放通过，7条过滤。仅文档提交 `751de6f161649bf190fbcd3126d93c98d7216855` 记录命令与限制，未重复Authority/端口/Plan。完整C2同流重放和F1仍未完成，现waiting-integration。

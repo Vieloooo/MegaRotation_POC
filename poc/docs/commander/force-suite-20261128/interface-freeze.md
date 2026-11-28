@@ -13,6 +13,7 @@
 - FS02从同一step实现认证探测、C2守卫和多请求policy/签名对账，先交小组件及接线说明；不能写Hub或共享types。共享Rust类型由FS01提供，不因等待类型实现而另造协议。
 - FS03复用Batcher/Certifier/DA/独立D，先交连续FIFO与N64的薄adapter/服务事件，再接真实G/L1；不改治理或共享driver。
 - R1共享类型发布后，FS02/FS03可分别写专属 `poc/prototypes/i1b-runtime/tests/fs02_component.rs`、`tests/fs03_component.rs` 作为Builder组件回归harness，按路径加载自有模块并重导出上游types；不抢写共享mod.rs，也不占用Verifier的independent路径。正式Hub模块登记与接线仍由FS01/集成writer负责。
+- FS04-P3提出实际step批量端口后，FS02另获准 `poc/prototypes/i1b-runtime/tests/fs02_rule_batch.rs`，及必要的 `tests/common/fs02_fixture.rs` 测试fixture抽取；只实现单进程carrier/fixture glue，生产算法保持受验版本。FS01负责所需实验命名空间模块导出；FS04负责独立生成与判断完整矩阵。端口只做少量smoke/认证负例，绝不把proposal或callback数当有效链上控制，也不阻塞G1/K4开发通路。
 - FS04继续最小oracle/checker与接口复核，明确组件可判定范围和未解码事实；用户要求的F1必测保留，新增全面笛卡尔积不阻塞首条真实通路。
 - FS05先交统一输入loader、四份case配置、日程/manifest/结束条件和测试编排，不预设Force输出。先开发后等集成执行，组件checkpoint可释放槽位。
 
