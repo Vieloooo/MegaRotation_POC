@@ -1,5 +1,13 @@
 # 首批派发与巡检记录
 
+## 本轮末新增交付
+
+FS02限制收尾正常结束：原中断为宿主内容过滤，非人工停止，未恢复旧agent；对受验 `adf96aa687f737ba36135dd5aecf24de2c13fdc2` 的5个既有目标用例独立复放通过，7条过滤。仅文档提交 `751de6f161649bf190fbcd3126d93c98d7216855` 记录命令与限制，未重复Authority/端口/Plan。完整C2同流重放和F1仍未完成，现waiting-integration。
+
+FS06离线UI已交组件：受验 `fb1f2bba420eca25025f2569416d767fe7aa3c64`，仅文档HEAD `2d60e8709149b9ba4681b0f9bff6fe291628b5fb`，工作区干净。6项生成测试、独立复核和4项Firefox检查通过，最大321条测试事件、每页最多50行。样本页 `/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs06/checkpoint-fb1f2bb/index.html` 明确标为INCONCLUSIVE、零SUT；真实K1–K4和长跑展示仍开放。现waiting-real-bundles。
+
+两项版本及限制已即时交原FS01/G1 lead。当前真正推进中的主线为G1统一接线与FS04-P3原始证据适配；其他任务阶段结束不占活跃槽，实际缺口到达后按具体路径/输入再续派，不为空等占满五个job。六项均已实际派发；尚未执行正式F1案例或长跑，监控继续。
+
 ## 六项均已派发，转入统一接线
 
 FS06真实thread ID为 `01a221b7-ef2d-7940-adba-94da973f2b0c`，工作树 `/home/jy/.codex/worktrees/23bc/megaroation_poc`，准确起点 `5b7ea5aa526c03e4a13d0b9539f1bfe63df69a21`。Codex CLI原生 `--worktree` 初始化轮次正常completed、工作树干净；随后核对共同Git目录和HEAD，在同一ID恢复本机服务、设置 `gpt-6.1-sol/ultra` 与default，再通过原生队列正式派发。不存在第二个FS06聊天。正在处理明确测试夹具的4条交付尝试与INCONCLUSIVE报告，正式F1展示仍待真实数据。

@@ -18,14 +18,14 @@
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "FS06 active; FS01 G1 explicitly resumed after R2 acceptance; FS04 P3 explicitly resumed with real bounded samples; FS03/FS05 waiting integration",
+    "last_check": "All six features dispatched; bounded stage deliveries collected; G1 and P3 active; no substantive off-track finding",
     "local_interval_seconds": 180,
     "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-28T19:13:15.890771+08:00",
+    "last_check_at": "2026-11-28T19:16:19.696096+08:00",
     "latest_scope_verdict": "no substantive off-track finding in bounded source-first read-only review",
-    "active_job_count": 4
+    "active_job_count": 2
   },
   "jobs": {
     "FS01": {
@@ -62,8 +62,8 @@
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
       "title": "FS02 Force地区探测与自动治理",
       "worktree": "/home/jy/.codex/worktrees/force-fs02/megaroation_poc",
-      "status": "active",
-      "phase": "bounded-independent-replay-limit-closure",
+      "status": "waiting-integration",
+      "phase": "C-component-and-bounded-replay-delivered; full-F1-pending",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
@@ -84,11 +84,12 @@
         "poc/prototypes/i1b-runtime/tests/fs02_component.rs (Builder harness only)"
       ],
       "component_candidate_sha": "adf96aa687f737ba36135dd5aecf24de2c13fdc2",
-      "delivery_sha": "51510f5e78b4d2f2365151a9c1c053495b62c7ec",
+      "delivery_sha": "751de6f161649bf190fbcd3126d93c98d7216855",
       "feature_complete": false,
-      "limits": "Independent static review accepted; previous independent Rust replay interrupted; close or retain precise limit before formal integration verdict",
+      "limits": "Full C2 same-flow replay and integrated F1 matrix/cases remain open",
       "last_native_turn_id": "01a221c8-7e8f-74f3-b75f-f9fe15a58c5d",
-      "last_native_turn_status": "completed"
+      "last_native_turn_status": "completed",
+      "independent_replay": "5/5 targeted existing cases passed; 7 filtered; host content-filter interruption, not human stop; original agent not resumed"
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",
@@ -182,15 +183,15 @@
     "FS06": {
       "thread_id": "01a221b7-ef2d-7940-adba-94da973f2b0c",
       "title": "FS06 Force证据可视化",
-      "status": "active",
-      "phase": "minimal-offline-replay-component",
+      "status": "waiting-real-bundles",
+      "phase": "offline-ui-component-delivered; real-F1-display-pending",
       "baseline_sha": "5b7ea5aa526c03e4a13d0b9539f1bfe63df69a21",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
       "service_tier": "default",
       "creation_mechanism": "Codex exec --worktree setup; native queue continuation planned",
       "setup_exec_session": 67079,
-      "candidate_sha": null,
+      "candidate_sha": "fb1f2bba420eca25025f2569416d767fe7aa3c64",
       "feature_complete": false,
       "worktree": "/home/jy/.codex/worktrees/23bc/megaroation_poc",
       "setup_completed": true,
@@ -198,7 +199,12 @@
       "service_tier_verification": "explicit CLI default plus native resume/settings default ACK",
       "checker_dependency_sha": "8a4d18f76c72842ef8f422896682cbb72df85291",
       "last_native_turn_id": "01a221ba-170f-79d0-9f0d-a96ac523b712",
-      "last_native_turn_status": "completed"
+      "last_native_turn_status": "completed",
+      "delivery_sha": "2d60e8709149b9ba4681b0f9bff6fe291628b5fb",
+      "component_outcome": "PASS_BOUNDED_OFFLINE_UI",
+      "f1_status": "INCONCLUSIVE_NOT_EXECUTED",
+      "sample_page": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs06/checkpoint-fb1f2bb/index.html",
+      "limits": "6 generation tests, 4 Firefox checks, max 321 fixture events/50 DOM rows; no real SUT or formal cases"
     }
   },
   "component_baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
