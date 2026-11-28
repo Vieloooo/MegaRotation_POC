@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T22:21 巡检：G2验收后收敛两项必测缺口
+
+FS01 G2正常交付，代码642a1dde533aba1d894f887f98211a1404851538、docs c172c4845d4607b4c47ca6cedf451ba8aa2cd1b2；独立窄复核接受、3/3 G2目标与lockedoffline构建通过，bin527fd154171b775de8e99388cacddb1c5767e24d59aa9b42b4cc19adfd5ab721/checks e8543ef3…协调直接复算。没有G2实跑bundle，不标正式F1。冻结H*按权威record/gpos/rows界定，不按所有GAccepted诊断计数；1840.5为checker门槛而1860继续。
+
+针对checkpoint已声明的paired/q限界，只读Explorer确认必测前两项具体接线缺口：已执行baseline的runtime依赖files追加后与prepare cached binding不一致，同输入650ms第二次会在启动前拒绝；K3输入slow-gfr-control/b8在生产源码未注册真实reader，无法证明WAIT/27.200追赶。根g3-pair-reader-handoff.md冻结后续派原正常completed FS01（新turn01a22285-6a15-7aa2-9a64-8994126be0e1），只做这两点及直接正负回归。通用q一次交付丢失确有问题，但固定K2/long无q故障，K3挡L1，本轮记录限界、不扩大通用恢复系统。FS05正式执行继续等共同已验候选，不浪费长运行或把准备manifest作真基线。
+
+FS04新009合同18b0bbe已冻，h0→h1两路普通执行可独立重算，原始Final已找到。独立bft_spec沿regional-bft-conformance核pinned691cfc14/Commonware2026.10(92a2f68)：旧native-engine-fresh helper具Final decode/bitmap/聚合verify，障碍是硬编码旧PoP域/fixture registry hash。准确域/namespace、原92B Final及BiMap PID顺序已源核，仍未实际验签。根合同追加最小通用独立CLI切片，原FS04单writer只写actual_g1自有helper/build，用固定公开codec/crypto，绑定真实registry/descriptor/physicalDigest；旧helper/协议算法/共享Cargo/子模块不改。先薄checkpoint留crypto TODO，再原正例+7负例/同SHA验收收口，不搞新BLS/完整BFT或snapshot工程。最新19源码指纹匹配只属来源准备，非crypto PASS。
+
+当前原FS01 G3、原FS04新009/crypto两项活跃；其余阶段等待。保存lead6.1-sol/ultra与default续派ACK已核，内部6.2角色effort不变。紧凑wait_threads6s超时后原生读取/queue/steer成功，heartbeat进程存在且持续180s快照，monitor.enabled=true。无明确off-track/HALT证据，正式四case/矩阵/长跑仍开放。
+
 ## 2026-11-28T21:53 巡检：首条完整纵向smoke与下一最小阶段
 
 009真实K4同程序开发run封包至46s/seq32351，15workers正常退出；bundle SHA996602404c7f16ec7ff9ab3ce36ce4f3ddfe463358126f275c4b10c87c4519ce，outer c3574699510fd45d0346bc4830bebc10a436b725a1954d7a631938e984d466d8协调直接复算。manifest COMPLETED/suiteINC，G/Inbox/DA/D索引实存，snapshot与K4 frozen_prefix仍null。owner核14145原件ref/hash、h1双D、nonce2控制、预算/HALT及恢复后无唤醒。不是正式四case/完整F1通过；新原包已交原FS04独立核。

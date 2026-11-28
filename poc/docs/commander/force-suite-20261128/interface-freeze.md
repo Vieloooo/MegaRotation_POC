@@ -39,3 +39,7 @@
 ## G2正式入口与新009检查（2026-11-28）
 
 009真实K4纵向开发smoke已封46s。共享EndCondition透传、权威G冻结p*/完整前缀、双D覆盖停和long1800freeze/1860继续只归FS01，合同g2-freeze-end-handoff.md；现有650ms Grant暂停/K3 grace声明式链已接通，不另写case程序。已验FS02 b500→20ade按源提交集成，其他owner不写reducer。新009原包检查只归原FS04 actual_g1/专属independent，合同fs04-actual009-handoff.md；仍共用decoder、不调用生产GFR/D作oracle、不为缺证加全系统snapshot前置。FS06已完成静态页并明确释放fce4 hold，旧8b报告/pins/630页面均保留。
+
+## G3必测接线与Final独立crypto补口（2026-11-28）
+
+G2代码642已获窄验收但无实跑。根g3-pair-reader-handoff.md将已执行baseline依赖binding不一致、K3 slow-gfr-control无真实reader两项必测缺口归原FS01 shared writer；只修现有runner/真实独立读者，不改case输入追覆盖，当前固定轨迹未触发的通用q恢复不在本轮扩修。原FS04获fs04-actual009-handoff.md追加的通用Final独立CLI切片，限actual_g1/自有helper及必要私有build文件，用固定Commonware公开证书codec/crypto；不改旧native-engine-fresh helper/root Cargo/lock/子模块，不跑生产GFR/D当oracle。正例+7拒绝样本实际验证前不得close crypto gap。两个feature仍各单writer、Ultra/default，内部6.2角色effort。
