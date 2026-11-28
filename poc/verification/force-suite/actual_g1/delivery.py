@@ -145,6 +145,7 @@ def _publication(archive, indexes, espresso, events, supplementary, wire, genesi
     return g, decoded, plan, {"original": g_file.loc(), "controlled_acceptance": event["loc"], "result": result_file.loc(),
                               "supplemental_batch_source": commit.loc(), "descriptor": descriptor_file.loc(), "earliest_q": q,
                               "gpos": gpos.hex(), "physical_parent": decoded["parent"], "native_parent": native,
+                              "computed_subject": decoded["physical"], "cid": plan["cid"],
                               "final": {"original": proof_loc, "publication": found["proof"][1], "registry": registry.loc(),
                                         "status": "BYTES_AND_SUBJECT_BOUND_BLS_UNVERIFIED",
                                         "reason": "existing standalone verifier has incompatible registry PoP domain"},

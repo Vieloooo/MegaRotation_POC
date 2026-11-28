@@ -437,7 +437,7 @@ def _observations(events):
     return {"status": "PRODUCER_OBSERVATIONS", "counts": {k: len(v) for k, v in output.items()}, "events": output}
 
 
-def _consume(archive, result):
+def _consume(archive, result, final_build=None):
     bundle, scenario, input_refs, native_proto, pins = _binding(archive, result)
     manifest, streams = bundle["manifest"], bundle["streams"]
     hard_end = scenario["end"]["hard_end_us"]
@@ -489,28 +489,38 @@ def _consume(archive, result):
         spend = _local_decoder("controls").check_controls(archive, pins, input_refs, indexes["signer_decisions"], events,
                                                           originals, facts, scenario, GOVERNANCE_EVENTS, delivery, indexes, frontier)
         facts["controls"] = spend["facts"]
+        result["protocol_assertions"] = spend["assertions"]
         if delivery:
-            result["missing_facts"].append("original Final and registry are present; independent native BLS verification and G admissibility remain unverified")
+            publication = spend["facts"]["delivery"]["h1_publication"]
+            final = _local_decoder("final_evidence").check_final(archive, input_refs, publication, result["binding"], final_build)
+            result["protocol_assertions"].append(final)
+            if final["verdict"] == "PASS":
+                publication["final"].update(status="FINAL_AND_SUBJECT_VERIFIED", reason=final["detail"])
+                result["missing_facts"].append("h1 Final is verified; independent G admissibility remains unverified")
+            elif final["verdict"] == "FAIL":
+                publication["final"].update(status="TRUSTED_FINAL_VERIFICATION_FAILED", reason=final["detail"])
+            else:
+                result["missing_facts"].append("original Final and registry are present; independent native BLS verification and G admissibility remain unverified")
             result["missing_facts"].append("independent D execution is checked through h1; entire G/Inbox/DA/D prefix and F1 replay remain unverified")
         else:
             result["missing_facts"].append("independent Final/body/ancestry authentication and G/Inbox/DA/D prefix proof")
         result["independently_verified_controls"] = spend["facts"]["authorized_authority_records"]
-        result["protocol_assertions"] = spend["assertions"]
-        failures = [assertion for assertion in spend["assertions"] if assertion["verdict"] == "FAIL"]
+        failures = [assertion for assertion in result["protocol_assertions"] if assertion["verdict"] == "FAIL"]
         if failures:
             result["verdict"] = "FAIL"
             result["first_difference"] = failures[0]
 
 
 def _checker():
-    names = ("intake.py", "native.py", "probes.py", "controls.py", "delivery.py")
+    names = ("intake.py", "native.py", "probes.py", "controls.py", "delivery.py", "final_evidence.py",
+             "final_crypto/Cargo.toml", "final_crypto/Cargo.lock", "final_crypto/src/main.rs", "final_crypto/src/tests.rs")
     status = _git("status", "--porcelain", "--", *(str(HERE / name) for name in names))
     return {"revision": _git("rev-parse", "--verify", "HEAD").decode().strip(), "dirty": bool(status),
-            "code": {name: digest((HERE / name).read_bytes()) for name in names},
+            "code": {name: digest((HERE / name).read_bytes()) for name in names if (HERE / name).is_file()},
             "shared_primitives": [{"source": str(path), "sha256": value} for path, value in SHARED.items()]}
 
 
-def check_prefix(root, *, fixture_overrides=None):
+def check_prefix(root, *, fixture_overrides=None, final_build=None):
     """Inspect the exact original, or an explicitly labeled private fixture overlay."""
     result = {"report_version": "fs04-actual-g1-prefix-v1", "verdict": "INCONCLUSIVE", "evidence_integrity": "UNVERIFIED",
               "f1_suite_verdict": "INCONCLUSIVE", "checker": _checker(), "fixture_only": fixture_overrides is not None,
@@ -520,7 +530,7 @@ def check_prefix(root, *, fixture_overrides=None):
               "missing_facts": ["independent Hub released-output proof at native persistence boundaries",
                                 "governance replay and whole-K4/F1 conformance"], "first_difference": None}
     try:
-        _consume(Archive(root, fixture_overrides), result)
+        _consume(Archive(root, fixture_overrides), result, final_build)
         result["evidence_integrity"] = "CHECKED_AVAILABLE_PREFIX"
     except Missing as error:
         result["missing_facts"].append(f"original unavailable: {error}")
@@ -535,10 +545,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True, help="Original pinned G1 attempt directory")
     parser.add_argument("--output", type=Path, required=True, help="New companion report outside the original")
+    parser.add_argument("--final-build-record", type=Path, help="External provenance record for an audited Final helper")
+    parser.add_argument("--final-build-record-sha256", help="Trusted SHA-256 of that external record")
     args = parser.parse_args(argv)
+    if bool(args.final_build_record) != bool(args.final_build_record_sha256):
+        parser.error("Final build record and its externally supplied SHA-256 must be supplied together")
+    final_build = (args.final_build_record, args.final_build_record_sha256) if args.final_build_record else None
     try:
         need(not args.output.resolve().is_relative_to(args.root.resolve()), "report output must be outside the original archive")
-        report = check_prefix(args.root)
+        report = check_prefix(args.root, final_build=final_build)
         with args.output.open("x", encoding="utf-8") as descriptor:
             json.dump(report, descriptor, allow_nan=False, indent=2)
             descriptor.write("\n")
