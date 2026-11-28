@@ -11,5 +11,30 @@
   "executed_f1_cases": 0,
   "heavy_builds": 0,
   "awaiting": "Parent coordinator sealed bundle/hash/outer manifest before final intake/absence/completion judgements",
-  "preserve": "Old959/688/3aa/8b reports and four-source Final helper/build record hashes remain unchanged."
+  "preserve": "Old959/688/3aa/8b reports and four-source Final helper/build record hashes remain unchanged.",
+  "coordinator_observation": {
+    "validation": "reported_by_user; independent binding awaits sealed input",
+    "expected_K3_coverage": "B physicalh14 before Force, anchor14/r2 required by F1 K3",
+    "reported": "B Enter24.0025…0145 then no h14 before production stop; Force26.001 actual sourceB,targetC,anchor1,beta1/r1; slow27.200 converges to actual state",
+    "separation": "K3 required stimulus/result coverage and input/external-production assumptions are separate from actual zero-contribution Force legality; never rewrite actual1/r1 to14/r2"
+  },
+  "specific_scope_limits": [
+    {
+      "field": "FrozenPrefix.boundary.wave",
+      "known": "producer Hub.log has causal_event_id but no wave; only matching native Grant may independently corroborate",
+      "handling": "uint/hash-bound field until actual independent locator exists; seq/id/fullpc/causal-id/EventPoint define the cut without inventing a wave source"
+    },
+    {
+      "field": "GfrReplayRecord.detail.id",
+      "known": "trace summary includes Append-only effects; full canonical H3 projection needs InputRef/Duty and other fields",
+      "handling": "join exact original id/sequence/position; no independently recomputed record-digest claim from summary"
+    }
+  ],
+  "independent_source_preparation": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/g3-k3/independent-preparation",
+    "source_expectations_sha256": "46a1cea44bc7d79504ed6aacddbf8c2c4d30a709c443b3757573ea4eb8bf070a",
+    "negative_vectors_sha256": "0f18283c27c6515997d02cea72c3cb3ba3b8a1cd5c211aafff2ba80fbd3a41ce",
+    "ledger_sha256": "2e84c6b7930e7ba12bc25de460ced10d457b9cd6b4d38ad67d34e55f382b8da1",
+    "coverage_strata_sha256": "aec8e78796387921beb00c3d374af1f0d5a7919beeeaf1f79734c856a10e2983"
+  }
 }

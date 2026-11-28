@@ -81,6 +81,14 @@
       {
         "path": "poc/crates/types/src/domain/objects.rs",
         "sha256": "1aab045217229074132d9fcd7c0e0aa8342e8b68206586747c105aef9abddd58"
+      },
+      {
+        "path": "poc/prototypes/i1b-runtime/src/m1_smoke/public.rs",
+        "sha256": "23daf0f374888dbd3fd751225f1f4ef867fe9e88ce34ac5c1900dc5caeeb3e8f"
+      },
+      {
+        "path": "poc/crates/publication-bridge/src/record.rs",
+        "sha256": "316e19c8bfb2e819c1e198f2ebaff9ef92487405c5e10726e4873a68d893c714"
       }
     ]
   },
