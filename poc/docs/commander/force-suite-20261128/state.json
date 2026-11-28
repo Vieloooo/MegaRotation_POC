@@ -18,17 +18,17 @@
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "exactc9+17d leaf interface shipped toG1 for compile while final verification pending; FS04 short305 preflight completed3 leases40 cases; F15 code not delivered yet;4active/noHALT",
+    "last_check": "FS03 leaf17d finalaccepted/docs8f7 completedwaiting; G1 aad compile then009 runnerimport/newsmoke launch; b500 guard4targetspassed andmonitorv2 authorized; FS04 shared630 candidate8fd reviewpending",
     "local_interval_seconds": 180,
     "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-28T20:55:01.054950+08:00",
-    "latest_scope_verdict": "read-only exactleaf commit slice: ownedleaf/harness plus authorized5-line getter, sharedmod untouched; no HALT evidence",
-    "active_job_count": 4,
+    "last_check_at": "2026-11-28T21:04:12.232772+08:00",
+    "latest_scope_verdict": "no HALT evidence; confirmedsamekeymonitor fix boundedtoexistinggovernance/directregression, originals/pins kept; no stoppedchat resumed",
+    "active_job_count": 3,
     "heartbeat_process_verified": true,
     "heartbeat_last_event": "snapshot",
-    "heartbeat_last_event_at": "2026-11-28T20:54:33.419471+08:00"
+    "heartbeat_last_event_at": "2026-11-28T21:03:34.167665+08:00"
   },
   "jobs": {
     "FS01": {
@@ -42,7 +42,7 @@
       "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-28T20:52:15.126494+08:00",
       "wait_cursor": "1fe633c5-1c31-4951-9955-f374581c92dc:9",
       "candidate_sha": null,
-      "status_evidence": "native active,36d named minimal fix, integration owner acknowledged FS03 sole leaf writer",
+      "status_evidence": "nativeactive latest009; old630 sealed control smoke remainsseparate; no newfullF1claim",
       "scope_review": "r2 narrowed snapshot prerequisite; coordinator component freeze accepted",
       "last_message_delivery": "native queue succeeded; new active turn observed",
       "service_tier": "default",
@@ -64,7 +64,7 @@
       "g1_prefix_bundle": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-prefix-496f09c-1/evidence-bundle.json",
       "g1_prefix_bundle_sha256": "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6",
       "g1_prefix_status": "FAILED/INCONCLUSIVE at tau29.002/seq10358; formal K4 not completed",
-      "current_blocker": "host wiring can consume exact FS03 c9+17d interface now; final component review/Tester pending before integrated acceptance",
+      "current_blocker": "new009 controlled development smoke launching; exact new runtime/bundle not yet sealed, actualInbox/twoD not accepted",
       "bootstrap_finding": {
         "source_prefix": "496f09c542291e0e17b264ee293af71ea6d6976b",
         "tx_hash": "0x7e4a0e0f80cf5b6a00fcda3648d62c9fd236d3999dc47e3f782f3b63a5dac612",
@@ -103,9 +103,9 @@
       },
       "native_cursor": {
         "turn_id": "01a221d3-042e-7eb3-b103-393d57ad93c6",
-        "items_seen": 713,
-        "last_message_id": "msg_01d306e828525b47016b0ace00473487d094aa5dee2ad92ef5",
-        "observed_at": "2026-11-28T20:52:15.126494+08:00"
+        "items_seen": 789,
+        "last_message_id": "msg_01d306e828525b47016b0ad0ec90d087d0ba83725a0af296b4",
+        "observed_at": "2026-11-28T21:02:48.685028+08:00"
       },
       "g1_fix_candidate_sha": "36d980632e7df2db2a8b3b5462587f558ac73cd1",
       "fs03_leaf_handoff_sha": "4ee5bc8256931133ca3ad565ad11fa21b8f14f1d",
@@ -116,14 +116,17 @@
         "c9c10701080a9f6f72ab57a851c017aa264734f5",
         "17d33a918493a2388ff8e640c87f0c8d05e6428f"
       ],
-      "fs03_leaf_delivery": "native precise-turn ACK; exact code chain permitted for host/module compile, final verification pending; existing owner edits preserved"
+      "fs03_leaf_delivery": "exactc9+17d consumed; finalindependent+Tester17d passed report pin delivered, no wait forFS03 docs",
+      "g1_delivery_previous_candidate_sha": "aad833b185ec9ea145030b86d5b3ffd71cd8b74f",
+      "g1_delivery_candidate_sha": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "g1_delivery_compile_status": "owner reports aad samebinary lockedoffline check/build connected leaf, sharedqueue,Inbox,DA,twoD;009 adds missingJSON import to runner"
     },
     "FS02": {
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
       "title": "FS02 Force地区探测与自动治理",
       "worktree": "/home/jy/.codex/worktrees/force-fs02/megaroation_poc",
       "status": "active",
-      "phase": "F15-applied-samekey-minimal-fix",
+      "phase": "F15-applied-guard-and-effective-monitor-position",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
@@ -160,28 +163,32 @@
       "rule_batch_order_gap": "optional legal permutation fixture order; production algorithm frozen",
       "native_cursor": {
         "turn_id": "01a22231-c62d-7801-9d3b-2436e2068655",
-        "items_seen": 33,
-        "last_message_id": "msg_06d3b86b22c0ae80016b0acd4b98dc87d0918da2a95bd0edf7",
-        "observed_at": "2026-11-28T20:52:15.126494+08:00"
+        "items_seen": 101,
+        "last_message_id": "msg_06d3b86b22c0ae80016b0ad0ee880487d085ef59cbf50ba22c",
+        "observed_at": "2026-11-28T21:02:48.685028+08:00"
       },
       "rule_batch_order_candidate_sha": "305661738c4c079f01cf5d7f09fe92b4e0095b89",
       "rule_batch_order_status": "independent andTester passed7 ordercases/63steps/164authenticated/7proposals;2 default17case outputs byte-identical;10 rejected negatives; all actual controls0",
       "rule_batch_order_delivery_sha": "ddd613e88b2a5583693891b24b69b9760536009a",
       "rule_batch_order_binary_sha256": "046eae9925fb8f1cea984abfdbb3089108d5ef98e073d3249f47b6e7bae4a86d",
       "rule_batch_order_tester_manifest_sha256": "c42b31f196480514fb17e70b0937ee80f4fbd8528ec32b592e8bc5767f1e5829",
-      "current_blocker": "none; bounded F15 guard/replay assignment; G1/FS03 heavy priority",
+      "current_blocker": "none; same active turn nowfreezesv2 for confirmedmonitorposition minimalfix, no DTO/timeengine",
       "samekey_contract": "poc/docs/commander/force-suite-20261128/fs02-applied-samekey.md",
       "samekey_scope": "governance.rs APPLIED deadline guard and minimal existing component tests; other owners untouched",
       "last_message_delivery": "Queued message 01a22231-c62b-7c42-b004-edb090edd325 for thread 01a22199-c728-7fc1-a882-3e76ce8c2ced.",
       "samekey_dispatched_at": "2026-11-28T20:46:57.089708+08:00",
-      "samekey_local_contract_sha": "34e5dcee710a254cee5d46362a6d4f42171e9074"
+      "samekey_local_contract_sha": "34e5dcee710a254cee5d46362a6d4f42171e9074",
+      "samekey_guard_candidate_sha": "b500678742aedde471a260374326dcb88d4a4369",
+      "samekey_guard_status": "independentVerifier andTester4 filtered targets passed onb500; report manifestc0ab... pinned; monitor bug observed separately",
+      "samekey_monitor_revision": "v2 approved: actual samekey Force staysWaiting, effective Expire records fullE; governance.rs+direct regression only; no DTO/timeengine",
+      "samekey_guard_tester_manifest_sha256": "c0ab8812ee9d4a438a5a309cfe0f09776d0940540913abe414b8340a0cc3fd10"
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",
       "title": "FS03 Force连续批次与独立D",
       "worktree": "/home/jy/.codex/worktrees/force-fs03/megaroation_poc",
-      "status": "active",
-      "phase": "G1-independent-delivery-leaf",
+      "status": "waiting-integration",
+      "phase": "G1-leaf-bounded-delivered",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
@@ -204,12 +211,12 @@
       "checkpoint_path": "/home/jy/.codex/worktrees/force-fs03/megaroation_poc/poc/docs/force-suite/fs03/delivery-checkpoint.md",
       "limits": "Real Anvil with explicit G ChainView fixture; pressure vector exceeds healthy 40s; full K prefixes/service curve/long run pending",
       "last_native_turn_id": "01a22229-9366-72d1-b760-85261e389e30",
-      "last_native_turn_status": "inProgress",
+      "last_native_turn_status": "completed",
       "native_cursor": {
         "turn_id": "01a22229-9366-72d1-b760-85261e389e30",
-        "items_seen": 115,
-        "last_message_id": "msg_0786289c4c438c68016b0ace1cefec87d0a1de5da983a66675",
-        "observed_at": "2026-11-28T20:52:15.126494+08:00"
+        "items_seen": 172,
+        "last_message_id": "msg_0786289c4c438c68016b0ad0892ac887d0b3223098956d8364",
+        "observed_at": "2026-11-28T21:02:48.685028+08:00"
       },
       "g1_leaf_base_sha": "4ee5bc8256931133ca3ad565ad11fa21b8f14f1d",
       "g1_leaf_contract": "poc/docs/force-suite/fs01/g1-delivery-handoff.md",
@@ -217,13 +224,16 @@
       "g1_leaf_scope": "sole writer g1_delivery.rs with inline tests; existing fs03_component harness only if necessary; FS01 owns module/Hub/Gateway/release",
       "last_message_delivery": "Queued message 01a22229-9364-7573-9d74-4d4bbf861c3a for thread 01a22199-d2df-7ad0-93d6-9e8746587999.",
       "g1_leaf_dispatched_at": "2026-11-28T20:37:59.807881+08:00",
-      "status_evidence": "exactc9+17d code chain delivered early for FS01 host compile; not final component or fullF1 acceptance",
+      "status_evidence": "native completed normally; final docs checkpoint/API provided; waiting only for concrete new component gap",
       "g1_leaf_contract_sha": "4ee5bc8256931133ca3ad565ad11fa21b8f14f1d",
       "nonce_boundary_decision": "prepare WAIT may already reserve persisted plan terms; minimal read-only getter from existing plan authorized, leaf reports actual retained terms, no early release or new allocation",
       "g1_leaf_contract_candidate_sha": "e96885e8dc2f242579e5d7f110ef9f2af0db161c",
-      "reserved_terms_api": "reserved_terms(&self) -> Option<LegacyTerms>; existing-plan readonly getter and leaf forward; named candidate pending",
+      "reserved_terms_api": "reserved_terms(&self) -> Option<LegacyTerms>;17d boundedverified, consumed byFS01",
       "g1_leaf_interface_candidate_sha": "17d33a918493a2388ff8e640c87f0c8d05e6428f",
-      "g1_leaf_interface_status": "owner reports locked offline compile and1 exact realAnvil test passed; WAIT/changedquote/reopen reservedterms stable; independentVerifier/Tester pending"
+      "g1_leaf_interface_status": "independentVerifier andformalTester sameSHA17d1/1 passed; finaldocs8f7 only; preparednot submitted,twoDgenesis",
+      "g1_leaf_tester_report_sha256": "d5a2e78c00c5ef40b443b61a14244a0939330ec9213ba1c5207fc08a73d7834d",
+      "g1_leaf_delivery_sha": "8f7f270167a0258c0e43c1e9f64e134376e607af",
+      "g1_leaf_component_outcome": "PASS_BOUNDED_G1_LEAF"
     },
     "FS04": {
       "thread_id": "01a22171-748f-70e0-b3a9-f7ed0d554f1c",
@@ -259,16 +269,16 @@
       "matrix_dependency": "verified order305/docddd613/new binary046e... and tester manifestc42... delivered; fixed context limits retained, preflight first",
       "native_cursor": {
         "turn_id": "01a221d8-403c-7453-b54e-f3676646380c",
-        "items_seen": 607,
-        "last_message_id": "msg_0b729fb1e9a4b1f1016b0acd53494087d0a3ac93ba6086452a",
-        "observed_at": "2026-11-28T20:52:15.126494+08:00"
+        "items_seen": 665,
+        "last_message_id": "msg_0b729fb1e9a4b1f1016b0ad0f06ef087d0b8507ee8a5bb6be3",
+        "observed_at": "2026-11-28T21:02:48.685028+08:00"
       },
       "g1_actual496_intake_candidate_sha": "7c9617e0af69603cc086f12f180277ea2937d26d",
       "g1_actual496_intake_status": "named delivery9e, independent review accepted7c, same-SHA offline tester sealing; result INCONCLUSIVE for old failed496 source",
       "matrix_preflight_status": "MEASURED_PREFLIGHT_PASS:3 short leases/processes,0/8/32 batches;40 cases/8distinctmasks/360steps/700COUNTED/20proposals;actualsign/broadcast/EVM/control0;fullmatrix notrun",
       "latest_dependency_delivery": "exact active-turn steer ACK finalFS02 doc/binary/tester pins; actual630 intake remains priority",
       "g1_actual496_intake_delivery_sha": "9e3aa0c0324c6fccfb8ef3cde4060d29d8b2270a",
-      "g1_current_bundle_intake": "exact630 pins confirmed, same sharedintake implementation pending; observed7 releases same tx counted1; known deadline assertedFAIL separately, missing fullF1 remains open",
+      "g1_current_bundle_intake": "sharedchecker630 developmentchecks complete; independentreview/Tester pending; original monitorassertionFAIL andfullF1 gaps preserved",
       "actual630_contract_sha": "ad857199bd59c2a205fad713d0332b1d41b64b40",
       "matrix_preflight_checkpoint": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/rule-preflight-305/run-preflight-305-01/checkpoint.json",
       "matrix_preflight_checkpoint_sha256": "58cd5186676c13dd7b11b65d8fe5024e5a488a377c912ff90bd3531492c32b8e",
@@ -281,7 +291,9 @@
         200,
         122438,
         489146
-      ]
+      ],
+      "actual630_candidate_sha": "8fd5b33f4cd1eb3cf2bc53e98efac396f6b34767",
+      "visualization_handoff": "requested actualreport API/fields for existingFS06; no newframework; compatibility not yet delivered"
     },
     "FS05": {
       "thread_id": "01a2219b-2ad5-7191-8515-136464fe99aa",
@@ -361,10 +373,10 @@
     "status": "frozen-for-components; integrated-runtime-acceptance-pending"
   },
   "next_actions": [
-    "FS01 consume exactc9+17d leaf into existing host/module, compile same integrated revision; final component review/Tester before accepted runtime claim",
-    "FS03 seal independent review andTester on named17d; any fix is new namedcommit, no amend/rebind; minimal interface already handed",
-    "FS02 minimalF15 guard anddirect threevalue/order regressions, no broadmonitor/timeengine changes without observed defect",
-    "FS04 finish shared630 control/tail checker preserving monitorFAIL; short305 resource preflight is complete andonly planning input, fullmatrix remainspending; FS05/FS06 wait for actual consumable data"
+    "FS01 finish newnamed009 controlledK4 developmentrun with actualInbox/twoD; preserve630 andinitialaad preparation; report exactsealednewbundle/hash before acceptance",
+    "FS02 sourcev2 monitorposition minimalfix anddirectF/E regression; b500guard report/pin remain, no broadreaderAPI/timeengine work",
+    "FS04 independentlyreview/test shared630 checker8fd preservingknownFAIL, then give actualreport compatibilityforFS06 andconsume newG1 bundlewhen sealed",
+    "FS03 waits after17d leafdelivery; FS05/FS06 onlyresume for concreteavailableinput, not tofill slots; formalfourcases/matrix/fixedlongrun remainopen"
   ],
   "integration_plan": {
     "lead": "FS01 existing context/worktree",

@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T21:04 巡检：leaf正式交付与同键监视v2
+
+FS03已正常completed，代码17d33a918493a2388ff8e640c87f0c8d05e6428f经独立Verifier与正式Tester同SHA1/1通过，最终文档8f7f270167a0258c0e43c1e9f64e134376e607af。协调读取最终checkpoint并复算Tester JSON hash d5a2e78c00c5ef40b443b61a14244a0939330ec9213ba1c5207fc08a73d7834d一致。四真实reader、WAIT/重复/换报价/reopen terms验证，prepared h1未submit、两个D仍genesis，不能升级K4/F1。该正式封口及pin已交FS01，不再等整feature文档；原FS03释放阶段槽并等待具体缺口。
+
+FS01已消费准确代码链并报告aad833b185ec9ea145030b86d5b3ffd71cd8b74f同程序lockedoffline check/build通过。此后009dc2ff8c07ba3442190c181402690b7f7d1517仅修run.py缺少JSON import；保持具名新版本/独立启动记录。初始aad准备manifest尚为NOT_RUN、未见runtime trace，新009运行/包未封存；本轮仅记准备/launching，不称实际Inbox/双D已通过，原630包不改绑。
+
+FS02原guard候选b500678742aedde471a260374326dcb88d4a4369已独立及同SHA Tester四直接筛选通过，manifest hash c0ab8812ee9d4a438a5a309cfe0f09776d0940540913abe414b8340a0cc3fd10协调复算一致。等键Force观察提前BudgetExceeded(Force)、随后Expire仍留错位置已实测；独立6.2-astra/high再次按v10§3.3/C2§7和Tester日志确认。协调接受原owner逐事件v1建议，根合同新增v2并精确steer同一活跃turn：Force保持Waiting，适用Expire当步记完整E；只改progress_recovery/直接回归，不写case固定常数、不只将>=改>、不扩shared DTO/timeengine。跳过截止位置等材料不足的能力边界必须保留，不补造locator；原b500报告/合同pin不变。
+
+FS04共享630 checker具名候选8fd5b33f4cd1eb3cf2bc53e98efac396f6b34767已开发自检，正在独立复核。原deadline32.75对42保留scopedFAIL，fullF1缺证仍开放。已要求交付现有FS06可消费report/API或具体字段缺口，不建新页面报告框架；新G1 batch nonce/rawhash按新封存原件，不套旧630。305短预检仍只有40cases，完整矩阵未执行。
+
+当前FS01/FS02/FS04三活跃，FS03/FS05/FS06等待。紧凑wait_threads6s超时后本机原生状态/精确steer成功，heartbeat存在且继续写日志；已登记lead保存Ultra，default沿显式ACK。未发现须HALT的实质偏离，monitor.enabled=true。
+
 ## 2026-11-28T20:55 巡检：最小leaf代码链提前消费与短预检实测
 
 原FS03已交nonce接口候选17d33a918493a2388ff8e640c87f0c8d05e6428f。owner报告locked/offline编译、精确真实Anvil leaf测试1/1通过，WAIT后换报价/重复/reopen仍保留原terms，prepared raw/hash一致，批次尚未提交。独立Verifier/Tester仍收尾，不标最终组件或F1通过。协调只读Git依赖切片确认代码链为c9c10701080a9f6f72ab57a851c017aa264734f5→17d33a918493a2388ff8e640c87f0c8d05e6428f，实际只写g1_delivery.rs、原fs03_component harness、授权5行delivery.rs getter，均不写共享mod。已精确steer FS01允许先按此链接线/编译，并同步FS03保留候选不amend；不再等待整个feature结束。正式集成验收仍待独立封口。

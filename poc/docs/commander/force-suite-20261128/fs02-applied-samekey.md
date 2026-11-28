@@ -17,3 +17,13 @@
 ## 路径与交付
 
 原FS02聊天/managed工作树继续，先保持原分支及证据；源代码唯一writer为Builder，限governance.rs上述最小guard及已有tests/fs02_component.rs必要目标回归（或自有inline tests），专属docs/independent路径正常。不得改G1 Hub/events、其他生产模块、shared schema/mod/Cargo/lock/子模块。来源独立预期先于实现，具名候选独立复核，再同SHA Tester只跑本边界与直接相关旧目标。不重跑整套Authority/矩阵/端到端。build取heavy lock让G1/FS03优先，数据盘单独目录。交完整SHA/API、命令/输入/输出/hash和边界；不把组件向量当完整F15/F1通过。
+
+## 修订 v2：已复现的同键恢复监视（2026-11-28）
+
+原b500 APPLIED guard及四个直接目标已由独立复核/同SHA Tester通过，原报告/合同pin不改绑。新增实测：在F=(d,Force,L1(p)) APPLIED并释放槽后，匹配β/cid的NEXT观察仍未到有效同键Expire，却因key>=d提前记BudgetExceeded(F)。独立6.2-astra/high再次源优先核对v10§3.3/C2§7和真实Tester日志，确认该行为违约；协调接受原FS02的applied-samekey-monitor-revision-proposal.md逐事件v1建议。
+
+新候选仅改governance.rs::progress_recovery及原fs02_component直接回归：同键F观察保持Waiting；随后适用E=(d,Expire,Height(next_missing))且同branch HALT/G未变时，在该步记BudgetExceeded(E)，比较完整位置。两步请求始终Applied(F)、槽空、无Recovered。不得只把>=改成>而错过E当步；不得按case_id或固定42s/height2分支。使用已有pc/branch/duty/next_height和已有公共全序；原发送预算、及时首G严格界、过键判定和已有SessionEnd合法行为不降级。
+
+逐事件向量无需新增Activation/shared DTO/时间引擎。读者跳过截止点时，过键pc只能证明已过键，不能冒充精确生效的截止位置；失效timer/更早SessionEnd等若现有材料不足，明确能力边界与最小接口缺口，不补造位置或扩大系统。若无法保持已有行为而需跨owner/API变化，交协调后再修订，不能自行放宽。
+
+原工作树/同一活跃FS02 turn继续，先冻结local v2来源预期再Builder唯一writer；新具名commit（不amend b500），独立复核和少量同SHA Tester仅重放这条完整位置回归与直接受影响目标。G1 K4不触发此边界、不抢其重锁、不热替运行中的binary；修复待后续同版本集成。组件F15仍不冒充端到端全F1通过。
