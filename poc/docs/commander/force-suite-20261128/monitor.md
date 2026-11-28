@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T22:33 巡检：配对代码提交，009薄检查点交付
+
+FS01 G3本地合同86dfee5已冻，配对修复代码a172785b52e6c15596f15d3131d71083ca0d680e已提交，仅run.py与直接test_g3_pair.py。执行配对将核已执行baseline及原bundle，准备态API保留；慢读者计划从genesis持有独立L1/PELG/pc并补交暂扣b8，当前完整G3/实跑验收未到，不提前派正式四case。
+
+FS04先封thin009检查点，checker3aa5a6f51ba242a67de71d28f78f5ab66fd1edd5，abaa397dd965b5ff9d74be136c8d7483db21e634为其docs-only封存。实际report6b4e575d1e5fea50b6ac4f210658c85fd5dcd434730da7a10b86da5590fc8788、Tester checkpoint a81ce9b380cd33789929d3e26030c5719e320f959ccb2882ae327336ee7b0218、source ledger eda636d8567ce9b83c63f11f1d7544a5796b6fb9ee18a9a279cc9a31e4c5b884、artifact ledger 5ecdb09c187a0a88f906dcff91fa6d6f5873f62ed77c03f3ef8ba7c577a66015均由协调直接复算一致。009官方输出INC、旧496INC、旧630FAIL及6定向负例符合有限期望；h1双D/1batch/1控制/3Sign取2签/11State joins/42-48-42已检查，Final crypto TODO明确，非完整G/F1通过。
+
+helper首次通用缓存缺tonic后切已有PoC缓存，180s冷编timeout正常退出保留target/释锁；cached续编现完成，共用验证入口原正例与7负例已初步执行，独立复核/Tester尚未跑。真实CLI首调在输入大小上限退出，原owner正核最小接口，不把共享入口试验当整个CLI密码学验收。协调已精确steer保持有界离线续编/自有路径/单writer并优先薄checkpoint，不新增全bridge/BLS算法/共享缓存修改；正常构建缺陷无HALT依据。
+
+原FS01与FS04两活跃，其他阶段等待；无新任务/未知chat改动。紧凑wait_threads6s超时后原生状态/cursor读取成功，lead保存Ultra、default沿显式ACK；heartbeat核实存在、持续180s记录，monitor.enabled=true。无明确off-track/HALT，正式四case/矩阵/长跑仍开放。
+
 ## 2026-11-28T22:21 巡检：G2验收后收敛两项必测缺口
 
 FS01 G2正常交付，代码642a1dde533aba1d894f887f98211a1404851538、docs c172c4845d4607b4c47ca6cedf451ba8aa2cd1b2；独立窄复核接受、3/3 G2目标与lockedoffline构建通过，bin527fd154171b775de8e99388cacddb1c5767e24d59aa9b42b4cc19adfd5ab721/checks e8543ef3…协调直接复算。没有G2实跑bundle，不标正式F1。冻结H*按权威record/gpos/rows界定，不按所有GAccepted诊断计数；1840.5为checker门槛而1860继续。
