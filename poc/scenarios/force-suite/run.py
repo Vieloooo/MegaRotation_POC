@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Prepare and archive one FS05 attempt."""
+
+import argparse
+from hashlib import file_digest
+from importlib.metadata import version
+from pathlib import Path
+import re
+import shlex
+import signal
+import subprocess
+import sys
+
+from validate_inputs import (
+    GENERATOR, HERE, REPO, ROLE_NAMES, SCHEMA, InputError, add_input_arguments, assemble,
+    digest, fault_plan, input_references, json_bytes, load_references, parse_json,
+    reference_path, regular_file, rooted_path,
+)
+
+
+DATA_ROOT = Path("/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05")
+SUITE = REPO / "poc/verification/force-suite"
+DOCUMENTS = {
+    "fs05_contract": SUITE / "tester/task-contract-d.md",
+    "fs05_expectations": SUITE / "tester/independent/source-expectations.md",
+    "fs01_contract": REPO / "poc/docs/contracts/force-suite-v1.md",
+    "fs04_expectations": SUITE / "source-expectations.md",
+    "input_schema": SCHEMA,
+    "evidence_schema": HERE / "evidence-schema.json",
+    "lockfile": REPO / "poc/Cargo.lock",
+}
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+BINARY_NAME = "m1-smoke"
+VERSION = "fs05-preparation-v1"
+FS01_TYPES_REVISION = "899e7698e3a99a86063fc08b51c139c2ffdf6946"
+STREAMS = (
+    "trace", "frames", "fault_receipts", "identity_journals", "probe_rounds",
+    "signer_decisions", "public_bytes", "l1_transactions_receipts", "da_frames",
+    "g_rows", "inbox_rows", "d_rows",
+)
+
+
+class ArchiveLimit(ValueError):
+    pass
+
+
+class Archive:
+    def __init__(self, root):
+        self.root = root
+        self.files = {}
+        self.sources = {}
+        self.limit = 8 * 1024 * 1024
+        self.used = 0
+        self.incomplete = None
+
+    def check_size(self, key, size):
+        if size > self.limit - self.used:
+            self.incomplete = key
+            raise ArchiveLimit(f"{key} needs {size} bytes with {self.limit - self.used} remaining")
+
+    def put(self, key, rel, data, source=None):
+        self.check_size(key, len(data))
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.incomplete = key
+        with target.open("xb") as stream:
+            stream.write(data)
+        reference = {"path": rel, "sha256": digest(data)}
+        self.used += len(data)
+        self.files[key] = reference
+        self.incomplete = None
+        if source is not None:
+            self.sources[key] = str(source.absolute())
+        return reference
+
+    def copy(self, key, rel, source):
+        source = regular_file(source)
+        self.check_size(key, source.stat().st_size)
+        data = source.read_bytes()
+        return self.put(key, rel, data, source)
+
+    def verify(self):
+        for key, source in self.sources.items():
+            if hash_file(Path(source)) != self.files[key]["sha256"]:
+                raise InputError(f"source changed during preparation: {key}")
+        for key, ref in self.files.items():
+            if hash_file(self.root / ref["path"]) != ref["sha256"]:
+                raise InputError(f"archive changed during preparation: {key}")
+
+    def finish(self, manifest):
+        # The payload budget excludes this diagnostic control record and its checksum.
+        data = json_bytes(manifest)
+        with (self.root / "manifest.json").open("xb") as stream:
+            stream.write(data)
+        with (self.root / "manifest.sha256").open("x", encoding="ascii") as stream:
+            stream.write(f"{digest(data)}  manifest.json\n")
+
+
+def hash_file(path):
+    with regular_file(path).open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(REPO), *args])
+
+
+def candidate_state():
+    top = Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve()
+    if top != REPO:
+        raise InputError(f"Git checkout is {top}, expected {REPO}")
+    return {
+        "head": git("rev-parse", "HEAD").decode().strip(),
+        "dirty": bool(git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")),
+    }
+
+
+def require_candidate(expected, actual):
+    if re.fullmatch(r"[0-9a-f]{40}", expected) is None or expected != actual["head"]:
+        raise InputError(f"candidate must equal full checkout HEAD {actual['head']}")
+    if actual["dirty"]:
+        raise InputError("candidate checkout has staged, unstaged or untracked changes")
+
+
+def create_attempt(output):
+    root = DATA_ROOT.resolve(strict=True)
+    if not LABEL.fullmatch(output.name):
+        raise InputError("output directory name must be a valid attempt ID")
+    parent = output.parent.resolve(strict=True)
+    if not parent.is_relative_to(root):
+        raise InputError(f"output must be under {root}")
+    attempt = parent / output.name
+    attempt.mkdir(exist_ok=False)
+    return attempt
+
+
+def ensure_pair(path, binding, schema, archive):
+    root = DATA_ROOT.resolve(strict=True)
+    path = path.resolve(strict=True)
+    if path.name != "manifest.json" or not path.is_relative_to(root):
+        raise InputError("paired manifest must be a previous FS05 attempt under the data root")
+    prior = archive.copy("paired_manifest", "inputs/paired-manifest.json", path)
+    raw = (archive.root / prior["path"]).read_bytes()
+    checksum = rooted_path(path.parent, "manifest.sha256")
+    if regular_file(checksum).read_bytes() != f"{digest(raw)}  manifest.json\n".encode("ascii"):
+        raise InputError("paired manifest checksum mismatch")
+    manifest = parse_json(raw, str(path))
+    if not isinstance(manifest, dict) or manifest.get("version") != VERSION or manifest.get("prepare_status") != "PREPARED":
+        raise InputError("paired manifest must describe a completed preparation")
+    if manifest.get("binding") != binding:
+        raise InputError("paired manifest has different run_id or bound inputs")
+    previous_files = manifest.get("files")
+    if not isinstance(previous_files, dict) or not (set(archive.files) - {"paired_manifest"} <= previous_files.keys()):
+        raise InputError("paired manifest omits archived inputs")
+    for key, reference in previous_files.items():
+        archived_path = reference_path(schema, path.parent, reference)
+        if hash_file(archived_path) != reference["sha256"]:
+            raise InputError(f"paired archive SHA-256 mismatch for {key}")
+
+
+def prepare(args, archive, manifest):
+    manifest["stage"] = "read_inputs"
+    profile_raw = regular_file(args.profile).read_bytes()
+    try:
+        profile = parse_json(profile_raw, str(args.profile))
+    except InputError:
+        archive.put("profile", "inputs/profile.json", profile_raw, args.profile)
+        archive.copy("case", "inputs/case.json", args.case)
+        raise
+    if isinstance(profile, dict) and isinstance(profile.get("limits"), dict):
+        limit = profile["limits"].get("max_evidence_bytes")
+        if type(limit) is int and limit > 0:
+            archive.limit = limit
+    config_ref = archive.put("profile", "inputs/profile.json", profile_raw, args.profile)
+    case_ref = archive.copy("case", "inputs/case.json", args.case)
+    manifest["config_hash"] = config_ref["sha256"]
+
+    manifest["stage"] = "check_candidate"
+    manifest["checkout_before"] = candidate_state()
+    require_candidate(args.candidate, manifest["checkout_before"])
+
+    manifest["stage"] = "validate_inputs"
+    schema = parse_json(SCHEMA.read_bytes(), str(SCHEMA))
+    case = parse_json((archive.root / case_ref["path"]).read_bytes(), str(args.case))
+    scenario = assemble(schema, profile, case)
+    for key in ("run_id", "case_id", "seeds", "end", "provenance"):
+        manifest[key] = scenario[key]
+    manifest["limits"] = profile["limits"]
+    manifest["backend_kind"] = profile["backend_kind"]
+    root = args.input_root.resolve(strict=True)
+    if not root.is_dir():
+        raise InputError("--input-root must be a directory")
+    scenario_ref = archive.put("scenario", "inputs/scenario.json", json_bytes(scenario))
+    refs = input_references(scenario)
+    manifest["references"] = {
+        role: {"declared": ref, "archived": None, "status": "UNVERIFIED"} for role, ref in refs.items()
+    }
+
+    schedule_bytes = None
+
+    def collect(role, reference, path, raw):
+        nonlocal schedule_bytes
+        record = manifest["references"][role]
+        if raw is None:
+            record["status"] = "PLACEHOLDER"
+            return
+        rel = f"inputs/package/{reference['path']}"
+        existing = next((ref for ref in archive.files.values() if ref["path"] == rel), None)
+        if existing is None:
+            record["archived"] = archive.put(role, rel, raw, root / reference["path"])
+        else:
+            record["archived"] = existing
+        record["status"] = "BYTE_VERIFIED"
+        if role == "schedule":
+            schedule_bytes = raw
+
+    load_references(schema, scenario, root, args.structure_only, collect, archive.check_size)
+    plan = fault_plan(scenario, schedule_bytes)
+    archive.put("fault_plan", "inputs/fault-plan.json", json_bytes(plan))
+    manifest["fault_batch_count"] = len(plan)
+
+    manifest["stage"] = "bind_dependencies"
+    for key, source in DOCUMENTS.items():
+        archive.copy(key, f"inputs/bindings/{key}/{source.name}", source)
+    if schedule_bytes is not None:
+        archive.copy("schedule_generator", f"inputs/bindings/{GENERATOR.name}", GENERATOR)
+    toolchain = {
+        "python": sys.version,
+        "python_executable": sys.executable,
+        "jsonschema": version("jsonschema"),
+        "git": git("--version").decode().strip(),
+        "runtime_toolchain": None,
+    }
+    archive.put("toolchain", "inputs/bindings/toolchain.json", json_bytes(toolchain))
+    if args.binary.name != BINARY_NAME or not DIGEST.fullmatch(args.binary_sha256):
+        raise InputError("supply a binary named m1-smoke and its lowercase SHA-256")
+    actual_binary = hash_file(args.binary)
+    manifest["binary"] = {
+        "name": BINARY_NAME,
+        "source": str(args.binary.absolute()),
+        "expected_sha256": args.binary_sha256,
+        "actual_sha256": actual_binary,
+        "build_provenance": None,
+    }
+    if actual_binary != args.binary_sha256:
+        raise InputError("m1-smoke SHA-256 mismatch")
+    binary_ref = archive.copy("binary", f"inputs/binaries/{BINARY_NAME}", args.binary)
+    if binary_ref["sha256"] != actual_binary:
+        raise InputError("m1-smoke bytes changed during archiving")
+
+    if args.pause_grant is not None:
+        if not LABEL.fullmatch(args.pause_grant):
+            raise InputError("--pause-grant must name a valid Grant boundary")
+        manifest["wall_pause"] = {"grant_boundary": args.pause_grant, "duration_us": 650000}
+
+    projection = {key: value for key, value in scenario.items() if key != "case_id"}
+    manifest["binding"] = {
+        "candidate": args.candidate,
+        "run_id": scenario["run_id"],
+        "backend_kind": profile["backend_kind"],
+        "protocol_projection_sha256": digest(json_bytes(projection)),
+        "inputs": {
+            key: ref["sha256"] for key, ref in archive.files.items() if key not in ("case", "scenario")
+        },
+    }
+    manifest["planned_argv"] = [
+        BINARY_NAME, "--force-suite", "--scenario", scenario_ref["path"],
+        "--input-root", "inputs/package", "--output", "runtime",
+    ]
+    if args.paired_manifest is not None:
+        manifest["stage"] = "verify_pair"
+        ensure_pair(args.paired_manifest, manifest["binding"], schema, archive)
+
+    manifest["stage"] = "recheck_bindings"
+    archive.verify()
+    manifest["checkout_after"] = candidate_state()
+    require_candidate(args.candidate, manifest["checkout_after"])
+
+
+def interrupted(signum, frame):
+    raise KeyboardInterrupt(signal.Signals(signum).name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_input_arguments(parser)
+    parser.add_argument("--candidate", required=True)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--binary-sha256", required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--pause-grant")
+    parser.add_argument("--paired-manifest", type=Path)
+    args = parser.parse_args()
+    try:
+        output = create_attempt(args.output)
+    except (InputError, OSError, RuntimeError) as exc:
+        parser.exit(2, f"REJECT: {exc}\n")
+
+    archive = Archive(output)
+    manifest = {
+        "version": VERSION,
+        "fs01_r1_types_revision": FS01_TYPES_REVISION,
+        "attempt_id": output.name,
+        "requested_candidate": args.candidate,
+        "checkout_before": None,
+        "checkout_after": None,
+        "actual_argv": [sys.executable, *sys.orig_argv[1:]],
+        "planned_argv": None,
+        "structure_only": args.structure_only,
+        "execution_started": False,
+        "execution": "NOT_RUN",
+        "runtime_ready": False,
+        "pending_real_cli": True,
+        "suite_verdict": "INCONCLUSIVE",
+        "wall_pause": None,
+        "start": None,
+        "last": None,
+        "streams": dict.fromkeys(STREAMS),
+        "snapshot": None,
+        "frozen_prefix": None,
+        "check_report": None,
+        "pending": {
+            "role_semantics": list(ROLE_NAMES),
+            "runtime": ["FS01 CLI and binary build provenance", "reader/object routing", "Grant pause hook"],
+            "delivery": ["FS03 native inputs and independent D readers", "long-run resource calibration"],
+            "checker": ["FS04 same-candidate evidence and verdict"],
+        },
+        "error": None,
+    }
+    code = 0
+    try:
+        prepare(args, archive, manifest)
+        manifest["prepare_status"] = "PREPARED"
+    except (ArchiveLimit, KeyboardInterrupt, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, ArchiveLimit):
+            status, code = "RESOURCE_LIMIT", 3
+        elif isinstance(exc, KeyboardInterrupt):
+            status, code = "INTERRUPTED", 130
+        else:
+            status, code = "REJECT", 2
+        manifest["prepare_status"] = status
+        manifest["error"] = {"kind": status, "message": str(exc)[:4096]}
+        print(f"{status}: {manifest['error']['message']}", file=sys.stderr)
+    finally:
+        manifest["files"] = archive.files
+        manifest["archive_budget"] = {
+            "payload_limit_bytes": archive.limit,
+            "indexed_payload_bytes": archive.used,
+            "incomplete": archive.incomplete,
+        }
+        archive.finish(manifest)
+    print(shlex.quote(str(output / "manifest.json")))
+    return code
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    sys.exit(main())

@@ -1,0 +1,70 @@
+{
+  "version": "fs01-i-v1",
+  "provenance": "scenario",
+  "case_id": "K3",
+  "run_id": "fcd54ca8e9a55ebff56cced013f3774f54ee5dcfefa015be3204f13bc2c19bb5",
+  "seeds": {
+    "fault": 20261128,
+    "scheduler": 42,
+    "workload": 42
+  },
+  "grace_us": 3000000,
+  "fault_batches": [
+    {
+      "batch_id": 1,
+      "tick_us": 11250000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 0,
+          "mask": 0
+        },
+        {
+          "op": "participation",
+          "region": 0,
+          "mask": 0
+        },
+        {
+          "op": "reader_material",
+          "reader": "slow-gfr-control",
+          "stream": "l1_control",
+          "object_key": "b8",
+          "available": false
+        }
+      ]
+    },
+    {
+      "batch_id": 2,
+      "tick_us": 24250000,
+      "operations": [
+        {
+          "op": "production",
+          "region": 1,
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "batch_id": 3,
+      "tick_us": 27200000,
+      "operations": [
+        {
+          "op": "reader_material",
+          "reader": "slow-gfr-control",
+          "stream": "l1_control",
+          "object_key": "b8",
+          "available": true
+        }
+      ]
+    }
+  ],
+  "schedule": null,
+  "end": {
+    "freeze": {
+      "kind": "first_g_covering",
+      "height": 20
+    },
+    "stop": "both_d_cover_frozen_prefix",
+    "hard_end_us": 100000000
+  }
+}
