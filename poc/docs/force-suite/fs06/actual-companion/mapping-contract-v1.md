@@ -20,6 +20,8 @@ Scope is offline presentation on FS06 baseline `2d60e8709149b9ba4681b0f9bff6fe29
 
 ## Acceptance
 
+Source addendum (before ancillary-locator implementation): `controls.py:252,284` also attaches `trace_seq` to governance decision/Ack files; `native.py:45,107` attaches it to frame payloads and root-ledger spans. These archive-contained references retain file/hash/range checks and must name an existing original trace sequence. Their recorded association is attributed to the isolated, exactly matched FS04 report; FS06 does not add journal/frame/ledger decoders. The extra direct row-span/raw-ref checks above apply to trace rows and event payloads. The first deadline difference uses an event payload and supports the direct original trace jump. Original ancillary locator fields remain inspectable and identified as checker-supplied associations.
+
 Before final pins, use small format-only fixtures for presentation and rejection cases and run the direct P2 regression. Keep fixture access outside the real-input trust path. Neither a fixture nor its declared checker may select executable code. Implementation ownership is limited to FS06 replay generation, its tests and README, necessary assets in the existing viewer, and small adjacent helpers or fixtures.
 
 After delivery of final pins, verify the integrated FS06 candidate and run one bounded browser check on that same revision. Record 31,907 original trace events, at most 50 mounted trace rows, a cross-page seek and first-difference navigation to original bytes. Count trace events separately from F1 cases. The previous 321-attempt fixture covers only its measured size.
