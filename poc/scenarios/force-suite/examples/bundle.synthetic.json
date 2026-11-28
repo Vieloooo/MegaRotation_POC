@@ -1,0 +1,69 @@
+{
+  "version": "fs01-i-v1",
+  "provenance": "synthetic",
+  "manifest": {
+    "candidate": "0000000000000000000000000000000000000000",
+    "dirty": true,
+    "backend_kind": "region-model",
+    "run_id": "1111111111111111111111111111111111111111111111111111111111111111",
+    "attempt_id": "example-only",
+    "config_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "seeds": {"fault":20261128,"scheduler":42,"workload":42},
+    "inputs": {
+      "profile": {"path":"inputs/profile.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "scenario": {"path":"inputs/scenario.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "contract": {"path":"inputs/contract.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "independent_expectations": null,
+      "input_schema": {"path":"inputs/input_schema.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "evidence_schema": {"path":"inputs/evidence_schema.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "binaries": {"path":"inputs/binaries.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "toolchain": {"path":"inputs/toolchain.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "lockfile": {"path":"inputs/lockfile.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
+    },
+    "command": ["synthetic-example"],
+    "wall_pause": null,
+    "limits": {
+      "max_events": 8000,
+      "max_evidence_bytes": 8388608,
+      "dep_through_height": 32,
+      "l1_through_block": 32,
+      "payer_initial_balance": 10000
+    },
+    "start": {"seq":1,"tick_us":0,"event_sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "last": {"seq":1,"tick_us":0,"event_sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "stop_reason": "INTERRUPTED"
+  },
+  "streams": {
+    "trace": {"path":"streams/trace.jsonl","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "frames": null,
+    "fault_receipts": null,
+    "identity_journals": null,
+    "probe_rounds": null,
+    "signer_decisions": {"path":"streams/signer_decisions.jsonl","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "public_bytes": null,
+    "l1_transactions_receipts": null,
+    "da_frames": null,
+    "g_rows": null,
+    "inbox_rows": null,
+    "d_rows": null
+  },
+  "snapshot": {
+    "version": 1,
+    "run_id": "1111111111111111111111111111111111111111111111111111111111111111",
+    "config_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "through": {"seq":1,"tick_us":0,"event_sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "components": {
+      "hub": {"path":"snapshot/hub.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "region_journals": {"path":"snapshot/region_journals.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "public_readers": {"path":"snapshot/public_readers.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "governance": {"path":"snapshot/governance.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "l1": {"path":"snapshot/l1.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+      "delivery_readers": {"path":"snapshot/delivery_readers.bin","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
+    }
+  },
+  "frozen_prefix": null,
+  "check_report": {
+    "input_bundle": {"path":"check/input-before-report.json","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "report": {"path":"check/report.json","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
+  }
+}

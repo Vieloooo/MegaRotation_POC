@@ -1,0 +1,40 @@
+{
+  "version": "fs01-i-v1",
+  "provenance": "synthetic",
+  "case_id": "split-observation-example",
+  "run_id": "1111111111111111111111111111111111111111111111111111111111111111",
+  "profile": {
+    "id": "force-f1-n64-v1",
+    "backend_kind": "region-model",
+    "registry": {"path":"inputs/registry.json","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "public_config": {"path":"inputs/public.json","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "policy_history": {"path":"inputs/policy.json","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "dep": {"path":"inputs/dep.json","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "workload": {"path":"inputs/workload.json","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "clock_and_links": {"path":"inputs/clock-links.json","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},
+    "sequence_window_blocks": 64,
+    "window_heights": 10,
+    "clock_error_us": 1000,
+    "rpc_one_way_us": 250,
+    "l1_slot_us": 2000000,
+    "l2_slot_us": 1000000,
+    "limits": {
+      "max_events": 8000,
+      "max_evidence_bytes": 8388608,
+      "dep_through_height": 32,
+      "l1_through_block": 32,
+      "payer_initial_balance": 10000
+    }
+  },
+  "seeds": {"fault":20261128,"scheduler":42,"workload":42},
+  "grace_us": 8000000,
+  "fault_batches": [
+    {
+      "batch_id": 1,
+      "tick_us": 11250000,
+      "operations": [{"op":"reachability","region":2,"mask":7},{"op":"production","region":1,"enabled":false}]
+    }
+  ],
+  "schedule": null,
+  "end": {"freeze":{"kind":"none"},"stop":"at_hard_end","hard_end_us":15000000}
+}
