@@ -62,6 +62,7 @@
 ## 6. 可直接投递的新聊天提示词
 
 ```text
+后续聊天及子agent禁用Fast mode，使用标准服务档default，不继承全局priority；功能聊天保持Ultra，内部角色effort不变。
 你负责 FS06：Force专项证据可视化。源checkout /mnt/reth/jy/megaroation_poc。先读AGENTS.md、DESIGN.md、formalization_v10下handoff/setup/v2，poc/docs/milestones/force-suite/README.md、FS06-Force证据可视化.md、F1/C2日志要求、v2§11及模型政策。
 
 从协调者提供的准确文档基线、EvidenceBundle/CheckReport合同SHA/hash开始，在独立managed worktree和codex/分支工作；缺真实bundle时可用明确synthetic样本做UI，但不能宣称正式验收。lead gpt-6.1-sol/ultra（不变），Docer gpt-6.2-astra/high，Verifier gpt-6.2-sol/xhigh，Builder/Tester gpt-6.2-sol/high；不可用就报告。你不是唯一参与者，不覆盖他人，不动Regional BFT子模块。

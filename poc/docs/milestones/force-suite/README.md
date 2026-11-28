@@ -107,7 +107,7 @@ K1–K4 的表中数值是参考调度预期。封存本次 backend 与时间输
 
 FS01 的合同提交和后续 runtime 提交应可单独消费，不能让所有功能等待整个 FS01 完成。后续真实接线仍归 FS01/集成 writer；此回接不构成第二个 Hub owner。每次派发填准确基线 SHA、必要依赖 SHA 和合同 hash，不使用“最新 main”。
 
-所有实现 chat 按 [2026-11-28模型政策](../../commander/model-policy-20261128.md)：lead `gpt-6.1-sol/ultra`（不变），子agent Docer `gpt-6.2-astra/high`，Verifier `gpt-6.2-sol/xhigh`，Builder/Tester `gpt-6.2-sol/high`；核对实际可用配置，不静默替代。若命名角色仍固定旧模型，以相同角色指令和显式新模型/effort启动generic agent（`fork_turns=none`），不宣称文件修改已切换运行中agent。先 Doc，再来源先行的独立预期与一个 Builder，再独立复核，最后 Tester 在已验证集成 revision 运行。遵守宿主并发槽和 `flock /tmp/megaroation-poc-heavy.lock`，一次一个 build/重仿真，不重启用户停止的聊天。
+后续聊天及子agent禁用Fast mode，标准服务档为default，Ultra/角色effort不变。所有实现 chat 按 [2026-11-28模型政策](../../commander/model-policy-20261128.md)：lead `gpt-6.1-sol/ultra`（不变），子agent Docer `gpt-6.2-astra/high`，Verifier `gpt-6.2-sol/xhigh`，Builder/Tester `gpt-6.2-sol/high`；核对实际可用配置，不静默替代。若命名角色仍固定旧模型，以相同角色指令和显式新模型/effort启动generic agent（`fork_turns=none`），不宣称文件修改已切换运行中agent。先 Doc，再来源先行的独立预期与一个 Builder，再独立复核，最后 Tester 在已验证集成 revision 运行。遵守宿主并发槽和 `flock /tmp/megaroation-poc-heavy.lock`，一次一个 build/重仿真，不重启用户停止的聊天。
 
 ## 6. 最终通过条件与交接内容
 

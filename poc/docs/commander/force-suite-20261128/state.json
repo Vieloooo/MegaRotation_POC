@@ -1,0 +1,57 @@
+{
+  "schema": "force-suite-dispatch-1",
+  "date": "2026-11-28",
+  "source_checkout": "/mnt/reth/jy/megaroation_poc",
+  "project_id": "ccb826e2-d47a-4623-9b20-2632ac96d8e3",
+  "host_id": "remote-ssh-discovered:xuelab_jump",
+  "coordinator_thread_id": "01a2214d-5189-74a3-b6c6-9db6df9da0f8",
+  "baseline_sha": "64cf3edb88275b9bb62c617c7b5c427471b807b1",
+  "max_active_jobs": 5,
+  "heavy_lock": "/tmp/megaroation-poc-heavy.lock",
+  "monitor": {
+    "enabled": false,
+    "interval_seconds": 180,
+    "mechanism": "blocked-app-transport; filesystem-checkpoints-recorded",
+    "scope": "while-coordinator-turn-active; no-background-automation-claimed",
+    "background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
+    "transport_error": "codex_app/send_message_to_thread: HTTP request to http://127.0.0.1:50761/mcp failed; compact snapshots also timed out",
+    "resume_condition": "restore-desktop-chat-management-connection; inspect-current-status-before-retrying-any-mutation",
+    "future_chat_speed": "standard-default; project-config-written; per-thread-telemetry-unavailable",
+    "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator"
+  },
+  "jobs": {
+    "FS01": {
+      "thread_id": "01a22171-5933-70a3-a912-f927d0c9fc88",
+      "title": "FS01 Force共用接口与运行基础",
+      "worktree": "/home/jy/.codex/worktrees/105f/megaroation_poc",
+      "status": "checkpoint-ready-contract-not-frozen",
+      "phase": "FS01-I-contract-schema-checkpoint",
+      "requested_model": "gpt-6.1-sol",
+      "requested_effort": "ultra",
+      "model_verification": "pending-host-metadata",
+      "wait_cursor": "6c6794d2-a1ad-490f-84f6-7fb348025b74:1",
+      "candidate_sha": "e9ecc486263df3ffa029baebfc8227409d1f893a",
+      "status_evidence": "filesystem git checkpoint; live chat state unavailable",
+      "scope_review": "Do not require whole Hub/native/Anvil/DA/D atomic snapshot implementation for P1/PoC; coordinator scope reminder delivery failed",
+      "last_message_delivery": "failed-transport; do-not-assume-received-or-halted"
+    },
+    "FS02": {"status": "queued", "phase": "await-FS01-interface"},
+    "FS03": {"status": "queued", "phase": "await-FS01-interface"},
+    "FS04": {
+      "thread_id": "01a22171-748f-70e0-b3a9-f7ed0d554f1c",
+      "title": "FS04 Force独立预期与检查器",
+      "worktree": "/home/jy/.codex/worktrees/fce4/megaroation_poc",
+      "status": "checkpoint-ready-source-expectations",
+      "phase": "FS04-E-source-first-expectations",
+      "requested_model": "gpt-6.1-sol",
+      "requested_effort": "ultra",
+      "model_verification": "pending-host-metadata",
+      "wait_cursor": "223367e9-f00c-42d5-b0c6-43cfcc40fc56:1",
+      "candidate_sha": "d8f3745f1d0e1f72cb36bf75501c1bc5589730bf",
+      "source_first_sha": "32c8ef5",
+      "status_evidence": "filesystem git checkpoint; live chat state unavailable"
+    },
+    "FS05": {"status": "queued", "phase": "await-FS01-interface"},
+    "FS06": {"status": "queued", "phase": "await-interface-and-free-job-slot"}
+  }
+}

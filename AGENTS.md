@@ -8,3 +8,5 @@ Freeze the task contract before coding. Start one writer plus independent verifi
 The current I1a and bounded native fixture results are recorded in poc/docs and README.md. Overall I1 remains open. Preserve terminal/signed state across crashes; separate virtual/wall/public/local time; no outputs bypass controlled grant/ack.
 
 Model policy (user updated 2026-11-28): Docer/bft_spec uses gpt-6.2-astra/high; Verifier uses gpt-6.2-sol/xhigh; Builder and Tester use gpt-6.2-sol/high. Other subagents use gpt-6.2-sol with their existing effort. This update changes subagents only; main/feature/merge leads remain gpt-6.1-sol/ultra. Read poc/docs/commander/model-policy-20261128.md. Do not restart user-stopped chats to apply configuration.
+
+Execution preference (user updated 2026-11-28): disable Fast mode for subsequent chats and subagents. Use standard service tier (`service_tier = "default"`); retain Ultra for feature/merge leads and the role-specific subagent reasoning efforts above. Verify saved thread settings; do not inherit the global priority tier.

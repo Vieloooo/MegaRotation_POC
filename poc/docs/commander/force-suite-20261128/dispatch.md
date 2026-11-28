@@ -14,6 +14,8 @@ FS01先交短合同、schema与可编译接口提交，随后优先贯通同身�
 
 功能聊天lead沿当前政策 `gpt-6.1-sol/ultra`；Docer `gpt-6.2-astra/high`，Verifier `gpt-6.2-sol/xhigh`，Builder/Tester `gpt-6.2-sol/high`。不能确认实际配置则报告，不以期望配置冒充实际生效。
 
+用户后续明确要求禁用Fast mode：新建/续派聊天与内部agent使用standard服务档 `default`，不继承全局 `priority`；Ultra和角色effort不变。协调者核对已保存的thread设置，创建工具未暴露服务档参数时以项目配置及受支持的thread settings接口设置/核验。
+
 所有功能在工具创建的managed worktree内使用给定完整基线SHA。源checkout仅协调文档/状态，不与功能writer抢写源码。子模块pin和worktree保持。共享Hub/L1/schema/接口单owner；每个Rust build/重仿真取 `/tmp/megaroation-poc-heavy.lock`，一次一个。编译产物/证据放数据盘独立目录，不能默认写满 `/home` 根盘。
 
 ## 交付与协调
