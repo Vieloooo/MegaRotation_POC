@@ -1,0 +1,17 @@
+{
+  "version": "fs04-k3-001-sealed-source-v1",
+  "frozen_preparation_source": {
+    "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/force-suite/independent/g3-k3/source-pins.json",
+    "sha256": "f493240b63140d067214277dc0d54507f3ea4197c5e1d739034a8c601e616fed"
+  },
+  "sealed_handoff": {
+    "path": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs04-k3-001-sealed-handoff.md",
+    "sha256": "eebcd5683036e961f4cfbf26092bf1b23e53c94f998535261839c0804a5be2be",
+    "bytes": 2447
+  },
+  "final_build_record": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-builder-01/build-record.json",
+    "sha256": "1097ed17facc4737ad00030961ced4eb00d71eeb3d76d2fa631b31f64ada747c"
+  },
+  "compiled_final_sources_unchanged": true
+}
