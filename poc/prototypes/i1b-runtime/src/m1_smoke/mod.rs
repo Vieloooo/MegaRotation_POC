@@ -1,3 +1,4 @@
+pub mod force_suite;
 mod governance;
 mod hub;
 mod l1;
