@@ -120,16 +120,17 @@
     "Snapshot": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["version","run_id","config_hash","through","components"],
+      "required": ["version","scope","run_id","config_hash","through","components"],
       "properties": {
         "version": {"const":1},
+        "scope": {"const":"governance-replay"},
         "run_id": {"type":"string","pattern":"^[a-f0-9]{64}$"},
         "config_hash": {"type":"string","pattern":"^[a-f0-9]{64}$"},
         "through": {"$ref":"#/$defs/EventPoint"},
         "components": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["hub","region_journals","public_readers","governance","l1","delivery_readers"],
+          "required": ["region_journals","public_readers","governance"],
           "properties": {
             "hub": {"$ref":"#/$defs/FileRef"},
             "region_journals": {"$ref":"#/$defs/FileRef"},
