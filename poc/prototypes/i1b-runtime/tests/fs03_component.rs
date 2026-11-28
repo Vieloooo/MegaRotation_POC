@@ -8,6 +8,8 @@ mod types {
 mod delivery;
 #[path = "../src/m1_smoke/force_suite/delivery_source.rs"]
 mod delivery_source;
+#[path = "../src/m1_smoke/force_suite/g1_delivery.rs"]
+mod g1_delivery;
 
 use batch_services::{
     ServiceConfig,
@@ -659,6 +661,176 @@ fn deliver_d(
     let block = host.read(slot, name);
     stages.extend(reader.receive_block(&block, tick, eid).unwrap());
     block
+}
+
+#[test]
+#[ignore = "requires private Anvil and compiled ControlAuthority fixture"]
+fn g1_delivery_leaf() {
+    use g1_delivery::{BatchSourceSide, DReaderSide, G1Delivery};
+
+    let run = PathBuf::from(env::var_os("FS03_G1_TEST_OUT").expect("FS03_G1_TEST_OUT"));
+    let artifact =
+        PathBuf::from(env::var_os("FS03_AUTHORITY_ARTIFACT").expect("FS03_AUTHORITY_ARTIFACT"));
+    let anvil = PathBuf::from(env::var_os("FS03_ANVIL").expect("FS03_ANVIL"));
+    fs::create_dir(&run).unwrap();
+    let mut fixture = Fixture::new();
+    fixture.driver.readers = [BATCH, CERT, "d-a", "d-b"].map(str::to_owned).into();
+    let (_anvil, addr) = launch(&run, &anvil, &fixture);
+    let mut host = Host {
+        gateway: InboxGateway::connect(addr, fixture.driver.clone(), fixture.service.signers)
+            .unwrap(),
+        id: 1,
+        events: Vec::new(),
+    };
+    host.submit(&deploy(&artifact, &fixture));
+    let mine = host.mine(1);
+    let finalize = host.finalize(1);
+    for name in [BATCH, CERT, "d-a", "d-b"] {
+        host.deliver(1, name);
+    }
+    let prefix = [host.read(0, BATCH), host.read(1, BATCH)];
+    let l1 = Hash32::new(
+        decode_fixed(prefix[0].raw_block()["hash"].as_str().unwrap(), "genesis").unwrap(),
+    );
+    let b_cursor = host.cursor(1, BATCH);
+    let c_cursor = host.cursor(1, CERT);
+    let open = || {
+        G1Delivery::open(
+            &run,
+            fixture.public.clone(),
+            fixture.genesis.clone(),
+            fixture.dep.clone(),
+            ValidatedDepFixture::load(&fixture.public, fixture.dep.clone()).unwrap(),
+            fixture.service.clone(),
+            &fixture.driver,
+            l1,
+            key(1),
+            key(3),
+            key(2),
+        )
+        .unwrap()
+    };
+    let mut leaf = open();
+    let mut eid = 1;
+    let tick = SLOT + FINALITY;
+    let a0 = host.read(0, "d-a");
+    assert!(matches!(
+        leaf.receive_block(DReaderSide::B, &a0, tick, &mut eid),
+        Err(ReadError::Reject(_))
+    ));
+    assert!(
+        leaf.step(DReaderSide::B, tick, &mut eid)
+            .unwrap()
+            .wait
+            .is_some()
+    );
+    assert!(leaf.head(DReaderSide::B).is_none());
+    for (side, blocks) in [
+        (DReaderSide::A, [a0, host.read(1, "d-a")]),
+        (DReaderSide::B, [host.read(0, "d-b"), host.read(1, "d-b")]),
+    ] {
+        for block in blocks {
+            assert!(
+                leaf.receive_block(side, &block, tick, &mut eid)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert!(leaf.step(side, tick, &mut eid).unwrap().events.is_empty());
+        assert_eq!(leaf.head(side), Some(fixture.genesis.clone()));
+    }
+    save(&run.join("l1-commands.json"), &host.events);
+
+    let fixture_bytes = serde_json::to_vec(&fixture.entries[0].block.virtual_block).unwrap();
+    let reference = FileRef {
+        sha256: poc_types::hex(&Sha256::digest(&fixture_bytes)),
+        ..fixture_reference()
+    };
+    fs::write(run.join(&reference.path), &fixture_bytes).unwrap();
+    let rows = fixture.acceptances(0, 1, &reference);
+    let coverage = L1Position {
+        block: 1,
+        tx: 0,
+        log: 0,
+    };
+    let capture = |leaf: &mut G1Delivery, side, pc, rows: &[RowAcceptance], eid: &mut u64| {
+        leaf.capture(
+            side,
+            ChainView {
+                genesis: &fixture.genesis,
+                entries: &fixture.entries[..1],
+                pc: Some(&position(pc)),
+            },
+            coverage,
+            &[],
+            tick + pc,
+            rows,
+            eid,
+        )
+        .unwrap()
+    };
+    let g_events = capture(&mut leaf, BatchSourceSide::Batcher, 1, &rows, &mut eid);
+    assert_eq!(g_events.len(), 1);
+    assert_eq!(g_events[0].stage, DeliveryStage::GCommitted);
+    assert_eq!(g_events[0].first, 1);
+    assert!(capture(&mut leaf, BatchSourceSide::Batcher, 1, &rows, &mut eid).is_empty());
+    assert!(capture(&mut leaf, BatchSourceSide::Certifier, 2, &rows, &mut eid).is_empty());
+    assert!(matches!(
+        leaf.prepare(1, tick + 2, &c_cursor, Some(&b_cursor), terms(1)),
+        Err(ReadError::Reject(_))
+    ));
+    assert!(matches!(
+        leaf.prepare(2, tick + 2, &b_cursor, Some(&c_cursor), terms(1)),
+        Err(ReadError::Wait(reason)) if reason == "exact committed GFR position unavailable"
+    ));
+    let plan: Value =
+        serde_json::from_slice(&fs::read(run.join("delivery/active.json")).unwrap()).unwrap();
+    assert_eq!(plan["terms"], json!(terms(1)));
+
+    drop(leaf);
+    let mut leaf = open();
+    assert_eq!(
+        capture(&mut leaf, BatchSourceSide::Batcher, 1, &rows, &mut eid),
+        g_events
+    );
+    assert!(capture(&mut leaf, BatchSourceSide::Certifier, 1, &rows, &mut eid).is_empty());
+    assert!(capture(&mut leaf, BatchSourceSide::Certifier, 2, &[], &mut eid).is_empty());
+    let prepared = leaf
+        .prepare(3, tick + 3, &b_cursor, Some(&c_cursor), terms(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch_range(&run, &prepared), (1, 1));
+    let raw = fs::read(run.join(&prepared.raw_tx_ref.path)).unwrap();
+    assert_eq!(commitment(&raw), prepared.tx_hash);
+    assert_eq!(prepared.nonce, 1);
+    assert!(
+        leaf.observe_inclusion(&mine, SLOT, tick, &mut eid)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        leaf.observe_finality(&finalize, &mut eid)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        leaf.reconcile(4, &prefix),
+        Err(ReadError::Wait(_))
+    ));
+
+    drop(leaf);
+    let mut leaf = open();
+    let recovered = leaf
+        .prepare(5, tick + 4, &b_cursor, None, terms(2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered, prepared);
+    assert!(recovered.released(0).is_err());
+    let effect = prepared.released(17).unwrap();
+    assert_eq!(effect.lane, types::L1Lane::Batch);
+    assert_eq!(effect.release_seq, 17);
+    assert_eq!(effect.nonce, 1);
+    assert_eq!(effect.tx_hash, commitment(&raw));
 }
 
 #[test]
