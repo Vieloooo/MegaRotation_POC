@@ -1,0 +1,41 @@
+{
+  "id": "force-f1-n64-v1",
+  "backend_kind": "native-15",
+  "sequence_window_blocks": 64,
+  "window_heights": 10,
+  "clock_error_us": 1000,
+  "rpc_one_way_us": 250,
+  "l1_slot_us": 2000000,
+  "l2_slot_us": 1000000,
+  "limits": {
+    "max_events": 10000000,
+    "max_evidence_bytes": 1073741824,
+    "dep_through_height": 2048,
+    "l1_through_block": 1024,
+    "payer_initial_balance": 10000
+  },
+  "registry": {
+    "path": "inputs/registry.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "public_config": {
+    "path": "inputs/public-config.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "policy_history": {
+    "path": "inputs/policy-history.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "dep": {
+    "path": "inputs/dep.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "workload": {
+    "path": "inputs/workload.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "clock_and_links": {
+    "path": "inputs/clock-and-links.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

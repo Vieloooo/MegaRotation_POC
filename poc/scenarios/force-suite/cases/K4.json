@@ -1,0 +1,148 @@
+{
+  "version": "fs01-i-v1",
+  "provenance": "scenario",
+  "case_id": "K4",
+  "run_id": "e5c2af22a891107a94fd0eab09929b561f53a11b145a81958e48e68378949c95",
+  "seeds": {
+    "fault": 20261128,
+    "scheduler": 42,
+    "workload": 42
+  },
+  "grace_us": 8000000,
+  "fault_batches": [
+    {
+      "batch_id": 1,
+      "tick_us": 11250000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 0,
+          "mask": 0
+        },
+        {
+          "op": "participation",
+          "region": 0,
+          "mask": 0
+        },
+        {
+          "op": "reachability",
+          "region": 1,
+          "mask": 0
+        },
+        {
+          "op": "participation",
+          "region": 1,
+          "mask": 0
+        },
+        {
+          "op": "reachability",
+          "region": 2,
+          "mask": 0
+        },
+        {
+          "op": "participation",
+          "region": 2,
+          "mask": 0
+        }
+      ]
+    },
+    {
+      "batch_id": 2,
+      "tick_us": 13800000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 1,
+          "mask": 7
+        },
+        {
+          "op": "participation",
+          "region": 1,
+          "mask": 7
+        }
+      ]
+    },
+    {
+      "batch_id": 3,
+      "tick_us": 14800000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 1,
+          "mask": 15
+        },
+        {
+          "op": "participation",
+          "region": 1,
+          "mask": 15
+        }
+      ]
+    },
+    {
+      "batch_id": 4,
+      "tick_us": 16250000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 1,
+          "mask": 0
+        },
+        {
+          "op": "participation",
+          "region": 1,
+          "mask": 0
+        }
+      ]
+    },
+    {
+      "batch_id": 5,
+      "tick_us": 18800000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 2,
+          "mask": 31
+        },
+        {
+          "op": "participation",
+          "region": 2,
+          "mask": 31
+        }
+      ]
+    },
+    {
+      "batch_id": 6,
+      "tick_us": 43800000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 0,
+          "mask": 31
+        },
+        {
+          "op": "participation",
+          "region": 0,
+          "mask": 31
+        },
+        {
+          "op": "reachability",
+          "region": 1,
+          "mask": 31
+        },
+        {
+          "op": "participation",
+          "region": 1,
+          "mask": 31
+        }
+      ]
+    }
+  ],
+  "schedule": null,
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 46000000
+  }
+}

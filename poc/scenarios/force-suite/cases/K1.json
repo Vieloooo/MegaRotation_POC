@@ -1,0 +1,88 @@
+{
+  "version": "fs01-i-v1",
+  "provenance": "scenario",
+  "case_id": "K1",
+  "run_id": "0a4af63f6b1d81f1210df1368e63126db0c5caad97d7420ba3891ef8de7f1937",
+  "seeds": {
+    "fault": 20261128,
+    "scheduler": 42,
+    "workload": 42
+  },
+  "grace_us": 8000000,
+  "fault_batches": [
+    {
+      "batch_id": 1,
+      "tick_us": 11250000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 2,
+          "mask": 7
+        }
+      ]
+    },
+    {
+      "batch_id": 2,
+      "tick_us": 21800000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 2,
+          "mask": 31
+        }
+      ]
+    },
+    {
+      "batch_id": 3,
+      "tick_us": 41250000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 1,
+          "mask": 7
+        },
+        {
+          "op": "production",
+          "region": 1,
+          "enabled": false
+        },
+        {
+          "op": "publication",
+          "region": 1,
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "batch_id": 4,
+      "tick_us": 54000000,
+      "operations": [
+        {
+          "op": "service",
+          "service": "batcher",
+          "available": false
+        }
+      ]
+    },
+    {
+      "batch_id": 5,
+      "tick_us": 73700000,
+      "operations": [
+        {
+          "op": "service",
+          "service": "batcher",
+          "available": true
+        }
+      ]
+    }
+  ],
+  "schedule": null,
+  "end": {
+    "freeze": {
+      "kind": "first_g_covering",
+      "height": 60
+    },
+    "stop": "both_d_cover_frozen_prefix",
+    "hard_end_us": 120000000
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "version": "fs01-i-v1",
+  "provenance": "scenario",
+  "case_id": "K2",
+  "run_id": "265e5e5954e8b3dda6effe47b0138be901399034ca0a9871b8ebbb6a6e9e9534",
+  "seeds": {
+    "fault": 20261128,
+    "scheduler": 42,
+    "workload": 42
+  },
+  "grace_us": 8000000,
+  "fault_batches": [
+    {
+      "batch_id": 1,
+      "tick_us": 11250000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 0,
+          "mask": 0
+        },
+        {
+          "op": "participation",
+          "region": 0,
+          "mask": 0
+        },
+        {
+          "op": "reachability",
+          "region": 2,
+          "mask": 0
+        },
+        {
+          "op": "participation",
+          "region": 2,
+          "mask": 0
+        },
+        {
+          "op": "lose_broadcast_reply",
+          "lane": "governance"
+        }
+      ]
+    },
+    {
+      "batch_id": 2,
+      "tick_us": 14000000,
+      "operations": [
+        {
+          "op": "service",
+          "service": "batcher",
+          "available": false
+        }
+      ]
+    },
+    {
+      "batch_id": 3,
+      "tick_us": 30450000,
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 0,
+          "mask": 31
+        },
+        {
+          "op": "participation",
+          "region": 0,
+          "mask": 31
+        }
+      ]
+    },
+    {
+      "batch_id": 4,
+      "tick_us": 32250000,
+      "operations": [
+        {
+          "op": "production",
+          "region": 1,
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "batch_id": 5,
+      "tick_us": 33700000,
+      "operations": [
+        {
+          "op": "service",
+          "service": "batcher",
+          "available": true
+        }
+      ]
+    }
+  ],
+  "schedule": null,
+  "end": {
+    "freeze": {
+      "kind": "first_g_covering",
+      "height": 40
+    },
+    "stop": "both_d_cover_frozen_prefix",
+    "hard_end_us": 100000000
+  }
+}
