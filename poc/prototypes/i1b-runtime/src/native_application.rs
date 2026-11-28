@@ -131,9 +131,19 @@ pub(crate) enum AppAudit {
         height: u64,
     },
     ProposalReceived {
+        epoch: u64,
         view: u64,
+        parent_view: u64,
         digest: Id,
         local_time_us: i64,
+    },
+    VerifyHeldLocal {
+        binding: WorkBinding,
+        reason: &'static str,
+    },
+    ProposalTransport {
+        message_id: Vec<u8>,
+        outcome: &'static str,
     },
     BlockReceived {
         digest: Id,
@@ -187,6 +197,7 @@ struct Pending {
     complete: oneshot::Sender<Option<Block>>,
     due: Option<u64>,
     frozen_build: Option<Block>,
+    held_local: bool,
     recovery_claim: Option<(
         Arc<dyn recovery_hooks::RecoveryStore>,
         recovery_hooks::RecordToken,
@@ -202,7 +213,16 @@ enum Availability {
     Wait,
     Pending(Id),
     Invalid,
+    HeldLocal(&'static str),
     Ready(Block),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct ProposalReceiptKey {
+    pub epoch: u64,
+    pub view: u64,
+    pub parent_view: u64,
+    pub digest: Id,
 }
 
 enum AncestryIssue {
@@ -228,7 +248,10 @@ pub(crate) struct Archive {
     pub effects: Vec<Effect>,
     normal: Option<ReadyMaterial>,
     local_now: Option<i64>,
-    first_received: BTreeMap<(u64, Id), i64>,
+    closed: bool,
+    first_header: BTreeMap<ProposalReceiptKey, i64>,
+    first_body: BTreeMap<Id, i64>,
+    first_received: BTreeMap<ProposalReceiptKey, i64>,
 }
 
 impl Archive {
@@ -251,6 +274,9 @@ impl Archive {
             effects: vec![],
             normal: None,
             local_now: None,
+            closed: false,
+            first_header: BTreeMap::new(),
+            first_body: BTreeMap::new(),
             first_received: BTreeMap::new(),
         }
     }
@@ -268,19 +294,65 @@ impl Archive {
         Ok(())
     }
 
-    pub fn note_proposal(&mut self, view: u64, digest: Id) {
-        if self.normal.is_some()
-            && let Some(local_time_us) = self.local_now
-            && let std::collections::btree_map::Entry::Vacant(entry) =
-                self.first_received.entry((view, digest))
-        {
-            entry.insert(local_time_us);
-            self.events.push(AppAudit::ProposalReceived {
-                view,
-                digest,
-                local_time_us,
-            });
+    pub fn normal_ingress_time(&self) -> Option<i64> {
+        self.local_now
+            .filter(|now| self.normal.is_some() && !self.closed && *now < self.config.base.stop)
+    }
+
+    pub fn normal_closed(&self) -> bool {
+        self.closed
+    }
+
+    pub fn has_proposal_header(&self, key: ProposalReceiptKey) -> bool {
+        self.first_header.contains_key(&key)
+    }
+
+    pub fn note_proposal_header(&mut self, key: ProposalReceiptKey, local_time_us: i64) {
+        let first = self.first_header.entry(key).or_insert(local_time_us);
+        *first = (*first).min(local_time_us);
+        if let Some(body) = self.first_body.get(&key.digest) {
+            let received = (*first).max(*body);
+            self.record_proposal_pair(key, received);
         }
+    }
+
+    pub fn note_proposal_body(&mut self, digest: Id, local_time_us: i64) {
+        let first = self.first_body.entry(digest).or_insert(local_time_us);
+        *first = (*first).min(local_time_us);
+        let body = *first;
+        for (key, time) in self
+            .first_header
+            .iter()
+            .filter(|(key, _)| key.digest == digest)
+            .map(|(key, time)| (*key, (*time).max(body)))
+            .collect::<Vec<_>>()
+        {
+            self.record_proposal_pair(key, time);
+        }
+    }
+
+    fn record_proposal_pair(&mut self, key: ProposalReceiptKey, local_time_us: i64) {
+        if self
+            .first_received
+            .get(&key)
+            .is_some_and(|first| *first <= local_time_us)
+        {
+            return;
+        }
+        self.first_received.insert(key, local_time_us);
+        self.events.push(AppAudit::ProposalReceived {
+            epoch: key.epoch,
+            view: key.view,
+            parent_view: key.parent_view,
+            digest: key.digest,
+            local_time_us,
+        });
+    }
+
+    pub fn discard_unstarted_proposals(&mut self) {
+        self.first_header.clear();
+        self.first_body.clear();
+        self.first_received.clear();
     }
 
     fn physical_ancestry(
@@ -352,15 +424,32 @@ impl Archive {
 
     fn decision(&self, pending: &Pending) -> Availability {
         let availability = self.availability(&pending.target);
-        if let (Some(normal), Target::Verify { digest, .. }, Availability::Ready(body)) =
-            (&self.normal, &pending.target, &availability)
+        if let (
+            Some(normal),
+            Target::Verify {
+                digest,
+                view: parent_view,
+                ..
+            },
+        ) = (&self.normal, &pending.target)
         {
-            let Some(first) = self
-                .first_received
-                .get(&(pending.binding.view, *digest))
-                .copied()
-            else {
+            let Some(now) = self.normal_ingress_time() else {
                 return Availability::Wait;
+            };
+            let key = ProposalReceiptKey {
+                epoch: pending.binding.epoch,
+                view: pending.binding.view,
+                parent_view: *parent_view,
+                digest: *digest,
+            };
+            let Some(first) = self.first_received.get(&key).copied() else {
+                return match availability {
+                    Availability::Pending(_) => availability,
+                    _ => Availability::Wait,
+                };
+            };
+            let Availability::Ready(body) = &availability else {
+                return availability;
             };
             let timestamp = normal.timestamp(body.height).expect("M1 bounded height") as i64;
             let deadline = normal
@@ -368,9 +457,9 @@ impl Archive {
                 .expect("M1 bounded height") as i64
                 + normal.metadata_window_us();
             if first < timestamp - 2_000 || first >= deadline || first >= self.config.base.stop {
-                return Availability::Invalid;
+                return Availability::HeldLocal("first_received_outside_accept_window");
             }
-            if self.local_now.is_none_or(|now| now < timestamp) {
+            if now < timestamp {
                 return Availability::Wait;
             }
         }
@@ -490,9 +579,6 @@ impl Archive {
         target: Target,
         complete: oneshot::Sender<Option<Block>>,
     ) -> WorkBinding {
-        if let Target::Verify { digest, .. } = &target {
-            self.note_proposal(round.view().get(), *digest);
-        }
         let zero = [0; 32];
         let (parent_view, parent_digest, requested_payload) = match target {
             Target::Build { parent, view } => (view, parent, zero),
@@ -538,6 +624,7 @@ impl Archive {
                         complete,
                         due: None,
                         frozen_build: None,
+                        held_local: false,
                         recovery_claim: None,
                     }
                 )
@@ -565,9 +652,18 @@ impl Archive {
             if p.complete.is_closed() {
                 let p = self.pending.remove(&id).unwrap();
                 self.discarded(p, "abandoned_consumer");
-            } else if p.due.is_none() {
+            } else if p.due.is_none() && !p.held_local {
                 let body = match self.decision(p) {
                     Availability::Pending(_) | Availability::Wait => continue,
+                    Availability::HeldLocal(reason) => {
+                        let p = self.pending.get_mut(&id).unwrap();
+                        p.held_local = true;
+                        self.events.push(AppAudit::VerifyHeldLocal {
+                            binding: p.binding.clone(),
+                            reason,
+                        });
+                        continue;
+                    }
                     Availability::Ready(block) => Some(block),
                     Availability::Invalid => None,
                 };
@@ -622,7 +718,7 @@ impl Archive {
         {
             return Err(Error("invalid work coordinates"));
         }
-        let Some(p) = self.pending.remove(&id) else {
+        let Some(mut p) = self.pending.remove(&id) else {
             self.events.push(AppAudit::WorkDiscarded {
                 work: work.clone(),
                 binding: None,
@@ -653,11 +749,47 @@ impl Archive {
             match self.decision(&p) {
                 Availability::Ready(block) => Some(block),
                 Availability::Invalid => None,
+                Availability::HeldLocal(reason) => {
+                    p.held_local = true;
+                    self.events.push(AppAudit::VerifyHeldLocal {
+                        binding: p.binding.clone(),
+                        reason,
+                    });
+                    self.pending.insert(id, p);
+                    return Ok(());
+                }
+                Availability::Wait
+                    if self.normal.is_some()
+                        && matches!(p.target, Target::Verify { .. })
+                        && self.normal_ingress_time().is_none() =>
+                {
+                    p.held_local = true;
+                    self.events.push(AppAudit::VerifyHeldLocal {
+                        binding: p.binding.clone(),
+                        reason: "clock_or_stop_at_completion",
+                    });
+                    self.pending.insert(id, p);
+                    return Ok(());
+                }
                 Availability::Pending(_) | Availability::Wait => {
                     return Err(Error("ready work lost required input"));
                 }
             }
         };
+        if self.normal.is_some()
+            && let (Target::Build { view, .. }, Some(body), Some(local)) =
+                (&p.target, &value, self.normal_ingress_time())
+        {
+            self.record_proposal_pair(
+                ProposalReceiptKey {
+                    epoch: p.binding.epoch,
+                    view: p.binding.view,
+                    parent_view: *view,
+                    digest: body.digest,
+                },
+                local,
+            );
+        }
         let native_parent_view = value.as_ref().and_then(|body| {
             self.native_parents
                 .get(&(p.binding.view, body.digest))
@@ -676,6 +808,7 @@ impl Archive {
     }
     pub fn close(&mut self) {
         self.active = false;
+        self.closed = true;
         for (_, p) in std::mem::take(&mut self.pending) {
             self.discarded(p, "session_retired");
         }
@@ -915,11 +1048,18 @@ mod g4_tests {
         let candidate = archive
             .accept_block(&physical.encode_checked().unwrap())
             .unwrap();
+        let receipt = |view| ProposalReceiptKey {
+            epoch: 1,
+            view,
+            parent_view: 0,
+            digest: candidate,
+        };
 
+        archive.note_proposal_body(candidate, 23_997_998);
         archive.normal_clock(Some(23_997_999)).unwrap();
-        archive.note_proposal(2, candidate);
+        archive.note_proposal_header(receipt(2), 23_997_999);
         archive.normal_clock(Some(23_998_000)).unwrap();
-        archive.note_proposal(3, candidate);
+        archive.note_proposal_header(receipt(3), 23_998_000);
         let verify = |archive: &mut Archive, view| {
             let (send, receive) = oneshot::channel();
             let binding = archive.queue(
@@ -943,14 +1083,17 @@ mod g4_tests {
                 .is_none()
         );
         archive.normal_clock(Some(24_000_000)).unwrap();
-        archive.note_proposal(2, candidate);
+        archive.note_proposal_header(receipt(2), 24_000_000);
         archive.start_ready();
-        assert_eq!(archive.first_received[&(2, candidate)], 23_997_999);
-        assert_eq!(archive.first_received[&(3, candidate)], 23_998_000);
-        archive.tick += early.work.duration_us;
-        archive.complete(&early.work).unwrap();
+        assert_eq!(archive.first_received[&receipt(2)], 23_997_999);
+        assert_eq!(archive.first_received[&receipt(3)], 23_998_000);
+        assert!(archive.pending[&early.identity(archive.config.cid)].held_local);
+        archive.tick += valid.work.duration_us;
         archive.complete(&valid.work).unwrap();
-        assert!(rejected.try_recv().unwrap().is_none());
+        assert_eq!(
+            rejected.try_recv().unwrap_err(),
+            oneshot::error::TryRecvError::Empty
+        );
         assert_eq!(received.try_recv().unwrap().unwrap().digest, candidate);
 
         archive.normal_clock(Some(24_500_000)).unwrap();
@@ -964,11 +1107,112 @@ mod g4_tests {
 
         archive.tick = 25_200_000;
         archive.normal_clock(Some(25_200_000)).unwrap();
-        archive.note_proposal(4, candidate);
-        let (late, mut rejected) = verify(&mut archive, 4);
-        archive.tick += late.work.duration_us;
-        archive.complete(&late.work).unwrap();
-        assert!(rejected.try_recv().unwrap().is_none());
+        archive.note_proposal_header(receipt(4), 25_200_000);
+        let (late, mut late_rejected) = verify(&mut archive, 4);
+        assert!(archive.pending[&late.identity(archive.config.cid)].held_local);
+        assert_eq!(
+            late_rejected.try_recv().unwrap_err(),
+            oneshot::error::TryRecvError::Empty
+        );
+        drop(rejected);
+        archive.start_ready();
+        assert!(
+            !archive
+                .pending
+                .contains_key(&early.identity(archive.config.cid))
+        );
+        archive.close();
+        assert_eq!(
+            late_rejected.try_recv().unwrap_err(),
+            oneshot::error::TryRecvError::Closed
+        );
+    }
+
+    #[test]
+    fn g5_pair_uses_both_original_times_and_keeps_native_parent_separate() {
+        let (_, config, material) = late_material();
+        let block = build_at(&material, &[], 14);
+        let mut archive = Archive::new(Arc::new(config));
+        archive.prepare_normal(material);
+        archive.active = true;
+        archive.tick = 24_010_000;
+        archive.normal_clock(Some(24_010_000)).unwrap();
+        let bytes = block.encode_checked().unwrap();
+        let digest = *block.digest().unwrap().as_bytes();
+        let matching = ProposalReceiptKey {
+            epoch: 1,
+            view: 2,
+            parent_view: 0,
+            digest,
+        };
+        let isolated = ProposalReceiptKey {
+            parent_view: 1,
+            ..matching
+        };
+        let mut receivers = Vec::new();
+        let mut queue = |archive: &mut Archive, digest, parent_view| {
+            let (send, receive) = oneshot::channel();
+            let binding = archive.queue(
+                0,
+                WorkKind::Verify,
+                round(2),
+                Target::Verify {
+                    digest,
+                    parent: block.parent.into_bytes(),
+                    view: parent_view,
+                },
+                send,
+            );
+            receivers.push(receive);
+            binding
+        };
+        archive.note_proposal_header(matching, 24_002_000);
+        assert!(archive.first_received.is_empty());
+        let matching_work = queue(&mut archive, digest, 0);
+        let other_view = queue(&mut archive, digest, 1);
+        archive.accept_block(&bytes).unwrap();
+        assert!(
+            archive.pending[&matching_work.identity(archive.config.cid)]
+                .due
+                .is_none()
+        );
+        archive.note_proposal_body(digest, 24_005_000);
+        archive.start_ready();
+        assert_eq!(archive.first_received[&matching], 24_005_000);
+        assert!(!archive.first_received.contains_key(&isolated));
+        assert!(
+            archive.pending[&other_view.identity(archive.config.cid)]
+                .due
+                .is_none()
+        );
+        // A retransmission exactly at the upper time boundary cannot erase
+        // the earlier qualified receipt or grant it to another parent view.
+        archive.note_proposal_header(matching, 25_200_000);
+        archive.note_proposal_body(digest, 25_200_000);
+        assert_eq!(archive.first_received[&matching], 24_005_000);
+        assert!(
+            archive.pending[&matching_work.identity(archive.config.cid)]
+                .due
+                .is_some()
+        );
+
+        let mut bad = block;
+        bad.pre_state_root = Hash32::new([8; 32]);
+        let bad = archive
+            .accept_block(&bad.encode_checked().unwrap())
+            .unwrap();
+        archive.note_proposal_header(
+            ProposalReceiptKey {
+                digest: bad,
+                ..matching
+            },
+            24_003_000,
+        );
+        archive.note_proposal_body(bad, 24_003_000);
+        let invalid = queue(&mut archive, bad, 0);
+        archive.tick += invalid.work.duration_us;
+        archive.complete(&invalid.work).unwrap();
+        assert!(receivers[2].try_recv().unwrap().is_none());
     }
 
     #[test]
@@ -1164,9 +1408,20 @@ impl App {
         encode_outcome: impl Fn(&T) -> recovery_hooks::Outcome + Send + 'static,
     ) {
         let app = self.clone();
+        let normal_verify = kind == WorkKind::Verify
+            && recovery.is_none()
+            && self.archive.lock().unwrap().normal.is_some();
         drop(self.context.child("work").spawn(move |context| async move {
-            let value =
-                tokio::select! {biased; _=send.closed()=>return,value=wait=>value.ok().flatten()};
+            let value = tokio::select! {biased;
+                _ = send.closed() => return,
+                value = wait => match value {
+                    Ok(value) => value,
+                    // A retired pending normal Verify closes its producer.
+                    // Only an explicit deterministic verdict can return false.
+                    Err(_) if normal_verify => return,
+                    Err(_) => None,
+                },
+            };
             use recovery_hooks::RecoveryRecord as R;
             let mut evidence = Vec::new();
             if let Some((store, claim)) = &recovery {
@@ -1484,6 +1739,7 @@ impl recovery_hooks::RecoveryReconnector<Digest, PublicKey> for App {
                     complete,
                     due: None,
                     frozen_build: None,
+                    held_local: false,
                     recovery_claim: Some(recovery.clone()),
                 },
             );

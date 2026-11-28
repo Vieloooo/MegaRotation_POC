@@ -1,7 +1,8 @@
 use poc_publication_bridge::{BridgeResult, RecordDelivery};
 use poc_session_manager::{
     ActionId, ActionIntent, ActionKind, ActionReceipt, CommitRef, Manager, ManagerBinding,
-    ManagerInput, PlanOutcome, PreparedRef, ReceiptOutcome, VerifiedGenesis, VerifiedReplayInput,
+    ManagerInput, Phase, PlanOutcome, PreparedRef, ReceiptOutcome, Selection, VerifiedGenesis,
+    VerifiedReplayInput,
 };
 use poc_types::domain::*;
 use poc_viewer_gfr::{
@@ -37,6 +38,7 @@ use super::{
 };
 use crate::{
     Id, Profile, hash_parts,
+    native_application::Block,
     native_config::Resolved,
     native_network,
     native_wire::{self as p, effect, input},
@@ -194,6 +196,7 @@ struct Worker {
     pending_prepare: Option<(ActionIntent, Install)>,
     local_ready: bool,
     last_manager_time_us: u64,
+    route_clock: Option<RouteClock>,
     sample_seq: u64,
     request_seq: u64,
     steps: u64,
@@ -213,13 +216,204 @@ struct Key {
 }
 
 type Route = (u32, u32, i32);
+
+#[derive(Clone, Copy)]
+struct RouteClock {
+    tick: u64,
+    local: i64,
+    lease_end: u64,
+}
+
+impl RouteClock {
+    fn before_stop(self, tick: u64, stop: i64) -> bool {
+        tick < self.lease_end
+            && tick
+                .checked_sub(self.tick)
+                .and_then(|delta| i64::try_from(delta).ok())
+                .and_then(|delta| self.local.checked_add(delta))
+                .is_some_and(|local| local < stop)
+    }
+}
+
+struct RoutedInput {
+    envelope: p::Envelope,
+    source_step: u64,
+    source_event: u64,
+    source_head: Hash32,
+    held_at: Option<Key>,
+}
+
+impl RoutedInput {
+    fn detail(&self, source: u32) -> Value {
+        json!({
+            "src":source, "cid":self.envelope.cid, "channel":self.envelope.channel,
+            "message_id":self.envelope.message_id, "attempt":self.envelope.attempt,
+            "source_logical_step_id":self.source_step, "source_event_id":self.source_event,
+            "source_ack":self.source_head,
+            "held_at":self.held_at.map(|at| json!({"tick_us":at.tick,"wave":at.wave,"event_id":at.id})),
+        })
+    }
+}
+
+fn assigned_route(manager: &Manager, cid: Cid, local_us: u64) -> bool {
+    let state = manager.view();
+    state.program(cid).is_some_and(|program| {
+        program.selection == Selection::Selected
+            && matches!(
+                program.phase,
+                Phase::Assigned
+                    | Phase::Preparing
+                    | Phase::Ready
+                    | Phase::Entering
+                    | Phase::Running
+            )
+            && state.selected(&program.descriptor.plan.session) == Some(&program.descriptor)
+            && local_us < program.stop_us
+    })
+}
+
+fn holdable_proposal(cfg: &Resolved, envelope: &p::Envelope) -> M1Result<bool> {
+    match p::Channel::try_from(envelope.channel)? {
+        p::Channel::Vote => {
+            Ok(crate::native_replica::normal_leader_proposal(cfg, envelope)?.is_some())
+        }
+        p::Channel::Body => {
+            let Ok(body) = p::BodyPacket::decode(envelope.payload_bytes.as_slice()) else {
+                return Ok(false);
+            };
+            let (Some(p::body_packet::Kind::Push(body)), Some(p::envelope::Provenance::Body(meta))) =
+                (body.kind, &envelope.provenance)
+            else {
+                return Ok(false);
+            };
+            Ok(body.cid == cfg.cid
+                && meta.request_id == 0
+                && Block::read(cfg, &body.block_bytes)
+                    .is_ok_and(|body| meta.content_id == body.digest))
+        }
+        _ => Ok(false),
+    }
+}
+
+fn hold_original(
+    queue: &mut Vec<(Route, RoutedInput)>,
+    route: Route,
+    mut frame: RoutedInput,
+    at: Key,
+) -> M1Result<bool> {
+    if let Some((prior_route, prior)) = queue
+        .iter()
+        .find(|(_, prior)| prior.envelope.message_id == frame.envelope.message_id)
+    {
+        check(
+            *prior_route == route
+                && prior.envelope.payload_bytes == frame.envelope.payload_bytes
+                && prior.envelope.cid == frame.envelope.cid,
+            "contradictory held native message",
+        )?;
+        return Ok(false);
+    }
+    frame.held_at = Some(at);
+    queue.push((route, frame));
+    Ok(true)
+}
+
+#[derive(Clone, Copy)]
+struct RoutePeer<'a> {
+    config: Option<&'a Resolved>,
+    launched: bool,
+    terminal: bool,
+    clock: Option<RouteClock>,
+}
+
+impl<'a> From<&'a Worker> for RoutePeer<'a> {
+    fn from(worker: &'a Worker) -> Self {
+        RoutePeer {
+            config: worker.config.as_deref(),
+            launched: worker.launched,
+            terminal: worker.terminal,
+            clock: worker.route_clock,
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum RouteDecision {
+    Deliver,
+    Hold,
+    Drop(&'static str),
+}
+
+fn route_decision(
+    route: Route,
+    frame: &RoutedInput,
+    src: RoutePeer<'_>,
+    dst: RoutePeer<'_>,
+    tick: u64,
+    linked: bool,
+    assigned: bool,
+) -> M1Result<RouteDecision> {
+    let (source, dest, _) = route;
+    let envelope = &frame.envelope;
+    if !linked {
+        return Ok(RouteDecision::Drop("participation_fault"));
+    }
+    let Some(source_config) = src.config.filter(|cfg| {
+        cfg.cid == envelope.cid
+            && native_network::validate_envelope(cfg, envelope).is_ok()
+            && cfg.public_pid(envelope.src_member_id) == source
+            && cfg.public_pid(envelope.dst_member_id) == dest
+    }) else {
+        return Ok(RouteDecision::Drop("source_instance_mismatch"));
+    };
+    let destination_config = dst.config.filter(|cfg| cfg.cid == envelope.cid);
+    if destination_config.is_some_and(|cfg| {
+        native_network::validate_envelope(cfg, envelope).is_err()
+            || cfg.public_pid(envelope.dst_member_id) != dest
+    }) {
+        return Ok(RouteDecision::Drop("destination_config_mismatch"));
+    }
+    let Some(dest_config) = destination_config.filter(|_| dst.launched && !dst.terminal) else {
+        if frame.held_at.is_none()
+            && assigned
+            && !src.terminal
+            && !(dst.terminal && destination_config.is_some())
+            && holdable_proposal(source_config, envelope)?
+        {
+            return Ok(RouteDecision::Hold);
+        }
+        return Ok(RouteDecision::Drop("destination_not_installed_or_terminal"));
+    };
+    if frame.held_at.is_some() {
+        if !assigned || src.terminal {
+            return Ok(RouteDecision::Drop("held_assignment_retired"));
+        }
+        if !src
+            .clock
+            .is_some_and(|clock| clock.before_stop(tick, source_config.base.stop))
+            || !dst
+                .clock
+                .is_some_and(|clock| clock.before_stop(tick, dest_config.base.stop))
+        {
+            return Ok(RouteDecision::Drop("held_clock_or_stop"));
+        }
+    }
+    Ok(RouteDecision::Deliver)
+}
+
+#[derive(Default)]
+struct RouteAttempts {
+    last: u32,
+    held: bool,
+}
+
 enum Event {
     Actions(u32),
     ApplyRecords(u32, Arc<[(u64, RecordDelivery)]>),
     Grant(u32, p::input::Kind),
     Clock(u32, u64),
     Timer(u32, p::Timer),
-    Deliver(Route, p::Envelope),
+    Deliver(Route, RoutedInput),
     Publish(u32, ActionId, BridgeResult),
     Finalize(Submitted),
     CutoffRetire(u32),
@@ -283,7 +477,8 @@ struct Hub {
     events: BTreeMap<Key, Event>,
     timers: BTreeMap<(u32, u64), p::Timer>,
     routes: BTreeMap<Route, (u64, usize)>,
-    attempts: BTreeMap<Vec<u8>, u32>,
+    held_routes: BTreeMap<u32, Vec<(Route, RoutedInput)>>,
+    attempts: BTreeMap<Vec<u8>, RouteAttempts>,
     scheduled_work: BTreeSet<(u32, Vec<u8>)>,
     history: Vec<AnchorStep>,
     publication_pending: bool,
@@ -369,6 +564,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         events: BTreeMap::new(),
         timers: BTreeMap::new(),
         routes: BTreeMap::new(),
+        held_routes: BTreeMap::new(),
         attempts: BTreeMap::new(),
         scheduled_work: BTreeSet::new(),
         history: Vec::new(),
@@ -583,6 +779,7 @@ impl Hub {
                 pending_prepare: None,
                 local_ready: false,
                 last_manager_time_us: 0,
+                route_clock: None,
                 sample_seq: 0,
                 request_seq: 0,
                 steps: 0,
@@ -848,6 +1045,7 @@ impl Hub {
                         let next = worker.next_config.take().ok_or_else(|| problem("Force successor config missing"))?;
                         check(worker.terminal && next.cid == *cid.as_bytes(), "Force install before worker terminal or wrong cid")?;
                         worker.config = Some(next);
+                        worker.route_clock = None;
                         worker.regional = Regional::default();
                         worker.terminal = false;
                         worker.local_stop_ack = None;
@@ -1068,6 +1266,17 @@ impl Hub {
         )?;
         worker.steps += 1;
         let runtime: Vec<Value> = serde_json::from_slice(&ack.runtime_events_json)?;
+        if let Some(clock) = runtime.iter().find(|row| row["caller"] == "manager/clock") {
+            let snapshot = &clock["snapshot"];
+            worker.route_clock = snapshot["local_time_us"]
+                .as_i64()
+                .zip(snapshot["lease_end_tick_us"].as_u64())
+                .map(|(local, lease_end)| RouteClock {
+                    tick: self.now.tick,
+                    local,
+                    lease_end,
+                });
+        }
         if let Some(now) = runtime.iter().find_map(|row| {
             (row["caller"] == "manager/clock")
                 .then(|| row["snapshot"]["local_time_us"].as_u64())
@@ -1189,6 +1398,7 @@ impl Hub {
         )?;
         self.commit_manager(node, ManagerInput::PreparationCompleted(prepared))?;
         self.commit_manager(node, ManagerInput::Schedule(descriptor.plan.session))?;
+        self.release_held_routes(node, cid)?;
         self.schedule(self.now.tick, Event::Actions(node))
     }
 
@@ -1357,10 +1567,10 @@ impl Hub {
             .entry(envelope.message_id.clone())
             .or_default();
         check(
-            *expected + 1 == envelope.attempt,
+            expected.last.checked_add(1) == Some(envelope.attempt),
             "M1 envelope attempt replay",
         )?;
-        *expected = envelope.attempt;
+        expected.last = envelope.attempt;
         let dest = cfg.public_pid(envelope.dst_member_id);
         let key = (node, dest, envelope.channel);
         let (prior, queued) = self.routes.entry(key).or_default();
@@ -1373,7 +1583,123 @@ impl Hub {
             "dest": dest, "message_id": envelope.message_id, "attempt": envelope.attempt,
             "channel": envelope.channel, "due_tick_us": due, "logical_step_id": ack.logical_step_id,
         }))?;
-        self.schedule(due, Event::Deliver(key, envelope))
+        self.schedule(
+            due,
+            Event::Deliver(
+                key,
+                RoutedInput {
+                    envelope,
+                    source_step: ack.logical_step_id,
+                    source_event: ack.event_id,
+                    source_head: root_hash(ack)?,
+                    held_at: None,
+                },
+            ),
+        )
+    }
+
+    fn finish_route(&mut self, route: Route) -> M1Result<()> {
+        let pending = &mut self
+            .routes
+            .get_mut(&route)
+            .ok_or_else(|| problem("M1 pending route not found"))?
+            .1;
+        *pending = pending
+            .checked_sub(1)
+            .ok_or_else(|| problem("M1 route already finished"))?;
+        Ok(())
+    }
+
+    fn release_held_routes(&mut self, node: u32, cid: Cid) -> M1Result<()> {
+        let Some(held) = self.held_routes.remove(&node) else {
+            return Ok(());
+        };
+        for (route, frame) in held {
+            if frame.envelope.cid == cid.as_bytes() {
+                self.schedule(self.now.tick, Event::Deliver(route, frame))?;
+            } else {
+                let worker = &self.workers[node as usize];
+                let previous = Cid::new(Hash32::new(id32(&frame.envelope.cid)?));
+                if assigned_route(&worker.manager, previous, worker.last_manager_time_us) {
+                    self.held_routes
+                        .entry(node)
+                        .or_default()
+                        .push((route, frame));
+                } else {
+                    self.finish_route(route)?;
+                    let mut detail = frame.detail(route.0);
+                    detail["reason"] = json!("held_assignment_retired");
+                    self.log("NetworkWithheld", Some(node), detail)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn deliver_route(&mut self, route: Route, frame: RoutedInput) -> M1Result<()> {
+        let (source, dest, _) = route;
+        let src = &self.workers[source as usize];
+        let dst = &self.workers[dest as usize];
+        let mut detail = frame.detail(source);
+        if src.offline || dst.offline {
+            self.finish_route(route)?;
+            return self.log("NetworkDroppedOffline", Some(dest), detail);
+        }
+        let cid = Cid::new(Hash32::new(id32(&frame.envelope.cid)?));
+        let assignment = assigned_route(&dst.manager, cid, dst.last_manager_time_us);
+        // Production controls only completion of a Propose. This is an
+        // already-admitted sender Ack, subject to the ordinary link faults.
+        let linked = self.suite.as_ref().is_none_or(|suite| {
+            suite.faults.participates(src.pid) && suite.faults.participates(dst.pid)
+        });
+        if linked && frame.held_at.is_none() && self.attempts[&frame.envelope.message_id].held {
+            self.finish_route(route)?;
+            return self.log("NetworkHeldDuplicate", Some(dest), detail);
+        }
+        match route_decision(
+            route,
+            &frame,
+            src.into(),
+            dst.into(),
+            self.now.tick,
+            linked,
+            assignment,
+        )? {
+            RouteDecision::Hold => {
+                let message_id = frame.envelope.message_id.clone();
+                let queue = self.held_routes.entry(dest).or_default();
+                let held = hold_original(queue, route, frame, self.now)?;
+                if held {
+                    self.attempts
+                        .get_mut(&message_id)
+                        .expect("admitted native message")
+                        .held = true;
+                } else {
+                    self.finish_route(route)?;
+                }
+                self.log(
+                    if held {
+                        "NetworkHeldForInstall"
+                    } else {
+                        "NetworkHeldDuplicate"
+                    },
+                    Some(dest),
+                    detail,
+                )
+            }
+            RouteDecision::Drop(reason) => {
+                self.finish_route(route)?;
+                detail["reason"] = json!(reason);
+                self.log("NetworkWithheld", Some(dest), detail)
+            }
+            RouteDecision::Deliver => {
+                self.finish_route(route)?;
+                self.log("NetworkDelivered", Some(dest), detail)?;
+                self.grant(dest, input::Kind::Deliver(frame.envelope))
+                    .await?;
+                Ok(())
+            }
+        }
     }
 
     fn maybe_publish(&mut self, node: u32, ack: &p::Ack) -> M1Result<()> {
@@ -1975,29 +2301,8 @@ impl Hub {
                         self.grant(node, input::Kind::TimerFired(timer)).await?;
                     }
                 }
-                Event::Deliver(key, envelope) => {
-                    let route = self
-                        .routes
-                        .get_mut(&key)
-                        .ok_or_else(|| problem("M1 pending route not found"))?;
-                    route.1 -= 1;
-                    if self.workers[key.1 as usize].offline || self.workers[key.0 as usize].offline {
-                        self.log("NetworkDroppedOffline", Some(key.1), json!({"src":key.0,"message_id":envelope.message_id}))?;
-                        continue;
-                    }
-                    if let Some(suite) = &self.suite {
-                        let dst = &self.workers[key.1 as usize];
-                        let src = &self.workers[key.0 as usize];
-                        if !suite.faults.participates(src.pid) || !suite.faults.participates(dst.pid)
-                            || dst.terminal || dst.config.as_ref().is_none_or(|cfg| envelope.cid != cfg.cid) {
-                            self.log("NetworkWithheld", Some(key.1), json!({"src":key.0,"message_id":envelope.message_id}))?;
-                            continue;
-                        }
-                    }
-                    self.log("NetworkDelivered", Some(key.1), json!({
-                        "src": key.0, "channel": key.2, "message_id": envelope.message_id, "attempt": envelope.attempt,
-                    }))?;
-                    self.grant(key.1, input::Kind::Deliver(envelope)).await?;
+                Event::Deliver(route, frame) => {
+                    self.deliver_route(route, frame).await?;
                 }
                 Event::Publish(node, action, result) => {
                     if let Some(suite) = &self.suite && (!suite.faults.publish(self.workers[node as usize].pid.region())
@@ -3393,6 +3698,213 @@ mod g4_tests {
     use super::*;
     use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
     use commonware_codec::Encode;
+
+    #[test]
+    fn g5_route_preserves_only_the_original_assignment_bound_obligation() {
+        let inputs = PublicInputs::fixture().unwrap();
+        let plans = inputs.plans().unwrap();
+        let genesis = &inputs.genesis.anchor;
+        let PlanOutcome::Ready(plan) = plans.resolve(
+            &PlanInput {
+                cause: BoundaryCause::Genesis,
+                session: SessionId { beta: 0, r: 0 },
+                source_region: None,
+                window: Window {
+                    h_min: 1,
+                    h_max: 10,
+                },
+                reference_block: genesis.block.clone(),
+            },
+            &Reference(genesis),
+        ) else {
+            panic!("fixture genesis plan");
+        };
+        let descriptor = plans.descriptor(&plan, genesis).unwrap();
+        let cid = descriptor.cid;
+        let cfg = Arc::new(Resolved::normal(&plans, &descriptor).unwrap());
+        let manager = Manager::new(
+            ManagerBinding {
+                manager_id: Hash32::new([1; 32]),
+                worker: Pid::new(1).unwrap(),
+                public_config: inputs.config.reference().unwrap(),
+                gfr_source: Hash32::new([2; 32]),
+                preparation_version: 1,
+            },
+            inputs.config.clone(),
+            VerifiedGenesis {
+                descriptor: descriptor.clone(),
+                source_ref: Hash32::new([3; 32]),
+            },
+        )
+        .unwrap();
+        let material = ReadyMaterial::prepare(
+            inputs.clone(),
+            &Install {
+                descriptor,
+                execution: inputs.genesis,
+                history: vec![],
+                prepared_at_us: 13 * SECOND,
+                projected_l1_lag_us: None,
+                plan_basis: None,
+                resume_cut: None,
+                resume_cut_digest: None,
+            },
+            Pid::new(0).unwrap(),
+        )
+        .unwrap();
+        let body = build_at(&material, &[], 1);
+        let cid_bytes = cfg.cid.to_vec();
+        let digest = body.digest().unwrap();
+        let body = p::BodyPacket {
+            kind: Some(p::body_packet::Kind::Push(p::BodyPush {
+                cid: cid_bytes,
+                block_bytes: body.encode_checked().unwrap(),
+            })),
+        };
+        let envelope = native_network::PacketFactory::new(cfg.clone(), 0)
+            .packet(
+                1,
+                p::Channel::Body,
+                body.encode_to_vec(),
+                false,
+                Some(p::envelope::Provenance::Body(p::BodyProvenance {
+                    content_id: digest.into_bytes().to_vec(),
+                    request_id: 0,
+                })),
+            )
+            .unwrap();
+        let frame = |envelope| RoutedInput {
+            envelope,
+            source_step: 17,
+            source_event: 19,
+            source_head: Hash32::new([4; 32]),
+            held_at: None,
+        };
+        let route = (0, 1, p::Channel::Body as i32);
+        let clock = Some(RouteClock {
+            tick: 11 * SECOND,
+            local: 11 * SECOND as i64,
+            lease_end: 12 * SECOND,
+        });
+        let src = RoutePeer {
+            config: Some(&cfg),
+            launched: true,
+            terminal: false,
+            clock,
+        };
+        let missing = RoutePeer {
+            config: None,
+            launched: false,
+            terminal: false,
+            clock: None,
+        };
+        let installed = RoutePeer {
+            config: Some(&cfg),
+            launched: true,
+            terminal: false,
+            clock,
+        };
+        let due = Key {
+            tick: 11_005_000,
+            wave: 0,
+            tie: [0; 32],
+            id: 20,
+        };
+        let assignment = assigned_route(&manager, cid, due.tick);
+        assert!(assignment);
+        assert!(!assigned_route(
+            &manager,
+            Cid::new(Hash32::new([5; 32])),
+            due.tick
+        ));
+        assert!(!assigned_route(&manager, cid, cfg.base.stop as u64));
+        let original = frame(envelope.clone());
+        assert_eq!(
+            route_decision(route, &original, src, missing, due.tick, true, assignment).unwrap(),
+            RouteDecision::Hold
+        );
+        assert!(matches!(
+            route_decision(route, &original, src, missing, due.tick, true, false).unwrap(),
+            RouteDecision::Drop(_)
+        ));
+
+        let mut queue = vec![];
+        assert!(hold_original(&mut queue, route, original, due).unwrap());
+        let mut duplicate = envelope.clone();
+        duplicate.attempt += 1;
+        assert!(!hold_original(&mut queue, route, frame(duplicate), due).unwrap());
+        let mut conflicting = envelope.clone();
+        conflicting.payload_bytes.push(0);
+        assert!(hold_original(&mut queue, route, frame(conflicting), due).is_err());
+        assert_eq!(queue.len(), 1);
+        let (released_route, retained) = queue.pop().unwrap();
+        assert_eq!(released_route, route);
+        assert_eq!(retained.held_at, Some(due));
+        assert_eq!(retained.source_step, 17);
+        assert_eq!(retained.source_event, 19);
+        assert_eq!(retained.envelope.encode_to_vec(), envelope.encode_to_vec());
+        assert!(queue.is_empty());
+        let tick = due.tick + 10_000;
+        assert_eq!(
+            route_decision(route, &retained, src, installed, tick, true, assignment).unwrap(),
+            RouteDecision::Deliver
+        );
+        let mut wrong_config = (*cfg).clone();
+        wrong_config.run_id = [5; 32];
+        for (destination, linked) in [
+            (
+                RoutePeer {
+                    terminal: true,
+                    ..installed
+                },
+                true,
+            ),
+            (
+                RoutePeer {
+                    clock: None,
+                    ..installed
+                },
+                true,
+            ),
+            (
+                RoutePeer {
+                    clock: Some(RouteClock {
+                        tick,
+                        local: cfg.base.stop,
+                        lease_end: tick + 1,
+                    }),
+                    ..installed
+                },
+                true,
+            ),
+            (
+                RoutePeer {
+                    clock: Some(RouteClock {
+                        tick,
+                        local: 11 * SECOND as i64,
+                        lease_end: tick,
+                    }),
+                    ..installed
+                },
+                true,
+            ),
+            (
+                RoutePeer {
+                    config: Some(&wrong_config),
+                    ..installed
+                },
+                true,
+            ),
+            (missing, true),
+            (installed, false),
+        ] {
+            assert!(matches!(
+                route_decision(route, &retained, src, destination, tick, linked, assignment)
+                    .unwrap(),
+                RouteDecision::Drop(_)
+            ));
+        }
+    }
 
     #[test]
     fn g4_committed_ancestor_uses_covering_tip_final_and_result_ref() {

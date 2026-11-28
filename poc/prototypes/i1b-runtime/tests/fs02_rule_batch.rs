@@ -8,9 +8,10 @@ use std::{
 
 use commonware_cryptography::ed25519::PrivateKey;
 use poc_native_runtime::m1_smoke::force_suite::types;
-use poc_types::domain::{Pid, RegionId, RegistryRecord};
+use poc_types::domain::{Hash32, Pid, RegionId, RegistryRecord};
 use serde::{Deserialize, Serialize, de};
 use serde_json::{Value, value::RawValue};
+use sha2::{Digest, Sha256};
 
 // The component modules are private in the library. Compile their production
 // sources in this test crate and use the library's shared DTOs.
@@ -37,8 +38,31 @@ use types::{FileRef, ProbeReply, SubmissionBudget};
 #[serde(deny_unknown_fields)]
 struct CaseInput<'a> {
     case_id: String,
+    #[serde(
+        default = "default_fixture_order",
+        deserialize_with = "deserialize_fixture_order"
+    )]
+    fixture_order: [u8; 3],
     #[serde(borrow)]
     events: Vec<&'a RawValue>,
+}
+
+fn default_fixture_order() -> [u8; 3] {
+    [0, 1, 2]
+}
+
+fn deserialize_fixture_order<'de, D: de::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[u8; 3], D::Error> {
+    let order = <[u8; 3]>::deserialize(deserializer)?;
+    let mut sorted = order;
+    sorted.sort_unstable();
+    if sorted != default_fixture_order() {
+        return Err(de::Error::custom(
+            "fixture_order must be a permutation of [0, 1, 2]",
+        ));
+    }
+    Ok(order)
 }
 
 #[derive(Deserialize)]
@@ -158,6 +182,7 @@ impl EventInput {
         state: &State,
         registry: &RegistryRecord,
         keys: &[PrivateKey; 15],
+        fixture_order: [u8; 3],
     ) -> Result<(Event, Option<u64>), Box<dyn Error>> {
         match self {
             Self::Probe {
@@ -200,6 +225,19 @@ impl EventInput {
                 let delivered = envelope(seq, tick_us, Some(signer), raw.clone());
                 let (mut observation, mut resolved) =
                     observation_parts(delivered, signer, q, theta_us, lease_end_us, incumbent);
+                if fixture_order != default_fixture_order() {
+                    let (history_hash, basis) = resolved
+                        .history
+                        .as_mut()
+                        .expect("observation fixture includes policy history");
+                    basis.order = fixture_order;
+                    *history_hash = Hash32::new(Sha256::digest(serde_json::to_vec(basis)?).into());
+                    let sha256 = poc_types::hex(history_hash.as_bytes());
+                    observation.history_policy_ref = FileRef {
+                        path: format!("fixture-history-policy/{sha256}.json"),
+                        sha256,
+                    };
+                }
                 if !prefix_complete {
                     observation.espresso_verified = None;
                 }
@@ -306,7 +344,14 @@ fn run_rule_batch() -> Result<(), Box<dyn Error>> {
             let input: EventInput =
                 serde_json::from_str(raw.get()).map_err(|err| at_event(&err))?;
             let (event, round) = input
-                .into_event(raw, step_index, &state, &registry, &keys)
+                .into_event(
+                    raw,
+                    step_index,
+                    &state,
+                    &registry,
+                    &keys,
+                    case.fixture_order,
+                )
                 .map_err(|err| at_event(&err))?;
             summary.step_calls += 1;
             let step = state
