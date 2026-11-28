@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T23:27 巡检：h14首断点确认，G4待原运行封包
+
+原FS01只读诊断正常completed，data报告SHA55c6dce71cf7d5fe09d2a95ad1b0ef3c1f9ae56224568ccc2ab8265149031970。原件/源码确认B24.001被regular分配[11,20]、24.0025 leader Enter，首work24.0075仍取h11并返回Invalid，无body/Sign/Send；当时localslot应14。24.250生产gate仅挡25.5205后续work，当前核对无已形成h14/Final被清掉证据。不得把本地slot窗误称公共Expire；实际B零贡献Force取h1/r1可合法，但K3关键覆盖未命中。
+
+根G4合同已按Session/v10原规则与具体4条接缝冻结：Build开始时钟选slot并固定work；由验证父状态按现有Merge/metadata/DEP补虚拟前态；物理链按digest严格递增并验真实祖先/状态；完整交付不再假设数值+1。不得只改为h14、伪造padding physical/Final、绕clock/lease/terminal或改fault追覆盖。native_application.rs路径明确归原FS01，其他profile/hub原owner内，core规则/bridge/submodule不改。当前sourcelease仍live，故只待派、未resume代码任务，105f仍b431/clean。
+
+实际K3未sealed，现场tail seq44105/τ44.501；移动G h29但首次冻结H*=20不漂移，D原件已至h7（37.500250/37.510250），后续排空仍按原case。原batch b16[2,3]/b17[4,5]，input/cursor就绪到release54/95ms仅为两段实测，不推全40s服务通过。所有其他case不自启。
+
+FS04公共prefix准备组件9f2a883d9b4f9f9458fa5bc8ad1ea4c3fe6e41da独立窄复核接受，5unit组/23来源向量过，Tester正收口。修正选cut后后续RESUME不反向否定冻结prefix，marker bool/float不能冒充int；真实K3仍等sealed整体证据。trace摘要不足重算完整H3 record digest、无独立wave原件时仅做类型/hash绑定等能力限制明确保留，不凭此新建框架。
+
+当前FS05实跑和FS04准备两活跃，FS01正常完成后等sourcelease，未超五。Ultra保存设置/standard-default续派ACK沿已有核验，内部6.2角色effort；紧凑wait_threads6s超时后原生状态/cursor成功，heartbeat存在/持续180s，monitor.enabled=true。无须HALT，正式F1仍未过。
+
 ## 2026-11-28T23:15 巡检：首条真实K3与关键覆盖分歧
 
 G3 b431a1e815967582a464a2898a055995e93c708a独立窄复核接受、10pair/1reader fixture与构建通过。binary438f0748b8f9133f28287b869b626fa575d8f1f0f03cde51fb1faa99c8c45491、recipeJSON bdaa9b09…、19依赖211c94d7…协调直接复算，105f HEAD精确b431且clean。原FS05正常completed上下文续派实际K3，合同fs05-g3-live-k3.md，新turn01a2229c-cf15-71b3-81e3-37077d2620c7，数据fs05/live-b431a1e/k3-001；同一程序/原输入、无新case协议，105f仅只读SUT输入并持lease，重锁一次一SUT。

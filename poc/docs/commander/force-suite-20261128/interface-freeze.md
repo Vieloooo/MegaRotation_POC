@@ -47,3 +47,7 @@ G2代码642已获窄验收但无实跑。根g3-pair-reader-handoff.md将已执�
 ## G3真实K3执行与前缀检查（2026-11-28）
 
 G3 codeb431/binary438已窄验收，原FS05按fs05-g3-live-k3.md只读使用105f caller执行首条实际K3，105f保持b431/clean source lease。FS04复用959已验helper，按fs04-g3-k3-prefix-handoff.md并行来源/完整prefix准备，原始新包未sealed不验尾段。实际发现未有B h14，Force沿用h1/r1，属于关键覆盖未命中、不能改实际状态或直接当错选区；原FS01仅按fs01-k3-h14-triage.md只读诊断，数据盘输出，不写caller源码/HEAD/文档、不编译/另起SUT，不改故障追覆盖。
+
+## G4待租约解除的迟入修订（2026-11-28）
+
+只读triage确认24.0075首Build错误取h11，先于24.250 production cut；修订必须同时覆盖slot(c_start)、虚拟padding执行前态、digest物理祖先和完整交付，不伪造中间physical或Final，不改故障时刻。根g4-late-entry-physical-gap.md仅在FS05当前执行/封包结束且sourcehold明确释放后派原FS01实施；新增明确owner为native_application.rs及原profile/hub必要适配，未派代码任务、当前105f仍b431。公共Merge/metadata/bridge规则与子模块保持，不把G4扩成全系统恢复。
