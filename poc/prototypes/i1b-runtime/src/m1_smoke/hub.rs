@@ -225,6 +225,14 @@ struct RouteClock {
 }
 
 impl RouteClock {
+    fn from_snapshot(tick: u64, snapshot: &Value) -> Option<Self> {
+        Some(Self {
+            tick,
+            local: snapshot["local_time_us"].as_i64()?,
+            lease_end: snapshot["lease_end_tick_us"].as_u64()?,
+        })
+    }
+
     fn before_stop(self, tick: u64, stop: i64) -> bool {
         tick < self.lease_end
             && tick
@@ -244,6 +252,16 @@ struct RoutedInput {
 }
 
 impl RoutedInput {
+    fn from_sender_ack(envelope: p::Envelope, ack: &p::Ack) -> M1Result<Self> {
+        Ok(Self {
+            envelope,
+            source_step: ack.logical_step_id,
+            source_event: ack.event_id,
+            source_head: root_hash(ack)?,
+            held_at: None,
+        })
+    }
+
     fn detail(&self, source: u32) -> Value {
         json!({
             "src":source, "cid":self.envelope.cid, "channel":self.envelope.channel,
@@ -253,6 +271,42 @@ impl RoutedInput {
             "held_at":self.held_at.map(|at| json!({"tick_us":at.tick,"wave":at.wave,"event_id":at.id})),
         })
     }
+
+    fn into_deliver(self) -> input::Kind {
+        input::Kind::Deliver(self.envelope)
+    }
+}
+
+type RouteQueue = Vec<(Route, RoutedInput)>;
+type HeldRoutes = BTreeMap<u32, RouteQueue>;
+
+fn take_ready_routes(
+    routes: &mut HeldRoutes,
+    node: u32,
+    manager: &Manager,
+    prepared: &PreparedRef,
+) -> Option<(Vec<Event>, RouteQueue)> {
+    let view = manager.view();
+    let installed = view.program(prepared.cid)?;
+    if view.binding().worker != prepared.worker
+        || u32::from(prepared.worker.get()) != node
+        || !matches!(installed.phase, Phase::Ready | Phase::Entering)
+        || installed.prepared.as_ref() != Some(prepared)
+        || view.scheduled(&installed.descriptor.plan.session) != Some(prepared.cid)
+    {
+        return None;
+    }
+    let frames = routes.remove(&node)?;
+    let mut deliveries = Vec::new();
+    let mut other = Vec::new();
+    for (route, frame) in frames {
+        if frame.envelope.cid == prepared.cid.as_bytes() {
+            deliveries.push(Event::Deliver(route, frame));
+        } else {
+            other.push((route, frame));
+        }
+    }
+    Some((deliveries, other))
 }
 
 fn assigned_route(manager: &Manager, cid: Cid, local_us: u64) -> bool {
@@ -477,7 +531,7 @@ struct Hub {
     events: BTreeMap<Key, Event>,
     timers: BTreeMap<(u32, u64), p::Timer>,
     routes: BTreeMap<Route, (u64, usize)>,
-    held_routes: BTreeMap<u32, Vec<(Route, RoutedInput)>>,
+    held_routes: HeldRoutes,
     attempts: BTreeMap<Vec<u8>, RouteAttempts>,
     scheduled_work: BTreeSet<(u32, Vec<u8>)>,
     history: Vec<AnchorStep>,
@@ -1268,14 +1322,7 @@ impl Hub {
         let runtime: Vec<Value> = serde_json::from_slice(&ack.runtime_events_json)?;
         if let Some(clock) = runtime.iter().find(|row| row["caller"] == "manager/clock") {
             let snapshot = &clock["snapshot"];
-            worker.route_clock = snapshot["local_time_us"]
-                .as_i64()
-                .zip(snapshot["lease_end_tick_us"].as_u64())
-                .map(|(local, lease_end)| RouteClock {
-                    tick: self.now.tick,
-                    local,
-                    lease_end,
-                });
+            worker.route_clock = RouteClock::from_snapshot(self.now.tick, snapshot);
         }
         if let Some(now) = runtime.iter().find_map(|row| {
             (row["caller"] == "manager/clock")
@@ -1359,46 +1406,19 @@ impl Hub {
         install: Install,
         ack: &p::Ack,
     ) -> M1Result<()> {
-        let descriptor = install.descriptor;
-        require_lifecycle(ack, descriptor.cid, "prepared")?;
-        let ActionKind::Prepare {
-            cid,
-            instance_ref,
-            anchor,
-            provenance_ref,
-            validation_version,
-        } = pending.kind
-        else {
-            return Err(problem("wrong pending M1 Prepare action"));
-        };
-        let execution_bytes = install.execution.encode_checked()?;
-        let execution_ref = Hash32::new(hash_parts(
-            b"PoC/M1/verified-execution/v1",
-            &[&execution_bytes, &ack.durable_step_hash],
-        ));
-        let prepared = PreparedRef {
-            prepare_action: pending.id,
-            worker: self.workers[node as usize].pid,
-            cid,
-            instance_ref,
-            anchor,
-            config_ref: descriptor.plan.config_ref,
-            validation_version,
-            execution_ref,
-            provenance_ref,
-        };
+        let prepared = prepared_from_ack(self.workers[node as usize].pid, &pending, &install, ack)?;
         self.log(
             "Ready",
             Some(node),
             json!({
-                "cid": cid, "action": action_id(pending.id), "anchor": prepared.anchor,
-                "state_root": install.execution.state.root()?, "execution_ref": execution_ref,
+                "cid": prepared.cid, "action": action_id(pending.id), "anchor": prepared.anchor,
+                "state_root": install.execution.state.root()?, "execution_ref": prepared.execution_ref,
                 "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
             }),
         )?;
-        self.commit_manager(node, ManagerInput::PreparationCompleted(prepared))?;
-        self.commit_manager(node, ManagerInput::Schedule(descriptor.plan.session))?;
-        self.release_held_routes(node, cid)?;
+        self.commit_manager(node, ManagerInput::PreparationCompleted(prepared.clone()))?;
+        self.commit_manager(node, ManagerInput::Schedule(install.descriptor.plan.session))?;
+        self.release_held_routes(node, &prepared)?;
         self.schedule(self.now.tick, Event::Actions(node))
     }
 
@@ -1585,16 +1605,7 @@ impl Hub {
         }))?;
         self.schedule(
             due,
-            Event::Deliver(
-                key,
-                RoutedInput {
-                    envelope,
-                    source_step: ack.logical_step_id,
-                    source_event: ack.event_id,
-                    source_head: root_hash(ack)?,
-                    held_at: None,
-                },
-            ),
+            Event::Deliver(key, RoutedInput::from_sender_ack(envelope, ack)?),
         )
     }
 
@@ -1610,27 +1621,29 @@ impl Hub {
         Ok(())
     }
 
-    fn release_held_routes(&mut self, node: u32, cid: Cid) -> M1Result<()> {
-        let Some(held) = self.held_routes.remove(&node) else {
+    fn release_held_routes(&mut self, node: u32, prepared: &PreparedRef) -> M1Result<()> {
+        let manager = &self.workers[node as usize].manager;
+        let Some((events, other)) =
+            take_ready_routes(&mut self.held_routes, node, manager, prepared)
+        else {
             return Ok(());
         };
-        for (route, frame) in held {
-            if frame.envelope.cid == cid.as_bytes() {
-                self.schedule(self.now.tick, Event::Deliver(route, frame))?;
+        for event in events {
+            self.schedule(self.now.tick, event)?;
+        }
+        for (route, frame) in other {
+            let worker = &self.workers[node as usize];
+            let previous = Cid::new(Hash32::new(id32(&frame.envelope.cid)?));
+            if assigned_route(&worker.manager, previous, worker.last_manager_time_us) {
+                self.held_routes
+                    .entry(node)
+                    .or_default()
+                    .push((route, frame));
             } else {
-                let worker = &self.workers[node as usize];
-                let previous = Cid::new(Hash32::new(id32(&frame.envelope.cid)?));
-                if assigned_route(&worker.manager, previous, worker.last_manager_time_us) {
-                    self.held_routes
-                        .entry(node)
-                        .or_default()
-                        .push((route, frame));
-                } else {
-                    self.finish_route(route)?;
-                    let mut detail = frame.detail(route.0);
-                    detail["reason"] = json!("held_assignment_retired");
-                    self.log("NetworkWithheld", Some(node), detail)?;
-                }
+                self.finish_route(route)?;
+                let mut detail = frame.detail(route.0);
+                detail["reason"] = json!("held_assignment_retired");
+                self.log("NetworkWithheld", Some(node), detail)?;
             }
         }
         Ok(())
@@ -1695,8 +1708,7 @@ impl Hub {
             RouteDecision::Deliver => {
                 self.finish_route(route)?;
                 self.log("NetworkDelivered", Some(dest), detail)?;
-                self.grant(dest, input::Kind::Deliver(frame.envelope))
-                    .await?;
+                self.grant(dest, frame.into_deliver()).await?;
                 Ok(())
             }
         }
@@ -3693,6 +3705,51 @@ fn require_lifecycle(ack: &p::Ack, cid: Cid, event: &str) -> M1Result<()> {
     )).count() == 1, format!("missing committed {event} lifecycle effect"))
 }
 
+fn prepared_from_ack(
+    worker: Pid,
+    pending: &ActionIntent,
+    install: &Install,
+    ack: &p::Ack,
+) -> M1Result<PreparedRef> {
+    let descriptor = &install.descriptor;
+    require_lifecycle(ack, descriptor.cid, "prepared")?;
+    let ActionKind::Prepare {
+        cid,
+        instance_ref,
+        anchor,
+        provenance_ref,
+        validation_version,
+    } = &pending.kind
+    else {
+        return Err(problem("wrong pending M1 Prepare action"));
+    };
+    check(
+        *cid == descriptor.cid
+            && ack.binding.as_ref().is_some_and(|binding| {
+                binding.worker_id == u32::from(worker.get())
+                    && binding.member_id == u32::from(worker.member().get())
+            }),
+        "prepared Ack does not bind the installed program and worker",
+    )?;
+    let execution_bytes = install.execution.encode_checked()?;
+    let root = root_hash(ack)?;
+    let execution_ref = Hash32::new(hash_parts(
+        b"PoC/M1/verified-execution/v1",
+        &[&execution_bytes, root.as_bytes()],
+    ));
+    Ok(PreparedRef {
+        prepare_action: pending.id,
+        worker,
+        cid: *cid,
+        instance_ref: *instance_ref,
+        anchor: anchor.clone(),
+        config_ref: descriptor.plan.config_ref,
+        validation_version: *validation_version,
+        execution_ref,
+        provenance_ref: *provenance_ref,
+    })
+}
+
 #[cfg(test)]
 mod g4_tests {
     use super::*;
@@ -3700,11 +3757,261 @@ mod g4_tests {
     use commonware_codec::Encode;
 
     #[test]
-    fn g5_route_preserves_only_the_original_assignment_bound_obligation() {
+    fn g5_ready_releases_original_route_to_first_real_worker_ingress() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(g5_ready_release)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn g5_ready_release() {
+        use crate::native_replica::tests::{G5Peer, leader_ack};
+        let (inputs, config, mut manager, mut install) = g5_route_fixture();
+        let cid = install.descriptor.cid;
+        let root = (0..u64::MAX)
+            .map(|i| {
+                std::env::temp_dir().join(format!("g5-ready-release-{}-{i}", std::process::id()))
+            })
+            .find(|path| fs::create_dir(path).is_ok())
+            .unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let leader_root = root.join("leader");
+        let follower_root = root.join("follower");
+        let manager_root = root.join("manager");
+        fs::create_dir(&leader_root).unwrap();
+        fs::create_dir(&manager_root).unwrap();
+
+        let leader_material =
+            ReadyMaterial::prepare(inputs.clone(), &install, Pid::new(0).unwrap()).unwrap();
+        let sent = leader_ack(&leader_root, config.clone(), leader_material, 11 * SECOND);
+        let originals = sent
+            .effects
+            .iter()
+            .filter_map(|effect| match &effect.kind {
+                Some(effect::Kind::Send(frame))
+                    if frame.dst_member_id == 1
+                        && matches!(
+                            p::Channel::try_from(frame.channel),
+                            Ok(p::Channel::Body | p::Channel::Vote)
+                        ) =>
+                {
+                    Some((frame.message_id.clone(), frame.clone()))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(originals.len(), 2);
+        let clock = |ack: &p::Ack| {
+            let rows: Vec<Value> = serde_json::from_slice(&ack.runtime_events_json).unwrap();
+            let snapshot = &rows
+                .iter()
+                .find(|row| row["caller"] == "manager/clock")
+                .unwrap()["snapshot"];
+            RouteClock::from_snapshot(snapshot["tick_us"].as_u64().unwrap(), snapshot).unwrap()
+        };
+        let source = RoutePeer {
+            config: Some(&config),
+            launched: true,
+            terminal: false,
+            clock: Some(clock(&sent)),
+        };
+        let missing = RoutePeer {
+            config: None,
+            launched: false,
+            terminal: false,
+            clock: None,
+        };
+        let due = Key {
+            tick: 11_012_000,
+            wave: 0,
+            tie: [0; 32],
+            id: 10,
+        };
+        let dest = 1;
+        let mut held = HeldRoutes::new();
+        for envelope in originals.values() {
+            let route = (0, dest, envelope.channel);
+            let frame = RoutedInput::from_sender_ack(envelope.clone(), &sent).unwrap();
+            let assigned = assigned_route(&manager, cid, due.tick);
+            assert_eq!(
+                route_decision(route, &frame, source, missing, due.tick, true, assigned).unwrap(),
+                RouteDecision::Hold
+            );
+            assert!(hold_original(held.entry(dest).or_default(), route, frame, due).unwrap());
+        }
+        assert!(!follower_root.exists());
+
+        let commit = |manager: &mut Manager, local_time, input| {
+            let PlanOutcome::Planned(delta) = manager.plan(input, local_time).unwrap() else {
+                panic!("expected actual Manager decision")
+            };
+            let bytes = format!("{:?}", delta.cause()).into_bytes();
+            durable_file(
+                &manager_root.join(format!("{}.bin", delta.target_revision())),
+                &bytes,
+            )
+            .unwrap();
+            let receipt = CommitRef::for_delta(
+                &delta,
+                Hash32::new(hash_parts(b"G5/manager/test", &[&bytes])),
+            );
+            manager.accept_commit(delta, receipt).unwrap();
+        };
+        let create = manager
+            .dispatchable(due.tick)
+            .into_iter()
+            .find(|action| matches!(&action.kind, ActionKind::Create { .. }))
+            .unwrap()
+            .id;
+        let instance = Hash32::new([4; 32]);
+        commit(
+            &mut manager,
+            due.tick,
+            ManagerInput::Receipt(ActionReceipt {
+                id: create,
+                receipt_ref: instance,
+                outcome: ReceiptOutcome::Created {
+                    instance_ref: instance,
+                },
+            }),
+        );
+        fs::create_dir(&follower_root).unwrap();
+        install.prepared_at_us = 11_013_000;
+        let member = Pid::new(dest as u8).unwrap();
+        let material = ReadyMaterial::prepare(inputs, &install, member).unwrap();
+        let mut follower = G5Peer::open(&follower_root, config.clone(), dest, material);
+        crate::ControlledDriver::run_async(
+            commonware_runtime::tokio::Config::default()
+                .with_storage_directory(follower_root.join("native")),
+            config.profile(dest),
+            async |driver| {
+                driver.configure_witness(config.witness(dest)?, &follower_root.join("witness"))?;
+                driver.enable_native_clock_audit();
+                let sampled = follower.calibrate(driver, 11_013_000, 1).await?;
+                commit(
+                    &mut manager,
+                    clock(&sampled).local as u64,
+                    ManagerInput::ClockReady {
+                        generation: 1,
+                        basis_ref: root_hash(&sampled).unwrap(),
+                    },
+                );
+                let prepare = manager
+                    .dispatchable(11_013_000)
+                    .into_iter()
+                    .find(|action| matches!(&action.kind, ActionKind::Prepare { .. }))
+                    .unwrap()
+                    .clone();
+                assert!(prepared_from_ack(member, &prepare, &install, &sampled).is_err());
+                let (_, ready) = follower
+                    .step(driver, 11_014_000, input::Kind::DriveReady(p::Empty {}))
+                    .await?;
+                assert_eq!(ready.durable_step_sequence, 3);
+                let installation = prepared_from_ack(member, &prepare, &install, &ready).unwrap();
+                assert!(take_ready_routes(&mut held, dest, &manager, &installation).is_none());
+                let current = clock(&ready);
+                commit(
+                    &mut manager,
+                    current.local as u64,
+                    ManagerInput::PreparationCompleted(installation.clone()),
+                );
+                commit(
+                    &mut manager,
+                    current.local as u64,
+                    ManagerInput::Schedule(install.descriptor.plan.session.clone()),
+                );
+                let (events, other) =
+                    take_ready_routes(&mut held, dest, &manager, &installation).unwrap();
+                assert_eq!(events.len(), 2);
+                assert!(other.is_empty());
+                assert!(take_ready_routes(&mut held, dest, &manager, &installation).is_none());
+                let destination = RoutePeer {
+                    config: Some(&config),
+                    launched: true,
+                    terminal: false,
+                    clock: Some(current),
+                };
+                let mut receipts = Vec::new();
+                for (index, event) in events.into_iter().enumerate() {
+                    let Event::Deliver(route, frame) = event else {
+                        panic!("ordinary delivery required")
+                    };
+                    let tick = 11_015_000 + index as u64;
+                    assert_eq!(frame.held_at, Some(due));
+                    assert_eq!(frame.source_head, root_hash(&sent).unwrap());
+                    assert_eq!(
+                        (frame.source_step, frame.source_event),
+                        (sent.logical_step_id, sent.event_id)
+                    );
+                    assert_eq!(
+                        route_decision(
+                            route,
+                            &frame,
+                            source,
+                            destination,
+                            tick,
+                            true,
+                            assigned_route(&manager, cid, current.local as u64)
+                        )
+                        .unwrap(),
+                        RouteDecision::Deliver
+                    );
+                    let original = &originals[&frame.envelope.message_id];
+                    let (grant, ack) = follower.step(driver, tick, frame.into_deliver()).await?;
+                    assert_eq!(
+                        grant.input.unwrap().kind,
+                        Some(input::Kind::Deliver(original.clone()))
+                    );
+                    let audit: Value =
+                        serde_json::from_slice(&ack.application_events_json).unwrap();
+                    let received = audit["network"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|row| {
+                            row["event"] == "receive"
+                                && row["message_id"] == json!(original.message_id)
+                                && row["attempt"] == original.attempt
+                        })
+                        .count();
+                    assert_eq!(received, 1);
+                    let local = clock(&ack).local;
+                    assert!(local > due.tick as i64);
+                    for pair in audit["work"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|row| row["event"] == "proposal_received")
+                    {
+                        assert_eq!(pair["local_time_us"], local);
+                        receipts.push(local);
+                    }
+                    assert!(
+                        !ack.effects
+                            .iter()
+                            .any(|effect| matches!(effect.kind, Some(effect::Kind::Sign(_))))
+                    );
+                }
+                assert_eq!(receipts, vec![11_015_001 + config.profile(dest).epsilon_us]);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    fn g5_route_fixture() -> (PublicInputs, Arc<Resolved>, Manager, Install) {
         let inputs = PublicInputs::fixture().unwrap();
         let plans = inputs.plans().unwrap();
         let genesis = &inputs.genesis.anchor;
-        let PlanOutcome::Ready(plan) = plans.resolve(
+        let poc_authorization::PlanOutcome::Ready(plan) = plans.resolve(
             &PlanInput {
                 cause: BoundaryCause::Genesis,
                 session: SessionId { beta: 0, r: 0 },
@@ -3720,7 +4027,6 @@ mod g4_tests {
             panic!("fixture genesis plan");
         };
         let descriptor = plans.descriptor(&plan, genesis).unwrap();
-        let cid = descriptor.cid;
         let cfg = Arc::new(Resolved::normal(&plans, &descriptor).unwrap());
         let manager = Manager::new(
             ManagerBinding {
@@ -3737,21 +4043,24 @@ mod g4_tests {
             },
         )
         .unwrap();
-        let material = ReadyMaterial::prepare(
-            inputs.clone(),
-            &Install {
-                descriptor,
-                execution: inputs.genesis,
-                history: vec![],
-                prepared_at_us: 13 * SECOND,
-                projected_l1_lag_us: None,
-                plan_basis: None,
-                resume_cut: None,
-                resume_cut_digest: None,
-            },
-            Pid::new(0).unwrap(),
-        )
-        .unwrap();
+        let install = Install {
+            descriptor,
+            execution: inputs.genesis.clone(),
+            history: vec![],
+            prepared_at_us: 11 * SECOND,
+            projected_l1_lag_us: None,
+            plan_basis: None,
+            resume_cut: None,
+            resume_cut_digest: None,
+        };
+        (inputs, cfg, manager, install)
+    }
+
+    #[test]
+    fn g5_route_preserves_only_the_original_assignment_bound_obligation() {
+        let (inputs, cfg, manager, install) = g5_route_fixture();
+        let cid = install.descriptor.cid;
+        let material = ReadyMaterial::prepare(inputs, &install, Pid::new(0).unwrap()).unwrap();
         let body = build_at(&material, &[], 1);
         let cid_bytes = cfg.cid.to_vec();
         let digest = body.digest().unwrap();

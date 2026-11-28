@@ -431,7 +431,8 @@ impl Archive {
                 view: parent_view,
                 ..
             },
-        ) = (&self.normal, &pending.target)
+            Availability::Ready(body),
+        ) = (&self.normal, &pending.target, &availability)
         {
             let Some(now) = self.normal_ingress_time() else {
                 return Availability::Wait;
@@ -443,13 +444,7 @@ impl Archive {
                 digest: *digest,
             };
             let Some(first) = self.first_received.get(&key).copied() else {
-                return match availability {
-                    Availability::Pending(_) => availability,
-                    _ => Availability::Wait,
-                };
-            };
-            let Availability::Ready(body) = &availability else {
-                return availability;
+                return Availability::Wait;
             };
             let timestamp = normal.timestamp(body.height).expect("M1 bounded height") as i64;
             let deadline = normal
@@ -718,7 +713,7 @@ impl Archive {
         {
             return Err(Error("invalid work coordinates"));
         }
-        let Some(mut p) = self.pending.remove(&id) else {
+        let Some(p) = self.pending.get(&id) else {
             self.events.push(AppAudit::WorkDiscarded {
                 work: work.clone(),
                 binding: None,
@@ -731,9 +726,14 @@ impl Archive {
             return Err(Error("unregistered native work completion"));
         }
         if !self.active || p.complete.is_closed() {
+            let p = self.pending.remove(&id).expect("checked pending work");
             self.discarded(p, "inactive_or_abandoned");
             return Ok(());
         }
+        if p.held_local {
+            return Ok(());
+        }
+        let mut p = self.pending.remove(&id).expect("checked pending work");
         let value = if self.normal.is_some() && matches!(p.target, Target::Build { .. }) {
             // The body belongs to the slot at WorkStarted. Clock safety and
             // stop still apply at completion, even when the slot has changed.
@@ -1201,6 +1201,11 @@ mod g4_tests {
         let bad = archive
             .accept_block(&bad.encode_checked().unwrap())
             .unwrap();
+        let invalid_without_pair = queue(&mut archive, bad, 1);
+        assert!(matches!(
+            archive.decision(&archive.pending[&invalid_without_pair.identity(archive.config.cid)]),
+            Availability::Invalid
+        ));
         archive.note_proposal_header(
             ProposalReceiptKey {
                 digest: bad,
@@ -1211,8 +1216,65 @@ mod g4_tests {
         archive.note_proposal_body(bad, 24_003_000);
         let invalid = queue(&mut archive, bad, 0);
         archive.tick += invalid.work.duration_us;
+        archive.complete(&invalid_without_pair.work).unwrap();
         archive.complete(&invalid.work).unwrap();
         assert!(receivers[2].try_recv().unwrap().is_none());
+        assert!(receivers[3].try_recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn g5_held_completion_cannot_revive_after_clock_returns() {
+        let (_, config, material) = late_material();
+        let block = build_at(&material, &[], 14);
+        let mut archive = Archive::new(Arc::new(config));
+        archive.prepare_normal(material);
+        archive.active = true;
+        archive.tick = 24_010_000;
+        archive.normal_clock(Some(24_010_000)).unwrap();
+        let digest = archive
+            .accept_block(&block.encode_checked().unwrap())
+            .unwrap();
+        let key = ProposalReceiptKey {
+            epoch: 1,
+            view: 2,
+            parent_view: 0,
+            digest,
+        };
+        archive.note_proposal_header(key, 24_003_000);
+        archive.note_proposal_body(digest, 24_004_000);
+        let (send, mut receive) = oneshot::channel();
+        let work = archive.queue(
+            0,
+            WorkKind::Verify,
+            round(2),
+            Target::Verify {
+                digest,
+                parent: block.parent.into_bytes(),
+                view: 0,
+            },
+            send,
+        );
+        let id = work.identity(archive.config.cid);
+        archive.tick = archive.pending[&id].due.unwrap();
+        archive.normal_clock(None).unwrap();
+        archive.complete(&work.work).unwrap();
+        assert!(archive.pending[&id].held_local);
+        archive.normal_clock(Some(24_015_000)).unwrap();
+        assert!(matches!(
+            archive.decision(&archive.pending[&id]),
+            Availability::Ready(_)
+        ));
+        archive.complete(&work.work).unwrap();
+        assert!(archive.pending[&id].held_local);
+        assert_eq!(
+            receive.try_recv().unwrap_err(),
+            oneshot::error::TryRecvError::Empty
+        );
+        archive.close();
+        assert_eq!(
+            receive.try_recv().unwrap_err(),
+            oneshot::error::TryRecvError::Closed
+        );
     }
 
     #[test]

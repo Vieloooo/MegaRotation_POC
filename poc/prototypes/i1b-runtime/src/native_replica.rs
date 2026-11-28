@@ -942,7 +942,7 @@ fn prepare_worker(
     root: &Path,
     recovery: Option<RecoveryLaunch>,
 ) -> Result<PreparedWorker> {
-    use std::fs;
+    use std::{collections::BTreeMap, fs};
     let io = |_| Error("native recovery launch filesystem error");
     let target = config
         .base
@@ -1469,21 +1469,28 @@ pub fn run_worker(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::m1_smoke::profile::{
+        ReadyMaterial, SECOND, fixture_key, g4_test_support::late_material,
+    };
     use crate::native_config::{START, WORK_US};
     use poc_types::domain::Pid;
     use std::fs;
 
-    struct G5Peer {
+    pub(crate) struct G5Peer {
         replica: Replica,
         journal: StepJournal,
         sequence: u64,
     }
 
     impl G5Peer {
-        fn open(root: &Path, config: Arc<Resolved>, node: u32) -> Self {
-            let (_, _, material) = late_material();
+        pub(crate) fn open(
+            root: &Path,
+            config: Arc<Resolved>,
+            node: u32,
+            material: ReadyMaterial,
+        ) -> Self {
             let pid = Pid::new(config.public_pid(node) as u8).unwrap();
             let native = config.signer(node, fixture_key(pid)).unwrap();
             let journal = StepJournal::create(root, &config, config.public_pid(node)).unwrap();
@@ -1496,7 +1503,7 @@ mod tests {
             }
         }
 
-        async fn step(
+        pub(crate) async fn step(
             &mut self,
             driver: &mut ControlledDriver,
             tick_us: u64,
@@ -1519,12 +1526,12 @@ mod tests {
             Ok((grant.clone(), self.journal.commit(grant, ack)?))
         }
 
-        async fn calibrate(
+        pub(crate) async fn calibrate(
             &mut self,
             driver: &mut ControlledDriver,
             tick: u64,
             sequence: u64,
-        ) -> Result<()> {
+        ) -> Result<Ack> {
             let (_, ack) = self
                 .step(driver, tick, input::Kind::RequestSample(Empty {}))
                 .await?;
@@ -1555,11 +1562,15 @@ mod tests {
                     lease_end_tick_us: tick + lease,
                 }),
             )
-            .await?;
-            Ok(())
+            .await
+            .map(|(_, ack)| ack)
         }
 
-        async fn start(&mut self, driver: &mut ControlledDriver, tick: u64) -> Result<Ack> {
+        pub(crate) async fn start(
+            &mut self,
+            driver: &mut ControlledDriver,
+            tick: u64,
+        ) -> Result<Ack> {
             let start = self.replica.config.start();
             self.step(driver, tick, input::Kind::Start(start))
                 .await
@@ -1586,6 +1597,37 @@ mod tests {
             .count()
     }
 
+    pub(crate) fn leader_ack(
+        root: &Path,
+        config: Arc<Resolved>,
+        material: ReadyMaterial,
+        tick: u64,
+    ) -> Ack {
+        let mut leader = G5Peer::open(root, config.clone(), 0, material);
+        ControlledDriver::run_async(
+            commonware_runtime::tokio::Config::default()
+                .with_storage_directory(root.join("native")),
+            config.profile(0),
+            async |driver| {
+                driver.configure_witness(config.witness(0)?, &root.join("witness"))?;
+                driver.enable_native_clock_audit();
+                leader.calibrate(driver, tick, 1).await?;
+                leader
+                    .step(driver, tick + 1_000, input::Kind::DriveReady(Empty {}))
+                    .await?;
+                let start = leader.start(driver, tick + 3_000).await?;
+                let work = g5_work(&start, WorkKind::Propose).expect("actual leader Build");
+                let due = tick + 3_000 + work.duration_us;
+                let (_, ack) = leader
+                    .step(driver, due, input::Kind::WorkCompleted(work))
+                    .await?;
+                assert_eq!(g5_notarize_count(&ack), 1);
+                Ok(ack)
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn g5_native_staggered_pair_uses_original_ingress_and_signs_once() {
         std::thread::Builder::new()
@@ -1597,7 +1639,7 @@ mod tests {
     }
 
     fn g5_native_staggered_pair() {
-        let (_, config, _) = late_material();
+        let (_, config, material) = late_material();
         let config = Arc::new(config);
         let root = (0..u64::MAX)
             .map(|i| {
@@ -1612,54 +1654,33 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(root.clone());
-        let launch = |name: &str, node| {
-            let path = root.join(name);
-            fs::create_dir(&path).unwrap();
-            (G5Peer::open(&path, config.clone(), node), path)
+        let leader_root = root.join("leader");
+        fs::create_dir(&leader_root).unwrap();
+        let ack = leader_ack(&leader_root, config.clone(), material, 24 * SECOND);
+        let packet = |channel: Channel| {
+            ack.effects
+                .iter()
+                .find_map(|effect| match &effect.kind {
+                    Some(effect::Kind::Send(envelope))
+                        if envelope.channel == channel as i32 && envelope.dst_member_id == 1 =>
+                    {
+                        Some(envelope.clone())
+                    }
+                    _ => None,
+                })
+                .expect("actual leader envelope for member 1")
         };
-        let (mut leader, path) = launch("leader", 0);
-        let (vote, body) = ControlledDriver::run_async(
-            commonware_runtime::tokio::Config::default()
-                .with_storage_directory(path.join("native")),
-            config.profile(0),
-            async |driver| {
-                driver.configure_witness(config.witness(0)?, &path.join("witness"))?;
-                leader.calibrate(driver, 24 * SECOND, 1).await?;
-                leader
-                    .step(driver, 24_001_000, input::Kind::DriveReady(Empty {}))
-                    .await?;
-                let start = leader.start(driver, 24_003_000).await?;
-                let work = g5_work(&start, WorkKind::Propose).expect("actual leader Build");
-                let due = 24_003_000 + work.duration_us;
-                let (_, ack) = leader
-                    .step(driver, due, input::Kind::WorkCompleted(work))
-                    .await?;
-                assert_eq!(g5_notarize_count(&ack), 1);
-                let packet = |channel: Channel| {
-                    ack.effects
-                        .iter()
-                        .find_map(|effect| match &effect.kind {
-                            Some(effect::Kind::Send(envelope))
-                                if envelope.channel == channel as i32
-                                    && envelope.dst_member_id == 1 =>
-                            {
-                                Some(envelope.clone())
-                            }
-                            _ => None,
-                        })
-                        .expect("actual leader envelope for member 1")
-                };
-                Ok((packet(Channel::Vote), packet(Channel::Body)))
-            },
-        )
-        .unwrap();
+        let (vote, body) = (packet(Channel::Vote), packet(Channel::Body));
         let expected = normal_leader_proposal(&config, &vote).unwrap().unwrap();
         for (name, start_first, late) in [
             ("held", false, false),
             ("running", true, false),
             ("late", true, true),
         ] {
-            let (mut follower, path) = launch(name, 1);
+            let path = root.join(name);
+            fs::create_dir(&path).unwrap();
+            let (_, _, material) = late_material();
+            let mut follower = G5Peer::open(&path, config.clone(), 1, material);
             ControlledDriver::run_async(
                 commonware_runtime::tokio::Config::default().with_storage_directory(path.join("native")),
                 config.profile(1),
@@ -1702,11 +1723,22 @@ mod tests {
                         assert!(work.is_none());
                         let audit_text = String::from_utf8(second.application_events_json.clone()).unwrap();
                         assert!(audit_text.contains("first_received_outside_accept_window"));
-                        let timer = start.effects.into_iter().find_map(|effect| match effect.kind {
-                            Some(effect::Kind::TimerArm(timer))=>Some(timer),
-                            _=>None,
-                        }).expect("actual native clock timer while callback is pending");
-                        let deadline = (timer.local_deadline_us - config.profile(1).epsilon_us) as u64;
+                        let mut live = BTreeMap::new();
+                        for ack in [&start, &first, &second, &repeat] {
+                            for effect in &ack.effects {
+                                match &effect.kind {
+                                    Some(effect::Kind::TimerArm(timer)) => { live.insert(timer.id, timer.clone()); }
+                                    Some(effect::Kind::TimerCancel(timer)) => { live.remove(&timer.id); }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        // Receipt of the proposal transitions the live timer from
+                        // the leader deadline to the certification deadline.
+                        let deadline = base + 9_000 + config.base.certification_timeout;
+                        let local_deadline = deadline as i64 + config.profile(1).epsilon_us;
+                        let timer = live.into_values().find(|timer| timer.local_deadline_us == local_deadline)
+                            .expect("live native certification timer while callback is pending");
                         let mut refresh = base + config.base.lease / 2;
                         let mut sequence = 2;
                         while refresh + 250 < deadline {
