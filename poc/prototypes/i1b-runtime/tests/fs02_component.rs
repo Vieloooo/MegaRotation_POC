@@ -20,9 +20,11 @@ use fs02_fixture::{
 };
 use governance::{
     ActionRefs, Activation, AuthorityCodec, Config, Delivery, Duty, Effect, Event, Input, Observed,
-    ProbeReport, RecoveryState, State,
+    Physical, ProbeReport, RecoveryState, State, Tip,
 };
-use poc_types::domain::{Cid, L1Position, RegionId, ReplayIndex, ReplayKind, ReplayPosition};
+use poc_types::domain::{
+    Cid, L1Position, RegionId, ReplayIndex, ReplayKind, ReplayPosition, ResultKey, SessionId,
+};
 use probe::{Reachability, ReplyResult};
 use request::{Inclusion, Payload, PreparedTx, Stage};
 use sha2::{Digest, Sha256};
@@ -484,18 +486,20 @@ fn finalized_force_resolution_at_expire_boundary() {
         } else {
             let activated = resolve(&mut state, 15, Some(activation));
             assert_eq!(activated.reason, None, "at={force:?} expire={expire:?}");
-            assert_eq!(
-                state.requests.history[&id].stage,
-                Stage::Applied(force.clone())
-            );
-            assert_eq!(
-                state.recovery.get(&id),
-                Some(&RecoveryState::Waiting {
-                    branch: 1,
-                    cid,
-                    deadline_us: expire.key_us
-                })
-            );
+            let assert_applied = |state: &State, monitor| {
+                assert_eq!(
+                    state.requests.history[&id].stage,
+                    Stage::Applied(force.clone())
+                );
+                assert!(state.requests.active().is_none());
+                assert_eq!(state.recovery[&id], monitor);
+            };
+            let waiting = RecoveryState::Waiting {
+                branch: 1,
+                cid,
+                deadline_us: expire.key_us,
+            };
+            assert_applied(&state, waiting.clone());
             println!(
                 "d={} at={force:?} stage={:?} active={:?} monitor={:?}",
                 expire.key_us,
@@ -504,11 +508,119 @@ fn finalized_force_resolution_at_expire_boundary() {
                 state.recovery.get(&id)
             );
             assert_eq!(observe(&mut state, 16, 1, &force, next), None);
+            assert_applied(&state, waiting);
             if expire.key_us == force.key_us {
                 assert_eq!(observe(&mut state, 17, 1, &expire, Duty::Halt), None);
+                assert_applied(&state, RecoveryState::BudgetExceeded(expire));
             }
         }
         assert!(state.requests.active().is_none());
+    }
+}
+
+#[test]
+fn recovery_monitor_preserves_session_end_later_pc_and_timely_first_g() {
+    let public = config();
+    let cfg = params(&public);
+    let branch = 1;
+    let deadline_us = 29 * SECOND;
+    let waiting = RecoveryState::Waiting {
+        branch,
+        cid: CID,
+        deadline_us,
+    };
+    let duty = |cid, h_min, h_max, assignment_key_us| Duty::Next {
+        cid,
+        region: RegionId::new(0).unwrap(),
+        h_min,
+        h_max,
+        assignment_key_us,
+    };
+    let next = duty(CID, 1, 10, 10 * SECOND);
+    let observe = |at: &ReplayPosition, observed_branch, observed_duty, physical| {
+        let mut state = State::new(RUN, PROFILE);
+        state.recovery.insert(1, waiting.clone());
+        let tick = at.key_us + 1;
+        let (mut shared, mut resolved) =
+            observation_parts(1, tick, 0, 10, at.key_us, tick + SECOND);
+        shared.replay_pc = Some(at.clone());
+        shared.branch = observed_branch;
+        shared.cid = match observed_duty {
+            Duty::Next { cid, .. } => Some(cid),
+            _ => None,
+        };
+        resolved.duty = observed_duty;
+        resolved.physical = physical;
+        let event = Event::observation(shared, resolved).unwrap();
+        let row = state.step(&cfg, &FixtureAuthority, event).unwrap();
+        assert_eq!(row.reason, None);
+        state.recovery.remove(&1).unwrap()
+    };
+
+    // Invalid timer claims exercise the reducer's guard. The verified GFR
+    // frontier normally delivers only the timer applicable at a given cut.
+    for (height, observed_branch, observed_duty) in [
+        (3, branch, Duty::Halt),
+        (2, branch, next),
+        (2, 0, Duty::Halt),
+    ] {
+        let invalid = ReplayPosition {
+            key_us: deadline_us,
+            kind: ReplayKind::Expire,
+            index: ReplayIndex::Height(height),
+        };
+        assert_eq!(
+            observe(&invalid, observed_branch, observed_duty, vec![]),
+            waiting
+        );
+    }
+
+    let session_end = ReplayPosition {
+        key_us: deadline_us,
+        kind: ReplayKind::SessionEnd,
+        index: ReplayIndex::Session(SessionId { beta: branch, r: 0 }),
+    };
+    let successor = duty(Cid::new(HEAD), 11, 20, deadline_us);
+    assert_eq!(
+        observe(&session_end, branch, successor, vec![]),
+        RecoveryState::BudgetExceeded(session_end.clone())
+    );
+
+    let espresso = |key_us| ReplayPosition {
+        key_us,
+        kind: ReplayKind::Espresso,
+        index: ReplayIndex::Espresso(10),
+    };
+    for key in [deadline_us, deadline_us + 1] {
+        let cut = espresso(key);
+        assert_eq!(
+            observe(&cut, branch, successor, vec![]),
+            RecoveryState::BudgetExceeded(cut.clone())
+        );
+    }
+
+    for key in [deadline_us - 1, deadline_us] {
+        let accepted = espresso(key);
+        let physical = Physical {
+            branch,
+            result: ResultKey {
+                cid: CID,
+                block_hash: HEAD,
+            },
+            native_hash: HEAD,
+            available: Tip {
+                q: 10,
+                theta_us: key,
+            },
+            accepted: accepted.clone(),
+            qualified_at_us: key,
+        };
+        let outcome = observe(&accepted, branch, next, vec![physical.clone()]);
+        if key < deadline_us {
+            assert_eq!(outcome, RecoveryState::Recovered(physical));
+        } else {
+            assert_eq!(outcome, RecoveryState::BudgetExceeded(accepted));
+        }
     }
 }
 
