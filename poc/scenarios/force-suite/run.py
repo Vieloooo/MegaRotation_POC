@@ -153,7 +153,7 @@ def protocol_binding(candidate, scenario, file_hashes):
     }
 
 
-def ensure_pair(path, binding, schema, archive):
+def ensure_pair(path, binding, schema, archive, executed=False):
     root = DATA_ROOT.resolve(strict=True)
     g1 = (root.parent / "fs01/g1").resolve()
     path = path.resolve(strict=True)
@@ -167,9 +167,15 @@ def ensure_pair(path, binding, schema, archive):
     manifest = parse_json(raw, str(path))
     if not isinstance(manifest, dict) or manifest.get("version") != VERSION or manifest.get("prepare_status") != "PREPARED":
         raise InputError("paired manifest must describe a completed preparation")
+    if executed and (manifest.get("execution_started") is not True or manifest.get("runtime_ready") is not True
+                     or type(manifest.get("runtime_exit_code")) is not int or manifest["runtime_exit_code"] != 0):
+        raise InputError("paired manifest must describe a completed runtime execution")
     previous_files = manifest.get("files")
-    if not isinstance(previous_files, dict) or not (set(archive.files) - {"paired_manifest"} <= previous_files.keys()):
+    if not isinstance(previous_files, dict):
         raise InputError("paired manifest omits archived inputs")
+    missing = set(archive.files) - {"paired_manifest"} - previous_files.keys()
+    if missing:
+        raise InputError(f"paired manifest omits archived inputs: {', '.join(sorted(missing))}")
 
     hashes = {}
     inputs = {}
@@ -206,11 +212,43 @@ def ensure_pair(path, binding, schema, archive):
     ) != (BINARY_NAME, hashes["binary"], hashes["binary"]):
         raise InputError("paired manifest binary disagrees with its archived bytes")
 
+    if executed:
+        verify_executed_baseline(path.parent, manifest, metadata, previous_files, schema)
+
     computed = protocol_binding(candidate, scenario, hashes)
     if computed != manifest.get("binding"):
         raise InputError("paired manifest cached binding disagrees with its archived inputs")
     if computed != binding:
-        raise InputError("paired manifest has different run_id or bound inputs")
+        left, right = computed["inputs"], binding["inputs"]
+        differences = sorted(key for key in left.keys() | right.keys() if left.get(key) != right.get(key))
+        differences.extend(key for key in computed.keys() - {"inputs"} if computed[key] != binding[key])
+        raise InputError(f"paired manifest has different run_id or bound inputs: {', '.join(differences)}")
+
+
+def verify_executed_baseline(root, manifest, metadata, files, schema):
+    reference = manifest.get("bundle")
+    path = reference_path(schema, root, reference)
+    raw = regular_file(path).read_bytes()
+    if digest(raw) != reference["sha256"]:
+        raise InputError("paired recorded bundle SHA-256 mismatch")
+    bundle = parse_json(raw, str(path))
+    if not isinstance(bundle, dict) or bundle.get("version") != "fs01-i-v1" or bundle.get("provenance") != "recorded":
+        raise InputError("paired bundle must be recorded execution evidence")
+    ending = bundle.get("manifest")
+    identity = {key: metadata[key] for key in ("run_id", "seeds", "backend_kind", "config_hash")}
+    identity.update(candidate=manifest["requested_candidate"], dirty=False, attempt_id=manifest.get("attempt_id"))
+    if not isinstance(ending, dict) or any(ending.get(key) != value for key, value in identity.items()):
+        raise InputError("paired recorded bundle identity disagrees with archived inputs")
+    bound_inputs = ending.get("inputs")
+    if not isinstance(bound_inputs, dict) or any(bound_inputs.get(key) != files[key] for key in ("profile", "scenario")):
+        raise InputError("paired recorded bundle references different profile or scenario bytes")
+    stop = ending.get("stop_reason")
+    states = {"END_CONDITION": "COMPLETED", "WAIT_AT_END": "WAIT_AT_END"}
+    if not isinstance(stop, str) or stop not in states or manifest.get("execution") != states[stop] or manifest.get("stop_reason") != stop:
+        raise InputError("paired recorded bundle has an inconsistent terminal stop")
+    last = ending.get("last")
+    if not isinstance(last, dict) or manifest.get("last") != last or manifest.get("stop_tick_us") != last.get("tick_us"):
+        raise InputError("paired recorded bundle has an inconsistent last event")
 
 
 def prepare(args, archive, manifest):
@@ -311,21 +349,26 @@ def prepare(args, archive, manifest):
             raise InputError(f"--pause-grant must be {PAUSE_GRANT}")
         manifest["wall_pause"] = {"grant_boundary": args.pause_grant, "duration_us": 650000}
 
-    manifest["binding"] = protocol_binding(
-        args.candidate, scenario, {key: ref["sha256"] for key, ref in archive.files.items()},
-    )
     manifest["planned_argv"] = [
         BINARY_NAME, "--force-suite", "--scenario", scenario_ref["path"],
         "--input-root", "inputs/package", "--output", "runtime",
     ]
-    if args.paired_manifest is not None:
-        manifest["stage"] = "verify_pair"
-        ensure_pair(args.paired_manifest, manifest["binding"], schema, archive)
+    if not args.execute:
+        bind_attempt(args, archive, manifest, scenario, schema)
 
     manifest["stage"] = "recheck_bindings"
     archive.verify()
     manifest["checkout_after"] = candidate_state()
     require_candidate(args.candidate, manifest["checkout_after"], args.development_dirty)
+
+
+def bind_attempt(args, archive, manifest, scenario, schema):
+    manifest["binding"] = protocol_binding(
+        args.candidate, scenario, {key: ref["sha256"] for key, ref in archive.files.items()},
+    )
+    if args.paired_manifest is not None:
+        manifest["stage"] = "verify_pair"
+        ensure_pair(args.paired_manifest, manifest["binding"], schema, archive, executed=args.execute)
 
 
 def execute(args, archive, manifest):
@@ -385,6 +428,11 @@ def execute(args, archive, manifest):
     for number, source in enumerate(json.loads(crypto_files)):
         path = Path(source)
         bind_tool(f"coincurve_{number}", f"inputs/binaries/python-dependencies/{number:02}-{path.name}", path)
+    archive.verify()
+    scenario_path = archive.root / archive.files["scenario"]["path"]
+    schema = parse_json(SCHEMA.read_bytes(), str(SCHEMA))
+    bind_attempt(args, archive, manifest, parse_json(scenario_path.read_bytes(), str(scenario_path)), schema)
+    manifest["stage"] = "launch_runtime"
     binary = archive.root / archive.files["binary"]["path"]
     binary.chmod(0o755)
     if hash_file(binary) != args.binary_sha256:
