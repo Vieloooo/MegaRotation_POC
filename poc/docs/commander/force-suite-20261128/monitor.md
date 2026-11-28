@@ -1,5 +1,19 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T21:23 巡检：预算尾段推进，P2固定输入依赖解除
+
+009新K4现场tail至seq21521/τ35.2，仍未封存。owner逐原件核三名signer33.001/.011/.021 WINDOW_BUDGET，actmax44/完成上界50.75/Expire42；至33.5统一队列1batch+1gov，无第二治理提交。完整状态原件active=None、Applied26、RecoveryWaiting42，与Ackhead相同状态副本留存。完整46s缺失证明仍待终点，不能提前判K4/F1通过。
+
+只读Verifier源优先核e321..009接线增量，未见HALT：case_id仅归档、统一FaultBatch/tick驱动治理；D各收本sealed Inbox与按commitment取DA，不收G/期望答案；batch seq2502→2503/nonce1、governance5252→5253/nonce2均经持久Ack再入唯一enqueue。FS03路径与17d字节相同（原delivery只授权getter）、FS02 reducer/worker签名历史/子模块pin无越权修改。此为范围检查和已执行前缀，未构建重跑或判完整协议验收。
+
+FS04最终封存8b308e6361f0d3f007b9995757e44ed4280d9730与已reviewed90代码相同，Tester在该精确SHA有限复跑，最终外部pins尚未交；90报告b0fdb16c5d5afb61d6f31fa201e6d5ecafa68a3140f18e718a4f22af661bc2a6已实算，给FS06仅结构开发参考，不能与8b源码混配严格验收。旧630 monitorFAIL保持。
+
+FS06原P2正向回归需clean8a checkout，原fce4已前进。只读Explorer核既有worktree/数据输入，没有可重用8a checkout；原bundle8b306b94…/reportebab0117…均在。list_artifacts6s未返回后，协调仅在数据盘准备本地shared-clone源码fixture `/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs06/readonly-checker-p2-8a4d18f`，detached8a4d18f76c72842ef8f422896682cbb72df85291且clean，四个loader文件hash与原pin完全一致。它不是实现工作树/新聊天，无writer或代码修改。精确路径和原--sample输入pair已交FS06并ACK，旧pin不放宽，不退回/改动任何功能工作树。
+
+FS02 20ade已独立静态接受，Cargo/回放仍未因重锁忙启动，继续让当前G1优先；正常锁等待不算跑偏。FS06薄映射合同208929已冻结，使用既有字段/共用viewer，不扩checker框架。
+
+本轮FS01/02/04/06四活跃，FS03/05等待；无新增任务/未知聊天改动，无HALT条件。紧凑wait_threads6s超时后原生快照/steer成功，lead保存Ultra、default沿显式ACK，heartbeat核实存在并持续180s日志；monitor.enabled=true。
+
 ## 2026-11-28T21:13 巡检：真实h1纵向前缀与FS06格式补位
 
 新009dc2ff8c07ba3442190c181402690b7f7d1517运行已实际开始，目录k4-delivery-009dc2f-1。owner独立读原件确认batch b6/t12成功，13.5 final；d-a/d-b分别13.500250/13.510250执行h1，native块/前态/DEP/Kept/post-root匹配G。batch占nonce1，治理实际nonce2/hash09e783c79cdb43e228dbfbdd685e22e2cfe0bd3c6e65b1794743abc44024ac19在b8/t16 status1、mask2/act26；releaseState原文/Ack head链已核。26.001 APPLIED实际deadline42，来自Expire42/SessionEnd48，保留frontierdigest。本轮现场trace尾为seq13430/τ27.251，新bundle未封存，以上只是已执行前缀，不是完整K4/F1通过；旧630和初始aad不改绑。
