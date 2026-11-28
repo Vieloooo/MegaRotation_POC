@@ -1,6 +1,10 @@
+import importlib.util
+import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from governance_port import GovernancePort, codec
 
@@ -59,3 +63,24 @@ class GovernancePortTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid durable governance transaction"):
             self.open_port().get(1, first["digest"])
         self.assertIsNone(self.port.get(2, first["digest"]))
+
+    def test_strict_journal_and_signature_fields(self):
+        first = self.port.prepare(self.request, self.signs([0, 1]), 1)
+        path = Path(self.tmp.name) / "governance-transactions" / "0000000000000001.json"
+        for content in ['{"digest":"conflict",' + json.dumps(first)[1:], json.dumps(dict(first, version=True))]:
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                path.write_text(content)
+                self.port.get(1, first["digest"])
+        invalid = self.signs([0, 1])
+        invalid[0]["unexpected"] = True
+        with self.assertRaisesRegex(ValueError, "invalid governance signature fields"):
+            self.port.prepare(self.request, invalid, 1)
+
+    def test_driver_imports_are_restored(self):
+        path = Path(__file__).with_name("governance_port.py")
+        spec = importlib.util.spec_from_file_location("governance_port_isolated", path)
+        module = importlib.util.module_from_spec(spec)
+        existing = {name: object() for name in ("l1", "run_anvil", "golden_vectors", "independent_codec")}
+        with patch.dict(sys.modules, existing):
+            spec.loader.exec_module(module)
+            self.assertEqual({name: sys.modules[name] for name in existing}, existing)
