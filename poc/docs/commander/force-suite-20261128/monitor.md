@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T00:05 巡检：封存 K3 首完整 intake 候选进入独立复核
+
+先读state/dispatch，紧凑wait_threads按6登记ID/原cursor仍6s超时，原生delta读取成功；仍原FS01/FS04两turn活跃，其他四个completed等待，更新native cursor，无新建/恢复/HUMAN_REVIEW/停止聊天操作。lead保存6.1-sol/Ultra本轮核实；default沿明确ACK，内部6.2角色与实际tier接口限制不变。heartbeat PID实见、最近snapshot/wake exit0，监控继续。
+
+FS01明确回复冷release编译已停妥，日志/cache保留后才继续Hub修补；真实endpoint result+Final经验证digest祖先绑定每行，含sibling/错CID拒绝回归，原K3输入不改。现场仅hub.rs未提交；新候选尚无，旧f4c阻塞未算关闭。保持新具名候选独立复核、同SHA最小回归和固定releasebinary/recipe后才派FS05。
+
+FS04代码6e3562fafaf9c5f4f3c5ce36551ead4af1a9527b已提交，工作树干净，7个自有actual_g1 checker/test文件，没有另一个case协议程序。owner报告Builder首次完整intake跑通：证据完整性PASS，K3 h14/r2覆盖明确FAIL，wholeF1 INCONCLUSIVE；2笔授权/已最终化Force、1笔应用和1笔未来在途分列，h1及C20 Final、冻结h0…20、双D逐行、慢读者同位置有结果。目前精确6e独立复核中，不能当最终验收，也不把旧准备checkpoint尚无officialreport视为这次已封交付。
+
+当前2/5，无明确off-track/无HALT/无人为介入项。FS06继续等独立+同SHA Tester接受后的正式报告/hash/命令，不提前消费Builder输出；原FS05等修后G4。F1四case/矩阵/长跑仍未通过，monitor.enabled=true。
+
 ## 2026-11-29T00:02 巡检：独立复核拦住祖先来源缺口，原范围修订
 
 先读state/dispatch。登记6ID/cursor的紧凑wait_threads仍6s超时，原生delta成功，仍FS01/FS04两活跃、原turn持续，其他正常completed等待。heartbeat进程实见，持续snapshot/wake exit0。lead保存Ultra本轮核实，default沿明确ACK，内部6.2角色及服务档接口限制保留；无新/未知/HUMAN_REVIEW/用户停止聊天恢复。
