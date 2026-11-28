@@ -1,6 +1,6 @@
 use super::{M1Result, check, problem, profile::PublicInputs};
 use super::force_suite::types::{L1Enqueue, L1EnqueueReceipt, L1EnqueueStatus};
-use batch_services::{accepted_view::{FinalizedBlock, InboxGateway}, crypto::{InboxSigners, decode_fixed}};
+use batch_services::{ServiceConfig, accepted_view::{FinalizedBlock, InboxGateway}, crypto::{InboxSigners, SigningKey, decode_fixed}};
 use poc_types::domain::{
     FinalizedL1Reader, Hash32, InputMissing, InputStatus, L1BlockRef, L1Header, L1Position,
 };
@@ -111,7 +111,26 @@ pub(super) struct SuiteL1 {
     directory: PathBuf,
 }
 
+pub(super) struct DeliveryKeys {
+    pub service: ServiceConfig,
+    pub submitter: SigningKey,
+    pub certifier: SigningKey,
+    pub da: SigningKey,
+}
+
 impl SuiteL1 {
+    pub fn delivery_keys(&self) -> M1Result<DeliveryKeys> {
+        let submitter = SigningKey::new([1; 32])?;
+        let certifier = SigningKey::new([2; 32])?;
+        let da = SigningKey::new([3; 32])?;
+        check(submitter.address() == decode_fixed(&self.config.submitter, "registered Force submitter")?
+            && certifier.address() == self.signers.certifier && da.address() == self.signers.da,
+            "Force batch keys differ from actual registered L1 identities")?;
+        let service = ServiceConfig { inbox:self.gateway.domain(), submitter:submitter.address(), signers:self.signers,
+            source_fixture:super::force_suite::delivery_source::SOURCE_ID.into() };
+        Ok(DeliveryKeys { service, submitter, certifier, da })
+    }
+
     pub fn start(root: &Path, inputs: &PublicInputs, expected_finality_us: u64) -> M1Result<Self> {
         let tool = |name| env::var_os(name).ok_or_else(|| problem(format!("missing {name}")));
         let directory = root.join("l1");

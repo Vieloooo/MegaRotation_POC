@@ -49,6 +49,77 @@ pub(crate) struct Submitted {
     pub dispatch_ref: Vec<u8>,
 }
 
+/// Independently delivered public inputs for a named batch service.
+pub(super) struct DeliveryPublicReader {
+    name: String,
+    l1: super::l1::Reader,
+    espresso: ReaderState,
+    replay: ReplayState,
+    coverage: L1Position,
+}
+
+pub(super) struct DeliveryPublicCommit {
+    pub state: ReplayState,
+    pub coverage: L1Position,
+    pub first_new_row: usize,
+}
+
+impl DeliveryPublicReader {
+    pub fn new(name: &str, genesis: &ReplayState) -> M1Result<Self> {
+        Ok(Self {
+            name: name.into(),
+            l1: super::l1::Reader::suite(),
+            espresso: checked(ReaderState::new(SOURCE.to_vec(), name.as_bytes().to_vec()))?,
+            replay: genesis.clone(),
+            // Genesis is the initial complete prefix, before any L1 receipt.
+            coverage: L1Position { block: 0, tx: 0, log: 0 },
+        })
+    }
+
+    pub fn receive_l1(
+        &mut self,
+        block: &batch_services::accepted_view::FinalizedBlock,
+        public: &PublicInputs,
+    ) -> M1Result<()> {
+        check(block.reader() == self.name, "Force batch reader received another reader's sealed block")?;
+        let verified = block.verified_block();
+        let header = self.l1.receive(verified, public)?;
+        check(header.height == block.height(), "Force batch reader block height disagrees with the gateway")?;
+        if let Some(event) = verified["events"].as_array().and_then(|events| events.last()) {
+            let row = &event["position"];
+            let index = |key: &str| row[key].as_u64().ok_or_else(|| super::problem(format!("missing verified L1 {key}")));
+            let last = L1Position { block: index("block")?, tx: index("tx")?, log: index("log")? };
+            check(last.block == header.height && last >= self.coverage, "Force batch reader position regression")?;
+            self.coverage = last;
+        }
+        Ok(())
+    }
+
+    pub fn receive_espresso(&mut self, row: FinalizedBlock, tick_us: u64) -> M1Result<()> {
+        checked(self.espresso.receive_block(SOURCE, row, TickUs(tick_us)))?;
+        Ok(())
+    }
+
+    pub fn advance(&mut self, public: &Public) -> M1Result<Vec<DeliveryPublicCommit>> {
+        let Some((q, theta)) = self.espresso.tip() else { return Ok(Vec::new()) };
+        let bound = ReplayPosition { key_us: theta.0, kind: ReplayKind::Espresso, index: ReplayIndex::Espresso(q) };
+        let result = public.advance_reader(&self.replay, &self.espresso, &self.l1, &bound)?;
+        check(matches!(result.status, ReplayStatus::Ready | ReplayStatus::Wait { .. }),
+            format!("{} public replay: {:?}", self.name, result.status))?;
+        let mut commits = Vec::with_capacity(result.added_records.len());
+        for record in &result.added_records {
+            let first_new_row = self.replay.public_state().entries.len();
+            let commit = public.advance_reader(&self.replay, &self.espresso, &self.l1, &record.position)?;
+            check(commit.status == ReplayStatus::Ready && commit.state.public_state().pc.as_ref() == Some(&record.position)
+                && commit.added_records.as_slice() == [record.clone()], "Force batch reader missed exact committed replay position")?;
+            self.replay = commit.state;
+            commits.push(DeliveryPublicCommit { state: self.replay.clone(), coverage: self.coverage, first_new_row });
+        }
+        check(self.replay == result.state, "Force batch reader exact positions disagree with its complete replay")?;
+        Ok(commits)
+    }
+}
+
 struct DurableReceipt(PathBuf, Vec<u8>);
 impl DurableCommitPort for DurableReceipt {
     fn verify_commit(&self, candidate_hash: Hash32, receipt: &[u8]) -> Result<(), BridgeError> {

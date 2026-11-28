@@ -28,7 +28,8 @@ use super::{
     profile::*,
     public::{Public, Submitted, initial_descriptor},
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, durable_file},
-    force_suite::{config::RunInput, events as fsgov, g1, types::{L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
+    force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
+        types::{L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
@@ -1376,6 +1377,7 @@ impl Hub {
                     "position": row.position,
                 }))?;
             }
+            if self.suite.is_some() { self.archive_g_acceptance(row, source)?; }
         }
         for (sequence, delivery) in &records {
             self.record_delivery(*sequence, delivery, finalized)?;
@@ -1388,6 +1390,29 @@ impl Hub {
             self.schedule(self.now.tick, Event::ApplyRecords(node, Arc::clone(&records)))?;
         }
         Ok(())
+    }
+
+    fn archive_g_acceptance(&mut self, row: &poc_viewer_gfr::ChainEntry, source: ResultKey) -> M1Result<()> {
+        let state = self.public.replay.public_state();
+        let height = row.block.virtual_block.metadata.height;
+        let published = state.entries.iter().find(|entry| entry.block.physical_digest == Some(source.block_hash))
+            .ok_or_else(|| problem("Force G acceptance has no original physical result"))?;
+        let result_path = self.root.join("results").join(format!("{:02}.bin", published.block.virtual_block.metadata.height));
+        let archive = self.root.parent().ok_or_else(|| problem("Force evidence root missing"))?;
+        let ancestry = evidence::from_path(archive, &result_path)?;
+        let selected = state.publications.results.get(&source).ok_or_else(|| problem("Force G acceptance proof not indexed"))?;
+        let q = selected.q_avail.ok_or_else(|| problem("Force G acceptance has no actual q_avail"))?;
+        let public_bytes = evidence::from_path(archive, &self.root.join("espresso").join(format!("{q:04}.bin")))?;
+        let position = poc_types::hex(&checked(poc_viewer_gfr::encode_position(&row.position))?);
+        let record = json!({"height":height,"accepted_us":self.now.tick,"accept_seq":self.trace_seq,
+            "entry_gpos":position,"position":row.position,"q_avail":q,"physical_digest":row.block.physical_digest,"source":source,
+            "publication_ref":public_bytes,"physical_ancestry_ref":ancestry,"virtual_block":row.block.virtual_block,"native_block":row.block.native_block,
+            "native_hash":row.block.native_hash,"state":row.block.state});
+        durable_file(&self.root.join("g-accepted").join(format!("{height:06}.json")),&serde_json::to_vec(&record)?)?;
+        let item = RowAcceptance { height, accept_seq:self.trace_seq, accepted_us:self.now.tick,
+            source_ref:public_bytes, physical_ancestry_ref:ancestry };
+        let entries = &mut self.suite.as_mut().expect("Force mode").delivery_inputs.accepts;
+        check(entries.insert(height,item).is_none(), "Force G acceptance was recorded twice")
     }
 
     fn record_delivery(

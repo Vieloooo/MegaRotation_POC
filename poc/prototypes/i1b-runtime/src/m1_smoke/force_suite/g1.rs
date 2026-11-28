@@ -1,5 +1,6 @@
 //! Force suite inputs and faults owned by the existing controlled Hub.
 
+use super::delivery_source::RowAcceptance;
 use super::events::Governance;
 use super::{
     config::{ClockAndLinks, RunInput, reference_bytes},
@@ -154,9 +155,36 @@ pub(crate) struct Runtime {
     pub hard_end_us: u64,
     pub max_events: u64,
     pub evidence: Evidence,
+    pub delivery_inputs: DeliveryInputs,
     probes: BTreeMap<(u64, RegionId), ProbeRound>,
     probe_responders: Vec<ProbeResponder>,
     fault_steps: BTreeMap<u64, (FaultBatch, u64)>,
+}
+
+pub(crate) const DELIVERY_READERS: [&str; 4] = ["batcher", "certifier", "d-a", "d-b"];
+
+pub(crate) struct DeliveryInputs {
+    pub sources: [crate::m1_smoke::public::DeliveryPublicReader; 2],
+    pub visible_l1: [Option<u64>; 4],
+    pub batcher_prefix: Vec<batch_services::accepted_view::FinalizedBlock>,
+    pub accepts: BTreeMap<u64, RowAcceptance>,
+    pub next_event_id: u64,
+}
+
+impl DeliveryInputs {
+    fn new(root: &Path, replay: &poc_viewer_gfr::ReplayState) -> M1Result<Self> {
+        fs::create_dir(root.join("g-accepted"))?;
+        Ok(Self {
+            sources: [
+                crate::m1_smoke::public::DeliveryPublicReader::new(DELIVERY_READERS[0], replay)?,
+                crate::m1_smoke::public::DeliveryPublicReader::new(DELIVERY_READERS[1], replay)?,
+            ],
+            visible_l1: [None; 4],
+            batcher_prefix: Vec::new(),
+            accepts: BTreeMap::new(),
+            next_event_id: 1,
+        })
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -268,6 +296,7 @@ impl Runtime {
             hard_end_us: input.scenario.end.hard_end_us,
             max_events: input.scenario.profile.limits.max_events,
             evidence: Evidence::new(root, input)?,
+            delivery_inputs: DeliveryInputs::new(root, &public.replay)?,
             probes: BTreeMap::new(),
             probe_responders,
             fault_steps: BTreeMap::new(),
