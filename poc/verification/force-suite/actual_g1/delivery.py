@@ -319,6 +319,8 @@ def check_delivery(archive, pins, files, indexes, events, espresso, headers, bat
     for label in ("d-a", "d-b"):
         checkpoint = _one((blob for path, blob in supplementary.items() if path.endswith(f"/{label}/checkpoint.json")), f"{label} supplemental checkpoint")
         expected, report = _reader(archive, label, checkpoint, indexes, events, headers, public, genesis, credits, batch, frame, execute, helpers[0])
+        need(_metadata(body) == _metadata(expected["physical_block"]["metadata"]),
+             "original physical body metadata differs from independent D execution", publication["result"])
         need(expected["virtual_block"] == g["virtual_block"] and expected["native_block"] == g["native_block"] and expected["state"] == g["state"]
              and expected["native_hash"] == g["native_hash"] and hex_bytes(expected["virtual_block"]["pre_state_root"], 32).hex() == body["pre_state_root"]
              and body["transactions"] == [dict(zip(("from", "to", "nonce", "amount"), struct.unpack(">BBQQ", bytes(raw)[1:])))
