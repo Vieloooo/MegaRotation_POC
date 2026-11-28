@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Read the pinned actual G1 K4 failed prefix and emit a separate FS04 companion report."""
+
+import argparse
+from collections import Counter
+from hashlib import file_digest, sha256
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+SUITE = HERE.parent
+REPO = SUITE.parents[2]
+PINS_PATH = SUITE / "independent/actual-g1-496/input-bindings.json"
+PINS_SHA = "3300929c70524725c1cff48fdf75c1ffdd6250cbf7d1ba78703a2ec33a3a638c"
+SHARED = {
+    SUITE / "evidence.py": "29bb6223138485df32f5cfaa534a5f3a0a54fcadf48e6d517e070d0cecb0d637",
+    SUITE / "raw_evidence/common.py": "5320e12595c37e461846fa289bb35cfe8192bc0c2ba68ef2e7009e8b2c0a558f",
+    SUITE.parent / "m2-healthy-force/wire.py": "7128474f8382a8164b16f31a52d84c9467694a6c0ecf173cb9ad9381b4f0c8c1",
+}
+for path, checksum in SHARED.items():
+    if sha256(path.read_bytes()).hexdigest() != checksum:
+        raise SystemExit(f"FS04 G1 shared helper pin mismatch: {path}")
+sys.path.extend((str(SUITE), str(SUITE / "raw_evidence"), str(SUITE.parent / "m2-healthy-force")))
+
+from common import Artifact, Missing, Rejected, digest, hex_bytes, json_array, json_value, need, read
+from evidence import HASH, INPUT_SCHEMA_PIN, OUTCOMES, PATH, PINS, R2, TRACE_KEYS, schema_check, uint
+import wire
+
+for module, path in zip(("evidence", "common", "wire"), SHARED):
+    if Path(sys.modules[module].__file__).resolve() != path:
+        raise SystemExit(f"FS04 G1 imported a different shared helper: {module}")
+
+
+def _local_decoder(name):
+    spec = spec_from_file_location(f"_fs04_actual_g1_{name}", HERE / f"{name}.py")
+    decoder = module_from_spec(spec)
+    sys.modules[spec.name] = decoder
+    spec.loader.exec_module(decoder)
+    return decoder
+
+
+check_native = _local_decoder("native").check_native
+check_probes = _local_decoder("probes").check_probes
+
+EVENTS = {"Grant", "AckCommitted", "ProbeChallenge", "ProbeRoundClosed", "RunFailed", "FaultBatchCommitted",
+          "ProofObserved", "RegionalDelivered", "GAccepted", "Handoff"}
+OBSERVATIONS = ("ProofObserved", "RegionalDelivered", "GAccepted", "Handoff")
+PELG_SOURCE = {"path": "poc/crates/sim-espresso/src/wire.rs",
+               "sha256": "a6c82e2004810bec14bc728043221aa4750382a283725b62f2d930536e80d2fe"}
+
+
+class Archive:
+    """Original root, or private fixture overlay with an explicit hash map for overrides."""
+
+    def __init__(self, root, fixture_overrides=None):
+        self.root = root.resolve()
+        self.overlay = fixture_overrides
+        self.checked = {}
+
+    def file(self, relative, expected=None, *, contents=True, original=False):
+        need(isinstance(relative, str) and PATH.fullmatch(relative), "invalid rooted archive path")
+        base = self.root
+        override_sha = None
+        if self.overlay is not None and not original:
+            directory, overrides = self.overlay
+            if relative in overrides:
+                base, override_sha = directory.resolve(), overrides[relative]
+        path = base / relative
+        need(path.resolve() == path, f"archive locator crosses a symlink: {relative}")
+        if expected is not None:
+            need(isinstance(expected, str) and HASH.fullmatch(expected) and expected != "0" * 64,
+                 f"noncanonical or placeholder FileRef digest: {relative}")
+        try:
+            size = path.stat().st_size
+            need(path.is_file(), f"archive artifact is not a regular file: {relative}")
+            if contents:
+                artifact = read(path)
+                actual = artifact.sha256
+            elif path in self.checked:
+                actual = self.checked[path]
+            else:
+                with path.open("rb") as stream:
+                    actual = file_digest(stream, "sha256").hexdigest()
+        except (FileNotFoundError, PermissionError) as error:
+            raise Missing(str(path)) from error
+        loc = {"absolute_original_path": str(path), "sha256": actual, "byte_offset": 0, "byte_length": size}
+        need((expected is None or actual == expected) and (override_sha is None or actual == override_sha),
+             f"archive SHA-256 mismatch: {relative}", loc)
+        self.checked[path] = actual
+        return artifact if contents else loc
+
+    def ref(self, entry, *, contents=True):
+        need(isinstance(entry, dict) and set(entry) == {"path", "sha256"}, "invalid archive FileRef")
+        return self.file(entry["path"], entry["sha256"], contents=contents)
+
+    def index(self, blob, *, contents=True):
+        value = blob.json()
+        need(isinstance(value, list), "ordered archive FileRef array", blob)
+        records = {}
+        for ref in value:
+            material = self.ref(ref, contents=contents)
+            need(ref["path"] not in records, "duplicate archive index locator", blob)
+            records[ref["path"]] = material
+        return records
+
+
+def _git(*args):
+    return subprocess.check_output(["git", "-C", str(REPO), *args])
+
+
+def _binding(archive, result):
+    source = read(PINS_PATH)
+    need(source.sha256 == PINS_SHA, "unapproved actual G1 input pins", source)
+    pins = source.json()
+    official = {}
+    for entry in pins["input_files"]:
+        name = Path(entry["path"]).name
+        official[name] = archive.file(name, entry["sha256"], original=True)
+        need(len(official[name].raw) == entry["bytes"], "official original bound length", official[name])
+    bundle_file = archive.file("evidence-bundle.json") if archive.overlay else official["evidence-bundle.json"]
+    outer_file = archive.file("manifest.json") if archive.overlay else official["manifest.json"]
+    sidecar = archive.file("manifest.sha256")
+    need(sidecar.raw == f"{outer_file.sha256}  manifest.json\n".encode(), "outer manifest sidecar bytes", sidecar)
+    bundle, outer = bundle_file.json(), outer_file.json()
+    manifest = bundle["manifest"]
+    files = outer["files"]
+    candidate = pins["producer_candidate"]
+    need(outer["bundle"] == {"path": "evidence-bundle.json", "sha256": bundle_file.sha256}
+         and manifest["candidate"] == outer["requested_candidate"] == outer["binding"]["candidate"] == candidate
+         and all(outer[k] == {"head": candidate, "dirty": False} for k in ("checkout_before", "checkout_after"))
+         and manifest["dirty"] is False and bundle["provenance"] == "recorded" and outer["provenance"] == "scenario"
+         and bundle["check_report"] is None and outer["check_report"] is None, "bundle/outer candidate, provenance or pre-report pin", outer_file)
+    for name in ("attempt_id", "backend_kind", "run_id", "config_hash", "seeds", "limits", "wall_pause"):
+        need(manifest[name] == outer[name], f"bundle and outer wrapper {name}", outer_file)
+    need(all(outer["binding"][k] == manifest[k] for k in ("run_id", "backend_kind")) and outer["planned_argv"] == manifest["command"],
+         "outer runtime invocation identity/command", outer_file)
+    need(outer["execution_started"] is True and outer["execution"] == "FAILED" and type(outer["runtime_exit_code"]) is int
+         and outer["runtime_exit_code"] == 1, "pinned outer runtime failure metadata", outer_file)
+    result["runtime"] = {"status": outer["execution"], "exit_code": outer["runtime_exit_code"], "execution_started": True,
+                         "backend": manifest["backend_kind"], "outer_manifest": outer_file.loc()}
+    result["runtime_attempts_observed"] = 1
+    codecs = []
+    for item in (*pins["producer_codec_sources"], {"revision": candidate, **PELG_SOURCE}):
+        need(item["revision"] == candidate and PATH.fullmatch(item["path"]), "invalid producer source pin", source)
+        data = _git("show", f"{candidate}:{item['path']}")
+        need(digest(data) == item["sha256"], "producer codec git blob hash mismatch", source)
+        codecs.append(item)
+    native_proto = read(REPO / "poc/proto/native.proto")
+    need(native_proto.sha256 == codecs[0]["sha256"], "local native.proto differs from pinned producer", native_proto)
+    result["binding"] = {"pins": source.loc(), "producer_candidate": candidate, "official_bundle": official["evidence-bundle.json"].loc(),
+                         "bundle": bundle_file.loc(), "outer_manifest": outer_file.loc(), "manifest_sidecar": sidecar.loc(),
+                         "archive_profile_hash": manifest["config_hash"], "run_id": manifest["run_id"], "attempt_id": manifest["attempt_id"],
+                         "producer_codec_sources": codecs, "native_proto": native_proto.loc()}
+    archived = {role: archive.ref(ref, contents=False) for role, ref in files.items()}
+    for role, checksum in outer["binding"]["inputs"].items():
+        need(role in archived and archived[role]["sha256"] == checksum, f"outer input binding digest for {role}", outer_file)
+    inputs = manifest["inputs"]
+    for name, role in (("contract", "fs01_contract"), ("independent_expectations", "fs04_expectations"),
+                       ("profile", "profile"), ("scenario", "scenario"), ("input_schema", "input_schema"),
+                       ("evidence_schema", "evidence_schema"), ("lockfile", "lockfile")):
+        need(inputs[name] == files[role], f"runtime input FileRef role {name}", bundle_file)
+    approved = {**PINS[R2], "input_schema": INPUT_SCHEMA_PIN}
+    validated = {}
+    for name, (local, checksum) in approved.items():
+        ref = archive.ref(inputs[name])
+        pin = read(SUITE / "independent/fs01" / R2 / local)
+        need(ref.sha256 == pin.sha256 == checksum and ref.raw == pin.raw, f"unapproved r2 {name} bytes", ref)
+        validated[name] = ref
+    schema_check(bundle, validated["evidence_schema"].json(), "actual G1 bundle")
+    profile_file, scenario_file = archive.ref(inputs["profile"]), archive.ref(inputs["scenario"])
+    profile, scenario = profile_file.json(), scenario_file.json()
+    schema_check(profile, validated["input_schema"].json(), "actual G1 profile", "SuiteProfile")
+    schema_check(scenario, validated["input_schema"].json(), "actual G1 scenario", "ScenarioInput")
+    need(profile_file.sha256 == manifest["config_hash"] and profile == scenario["profile"]
+         and scenario["provenance"] == "scenario" and scenario["case_id"] == outer["case_id"] == "K4"
+         and scenario["seeds"] == manifest["seeds"] and scenario["run_id"] == manifest["run_id"]
+         and profile["limits"] == manifest["limits"] and profile["backend_kind"] == manifest["backend_kind"]
+         and scenario["end"] == outer["end"] and len(scenario["fault_batches"]) == outer["fault_batch_count"],
+         "scenario/profile/outer identity and limits", scenario_file)
+    referenced = {}
+    for role in ("registry", "public_config", "policy_history", "dep", "workload", "clock_and_links"):
+        mapping = outer["references"][role]
+        need(mapping["declared"] == profile[role] and mapping["archived"] == files[role]
+             and mapping["archived"]["sha256"] == mapping["declared"]["sha256"], f"input package mapping for {role}", outer_file)
+        referenced[role] = {"declared": mapping["declared"], "original": archived[role]}
+    input_indexes = {}
+    for field, roles in (("binaries", [key for key in files if key == "binary" or key.startswith("binary_")]),
+                         ("toolchain", ["toolchain", "runtime_toolchain"])):
+        blob = archive.ref(inputs[field])
+        children = archive.index(blob, contents=False)
+        need({path: item["sha256"] for path, item in children.items()} == {files[k]["path"]: files[k]["sha256"] for k in roles},
+             f"actual {field} index role binding", blob)
+        input_indexes[field] = {"index": blob.loc(), "files": list(children.values())}
+    result["binding"].update(input_files=archived, input_package_references=referenced, input_indexes=input_indexes)
+    return bundle, scenario, files, native_proto
+
+
+def _trace(tape, archive, manifest, hard_end):
+    lines = tape.raw.split(b"\n")
+    need(len(lines) > 1 and lines[-1] == b"", "trace truncated or not LF terminated", tape)
+    at, previous = 0, -1
+    events, outcomes, kinds, exceptions, points = [], Counter(), Counter(), [], {}
+    origins, original_events = {}, {}
+    for seq, line in enumerate(lines[:-1], 1):
+        loc = tape.loc(at, len(line) + 1, trace_seq=seq)
+        row = json_value(line, loc)
+        need(isinstance(row, dict) and set(row) == TRACE_KEYS and uint(row["seq"]) and row["seq"] == seq
+             and row["run_id"] == manifest["run_id"] and row["outcome"] in OUTCOMES
+             and uint(row["source_seq"]) and uint(row["event_id"])
+             and all(isinstance(row[f], str) and row[f] for f in ("source", "recipient", "kind"))
+             and uint(row["produced_us"]) and uint(row["delivered_us"]), "invalid trace row identity/shape/sequence", loc)
+        tick = row["delivered_us"]
+        need(previous <= tick <= hard_end and row["produced_us"] <= tick, "invalid ordered trace virtual time", loc)
+        blob = archive.ref(row["raw_ref"])
+        value = blob.json()
+        origin = row["source"], row["source_seq"]
+        event = row["event_id"]
+        identity = (*origin, row["kind"], row["produced_us"], blob.sha256)
+        need(origins.setdefault(origin, event) == event and original_events.setdefault(event, identity) == identity,
+             "trace source/event bytes conflict", loc)
+        if row["kind"] in EVENTS:
+            events.append({"row": row, "data": value, "raw": blob, "loc": loc})
+        if row["outcome"] != "COMMITTED":
+            exceptions.append({"seq": seq, "kind": row["kind"], "outcome": row["outcome"], "tick_us": tick,
+                               "trace": loc, "detail": blob.loc()})
+        if seq == 1 or seq == len(lines) - 1:
+            points["start" if seq == 1 else "last"] = {"seq": seq, "tick_us": tick, "event_sha256": digest(line + b"\n")}
+            if len(lines) == 2:
+                points["last"] = points["start"]
+        at, previous = at + len(line) + 1, tick
+        kinds[row["kind"]] += 1
+        outcomes[row["outcome"]] += 1
+    need(points == {key: manifest[key] for key in ("start", "last")} and sum(outcomes.values()) <= manifest["limits"]["max_events"],
+         "trace endpoints/count disagree with bundle EventPoints", tape)
+    return events, {**points, "original": tape.loc(), "outcomes": dict(outcomes), "kinds": dict(kinds), "non_committed": exceptions}
+
+
+def _espresso(files):
+    entries = []
+    source = b"M1/healthy/espresso/v1"
+    for blob in files.values():
+        raw = blob.raw
+        need(10 <= len(raw) <= 1_048_576 and raw[:6] == b"PELG\x01\x00", "PELG header/version", blob)
+        start = 10 + int.from_bytes(raw[6:10], "little")
+        need(raw[10:start] == source and len(raw) >= start + 37, "PELG source/header extent", blob)
+        q, theta, proposed, live, finalized, count = struct.unpack_from("<QQQBQI", raw, start)
+        need(q == len(entries) and (not entries or theta >= entries[-1]["theta_us"])
+             and proposed <= finalized and live in (0, 1) and count <= 1024, "PELG prefix or timing/boolean/count", blob)
+        messages = []
+        at = start + 37
+        for index in range(count):
+            need(at + 8 <= len(raw), "truncated PELG message header", blob)
+            codec, length = struct.unpack_from("<II", raw, at)
+            at += 8
+            need(codec != 0 and length <= 65_536 and at + length <= len(raw), "PELG message codec/extent", blob)
+            messages.append({"index": index, "codec": f"0x{codec:08x}", "length": length,
+                             "payload_sha256": digest(raw[at:at + length]), "payload_offset": at,
+                             "verification": "OPAQUE_PAYLOAD"})
+            at += length
+        need(at == len(raw), "PELG trailing bytes", blob)
+        entries.append({"q": q, "theta_us": theta, "proposed_us": proposed, "finalized_us": finalized,
+                        "live_at_proposal": bool(live), "messages": messages, "original": blob.loc()})
+    return {"source": source.decode(), "objects": len(entries), "messages": sum(len(e["messages"]) for e in entries), "records": entries}
+
+
+def _quantity(value):
+    need(isinstance(value, str) and value.startswith("0x"), "noncanonical RPC quantity")
+    n = int(value, 16)
+    need(value == f"0x{n:x}", "noncanonical RPC quantity")
+    return n
+
+
+def _result_location(blob, envelope, response, value):
+    """Locate the response result in this producer's compact original RPC JSON."""
+    def js(item):
+        return json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+    lo, width = envelope["byte_offset"], envelope["byte_length"]
+    raw = blob.raw[lo:lo + width]
+    response_header = b'"response":'
+    encoded_response = js(response)
+    need(raw.count(response_header + encoded_response) == 1, "ambiguous or noncanonical original RPC response span", envelope)
+    start = raw.index(response_header + encoded_response) + len(response_header)
+    result_header = b'"result":'
+    encoded_result = js(value)
+    need(encoded_response.count(result_header + encoded_result) == 1, "ambiguous original RPC result span", envelope)
+    offset = start + encoded_response.index(result_header + encoded_result) + len(result_header)
+    return blob.loc(lo + offset, len(encoded_result))
+
+
+def _l1(files):
+    methods, commands, rpc_files = Counter(), [], []
+    headers, receipts, mines = {}, [], []
+    seen_rpc = set()
+    for name, blob in files.items():
+        if name.endswith("-command.json"):
+            command = blob.json()
+            if name.endswith("/anvil-command.json"):
+                need(isinstance(command, list) and bool(command) and all(isinstance(token, str) for token in command),
+                     "invalid archived Anvil argv", blob)
+                commands.append({"kind": "anvil_argv", "original": blob.loc()})
+            else:
+                need(isinstance(command, dict) and set(command) == {"command", "reply"}
+                     and uint(command["command"]["id"]) and command["command"]["id"] == command["reply"]["id"],
+                     "L1 command/reply original id or role", blob)
+                request, reply = command["command"], command["reply"]
+                commands.append({"id": request["id"], "operation": request["op"], "status": reply["status"],
+                                 "original": blob.loc()})
+            continue
+        need(name.endswith("-rpc.json"), "unsupported L1 index file role", blob)
+        entries = json_array(blob)
+        rpc_files.append({"rows": len(entries), "original": blob.loc()})
+        for row, envelope in entries:
+            need(isinstance(row, dict) and set(row) == {"request", "response", "result"}, "RPC record shape", envelope)
+            req, resp, result = row["request"], row["response"], row["result"]
+            method, rpc_id = req["method"], req["id"]
+            need(isinstance(method, str) and method and uint(rpc_id) and rpc_id not in seen_rpc
+                 and resp["id"] == rpc_id and req["jsonrpc"] == resp["jsonrpc"] == "2.0", "RPC method/result identity", envelope)
+            seen_rpc.add(rpc_id)
+            methods[method] += 1
+            if set(result) == {"Err"}:
+                continue
+            need(set(result) == {"Ok"} and result["Ok"] == resp["result"], "RPC response and recorded result differ", envelope)
+            value = result["Ok"]
+            if method == "eth_getBlockByNumber" and isinstance(value, dict):
+                number = _quantity(value["number"])
+                need(req["params"][0] in (value["number"], "latest"), "original header request block identity", envelope)
+                hex_bytes(value["hash"], 32)
+                old, _ = headers.setdefault(number, (value, envelope))
+                need(old["hash"] == value["hash"] and old["timestamp"] == value["timestamp"], "conflicting observed L1 header", envelope)
+            elif method == "evm_mine":
+                mines.append(envelope)
+            elif method == "eth_getTransactionReceipt" and isinstance(value, dict):
+                need(req["params"] == [value["transactionHash"]], "receipt request hash identity", envelope)
+                position = [_quantity(value["blockNumber"]), _quantity(value["transactionIndex"])]
+                status = _quantity(value["status"])
+                need(status in (0, 1) and isinstance(value["logs"], list), "receipt status/log shape", envelope)
+                receipts.append((value, {"block_tx": position, "status": status, "to": value["to"],
+                                         "contract_address": value["contractAddress"], "logs": len(value["logs"]),
+                                         "tx_hash": value["transactionHash"], "block_hash": value["blockHash"],
+                                         "rpc_record": envelope, "receipt": _result_location(blob, envelope, resp, value)}))
+    for raw, receipt in receipts:
+        block, tx_index = receipt["block_tx"]
+        need(block in headers, "receipt lacks archived block header", receipt["receipt"])
+        header, location = headers[block]
+        need(header["hash"] == raw["blockHash"] and tx_index < len(header["transactions"]), "receipt block/transaction position", receipt["receipt"])
+        tx = header["transactions"][tx_index]
+        need((tx if isinstance(tx, str) else tx["hash"]) == raw["transactionHash"], "receipt transaction identity", receipt["receipt"])
+        receipt["header"] = location
+    return {"command_files": len(commands), "rpc_arrays": len(rpc_files), "rpc_calls": sum(methods.values()), "rpc_methods": dict(methods),
+            "manual_mining_calls": len(mines), "mining_originals": mines, "commands": commands, "rpc_files": rpc_files,
+            "headers": [{"block": block, "hash": header["hash"], "timestamp_seconds": _quantity(header["timestamp"]), "original": loc}
+                        for block, (header, loc) in sorted(headers.items())],
+            "receipts": [record for _, record in receipts], "observed_successful_receipts": sum(record["status"] == 1 for _, record in receipts),
+            "observed_reverted_receipts": sum(record["status"] == 0 for _, record in receipts)}
+
+
+def _faults(files, scenario, events, run):
+    expected = {batch["batch_id"]: batch for batch in scenario["fault_batches"]}
+    observed = {event["data"]["detail"]["receipt_seq"]: event for event in events if event["row"]["kind"] == "FaultBatchCommitted"}
+    rows = []
+    for seq, blob in enumerate(files.values(), 1):
+        receipt = blob.json()
+        batch = receipt["batch"]
+        event = observed.pop(seq, None)
+        need(receipt["run_id"] == run and receipt["seq"] == seq and batch == expected.get(batch["batch_id"])
+             and event is not None and event["data"]["detail"]["batch_id"] == batch["batch_id"]
+             and event["row"]["delivered_us"] == batch["tick_us"], "fault receipt/trace/scenario join", blob)
+        rows.append({"batch_id": batch["batch_id"], "tick_us": batch["tick_us"], "receipt": blob.loc(), "trace": event["loc"]})
+    need(not observed, "fault trace receipt missing from supplied index")
+    return {"receipts": rows, "scheduled_batches": len(expected)}
+
+
+def _observations(events):
+    output = {name: [] for name in OBSERVATIONS}
+    for event in events:
+        row, raw = event["row"], event["data"]
+        name = row["kind"]
+        if name not in output:
+            continue
+        detail = raw["detail"]
+        details = {key: detail[key] for key in ("cid", "height", "view", "logical_step_id", "position", "physical_id", "anchor") if key in detail}
+        output[name].append({"trace_seq": row["seq"], "tick_us": row["delivered_us"], "pid": raw["pid"], "trace": event["loc"],
+                             "original_detail": event["raw"].loc(), "details": details})
+    return {"status": "PRODUCER_OBSERVATIONS", "counts": {k: len(v) for k, v in output.items()}, "events": output}
+
+
+def _consume(archive, result):
+    bundle, scenario, input_refs, native_proto = _binding(archive, result)
+    manifest, streams = bundle["manifest"], bundle["streams"]
+    hard_end = scenario["end"]["hard_end_us"]
+    refs = {key: archive.ref(ref) for key, ref in streams.items() if ref is not None}
+    indexes = {key: archive.index(ref) for key, ref in refs.items() if key not in ("trace", "frames")}
+    result["streams"] = {key: None if ref is None else {"file": refs[key].loc(),
+                        **({"index_entries": len(indexes[key]), "known_empty": not indexes[key]} if key in indexes else {})}
+                         for key, ref in streams.items()}
+    result["missing_facts"].extend(f"stream unavailable: {key}" for key, ref in streams.items() if ref is None)
+    events, trace = _trace(refs["trace"], archive, manifest, hard_end)
+    failure = [e for e in events if e["row"]["kind"] == "RunFailed"]
+    need(len(failure) == 1 and failure[0]["row"]["seq"] == trace["last"]["seq"]
+         and failure[0]["row"]["outcome"] == manifest["stop_reason"] == "REJECT" and trace["last"]["tick_us"] < hard_end,
+         "runtime failure is not bound to the actual terminal trace row", refs["trace"])
+    failure, = failure
+    result["runtime"].update(trace_endpoint=trace["last"], reason=failure["data"]["detail"]["reason"],
+                             trace=failure["loc"], original_failure_detail=failure["raw"].loc())
+    result["uncovered_virtual_interval"] = {"after_exclusive_us": trace["last"]["tick_us"], "through_inclusive_us": hard_end}
+    facts = result["checked_prefix"]
+    facts["trace"] = trace
+    result["producer_observations"] = _observations(events)
+    run = manifest["run_id"]
+    facts["native"] = check_native(refs["frames"], streams["frames"]["path"], indexes["identity_journals"], events,
+                                   failure, wire, wire.NativeProto(native_proto.path), run)
+    facts["probes"] = check_probes(indexes["probe_rounds"], archive.ref(input_refs["registry"]), events, run, manifest["config_hash"], wire)
+    facts["espresso"] = _espresso(indexes["public_bytes"])
+    facts["l1"] = _l1(indexes["l1_transactions_receipts"])
+    facts["faults"] = _faults(indexes["fault_receipts"], scenario, events, run)
+
+
+def _checker():
+    names = ("intake.py", "native.py", "probes.py")
+    status = _git("status", "--porcelain", "--", *(str(HERE / name) for name in names))
+    return {"revision": _git("rev-parse", "--verify", "HEAD").decode().strip(), "dirty": bool(status),
+            "code": {name: digest((HERE / name).read_bytes()) for name in names},
+            "shared_primitives": [{"source": str(path), "sha256": value} for path, value in SHARED.items()]}
+
+
+def check_prefix(root, *, fixture_overrides=None):
+    """Inspect the exact original, or an explicitly labeled private fixture overlay."""
+    result = {"report_version": "fs04-actual-g1-prefix-v1", "verdict": "INCONCLUSIVE", "evidence_integrity": "UNVERIFIED",
+              "checker": _checker(), "fixture_only": fixture_overrides is not None, "checked_prefix": {},
+              "runtime_attempts_observed": 0, "completed_f1_cases": 0, "passed_f1_cases": 0,
+              "independently_verified_controls": 0, "effective_control_total": None, "control_completeness": False,
+              "missing_facts": ["indexed final worker heads, witness-file bytes, and installation material",
+                                "Hub validation and released-output proof at those persistence boundaries",
+                                "complete signer observations/decisions, actual effective controls and coverage through 46s",
+                                "independent Final/body/ancestry authentication and G/Inbox/DA/D prefix proof",
+                                "governance replay and whole-K4/F1 conformance"], "first_difference": None}
+    try:
+        _consume(Archive(root, fixture_overrides), result)
+        result["evidence_integrity"] = "CHECKED_AVAILABLE_PREFIX"
+    except Missing as error:
+        result["missing_facts"].append(f"original unavailable: {error}")
+    except (Rejected, ValueError, TypeError, KeyError, IndexError, AssertionError, struct.error, subprocess.CalledProcessError) as error:
+        result["verdict"] = "FAIL"
+        result["evidence_integrity"] = "CONTRADICTION"
+        result["first_difference"] = {"detail": str(error), "original": getattr(error, "locator", None)}
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True, help="Original pinned G1 attempt directory")
+    parser.add_argument("--output", type=Path, required=True, help="New companion report outside the original")
+    args = parser.parse_args(argv)
+    try:
+        need(not args.output.resolve().is_relative_to(args.root.resolve()), "report output must be outside the original archive")
+        report = check_prefix(args.root)
+        with args.output.open("x", encoding="utf-8") as descriptor:
+            json.dump(report, descriptor, allow_nan=False, indent=2)
+            descriptor.write("\n")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"fs04 actual G1: {error}", file=sys.stderr)
+        return 1
+    return 1 if report["verdict"] == "FAIL" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
