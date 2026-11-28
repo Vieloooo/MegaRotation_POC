@@ -2,6 +2,8 @@
 
 Source contract/pins were frozen at `ad857199bd59c2a205fad713d0332b1d41b64b40`. This extends the **same** `actual_g1/intake.py` used for old496,with one small control decoder. Approved inputs are selected by original bundle digest,not run_id or raw tx hash. The496 binding/report stays unchanged;the repeated creation raw hash across archives does not merge b1 failure with b3 success.
 
+Narrow independent acceptance is at `90b65938cd32e3e33b719ea192ffb232335865fe`:7 semantic contradictions rejected,7 local groups pass,61,430 source locators audited. See [review and concrete report file](review-90b.md) and [FS06 existing API/field mapping](fs06-handoff.md). This is decoder acceptance,not K4/F1 PASS.
+
 ```sh
 python3 -B poc/verification/force-suite/actual_g1/intake.py \
   --root /mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-control-630b5ef-1 \

@@ -1,0 +1,60 @@
+{
+  "version": "fs04-shared-actual-g1-630-checkpoint-v1",
+  "status": "NARROW_DECODER_VERIFIED_KNOWN_SCOPED_FAIL_F1_INCONCLUSIVE",
+  "reviewed_consumer": "90b65938cd32e3e33b719ea192ffb232335865fe",
+  "producer": "630b5ef4f8b596b94597adf740eecc3820c89544",
+  "bundle_sha256": "b417f6d072aa8f1eaf4de92018019728a19fba371127b82875f2671e638e3f14",
+  "outer_manifest_sha256": "6402bf3164e0bbf2fa93c41c20abb4ce1fc68db310f20c624318aef7f165ee78",
+  "source_contract": "ad857199bd59c2a205fad713d0332b1d41b64b40",
+  "evidence_integrity": "CHECKED_AVAILABLE_PREFIX",
+  "runtime": "COMPLETED_EXIT0_SEQ31907_TAU46000000",
+  "scoped_verdict": "FAIL",
+  "f1_suite_verdict": "INCONCLUSIVE",
+  "known_monitor_assertion": {
+    "id": "C2_WAIT_FIRST_G_PUBLIC_DEADLINE",
+    "verdict": "FAIL",
+    "observed_us": 32750000,
+    "expected_us": 42000000,
+    "session_end_us": 48000000,
+    "expire_us": 42000000,
+    "trace_seq": 11869
+  },
+  "checked_counts": {
+    "native_ack_root_joins": 7191,
+    "governor_ack_decision_pairs": 2765,
+    "pending_action_joins": 10,
+    "authorized_authority_records": 1,
+    "same_raw_release_attempts": 7,
+    "post_halt_no_action_decision_steps": 250,
+    "semantic_contradictions_rejected": 7,
+    "local_test_groups": 7,
+    "original_byte_locators_audited": 61430,
+    "original_files_audited": 16567
+  },
+  "old496_behavior": "INCONCLUSIVE_EXIT2_FAILED_PREFIX_PINS_REPORTS_PRESERVED",
+  "p2_p3_bytes": "UNCHANGED",
+  "future_aad833b": "UNSEALED_NOT_CONSUMED_NO_OLD_NONCE_HASH_CONSTRAINT",
+  "fs02_measured_carrier": "305661738c4c079f01cf5d7f09fe92b4e0095b89",
+  "fs02_preflight_checkpoint_sha256": "58cd5186676c13dd7b11b65d8fe5024e5a488a377c912ff90bd3531492c32b8e",
+  "fs02_actual_preflight_counts": {
+    "cases": 40,
+    "distinct_masks": 8,
+    "steps": 360,
+    "counted_replies": 700,
+    "proposals": 20,
+    "real_gov_signatures": 0,
+    "broadcasts": 0,
+    "evm_receipts": 0,
+    "valid_controls": 0,
+    "whole_matrix": false
+  },
+  "review_source_manifest_sha256": "69a9c4f54bb41ef2edec5c6368def4fbef403d90682d7129a0054435d30cb5e8",
+  "review_sha256": "543e51d29a6a69325362f62619fa1b0bf78706cbccdef939bbe92147932f7805",
+  "existing_reviewed_report": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-630/report-reviewed-90b-630.json",
+    "sha256": "b0fdb16c5d5afb61d6f31fa201e6d5ecafa68a3140f18e718a4f22af661bc2a6"
+  },
+  "independent_archive_sha256": "60966adfd81f4499d81da8b7c9915a84a8ecb4f6492f826c87687489687b8a8c",
+  "fs06_handoff": "same CLI/check_prefix API, actual report format branch/status+byte locator mapping required; original JSON unmodified; final external pin file follows Tester",
+  "final_packaging": "docs-only; final fullSHA/codefile hashes/report absolute path/hash in data-disk Tester and fs06-handoff.json"
+}
