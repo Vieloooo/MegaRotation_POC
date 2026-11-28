@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare and archive one FS05 attempt."""
+"""Archive a Force suite attempt and optionally launch the bound runtime."""
 
 import argparse
 from hashlib import file_digest
 from importlib.metadata import version
 from pathlib import Path
+import os
 import re
 import shlex
 import signal
@@ -27,7 +28,7 @@ DOCUMENTS = {
     "fs04_expectations": SUITE / "source-expectations.md",
     "input_schema": SCHEMA,
     "evidence_schema": HERE / "evidence-schema.json",
-    "lockfile": REPO / "poc/Cargo.lock",
+    "lockfile": REPO / "poc/prototypes/i1b-runtime/Cargo.lock",
 }
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -117,20 +118,21 @@ def candidate_state():
     }
 
 
-def require_candidate(expected, actual):
+def require_candidate(expected, actual, development=False):
     if re.fullmatch(r"[0-9a-f]{40}", expected) is None or expected != actual["head"]:
         raise InputError(f"candidate must equal full checkout HEAD {actual['head']}")
-    if actual["dirty"]:
+    if actual["dirty"] and not development:
         raise InputError("candidate checkout has staged, unstaged or untracked changes")
 
 
 def create_attempt(output):
     root = DATA_ROOT.resolve(strict=True)
+    g1 = (root.parent / "fs01/g1").resolve()
     if not LABEL.fullmatch(output.name):
         raise InputError("output directory name must be a valid attempt ID")
     parent = output.parent.resolve(strict=True)
-    if not parent.is_relative_to(root):
-        raise InputError(f"output must be under {root}")
+    if not parent.is_relative_to(root) and not parent.is_relative_to(g1):
+        raise InputError(f"output must be under {root} or {g1}")
     attempt = parent / output.name
     attempt.mkdir(exist_ok=False)
     return attempt
@@ -145,15 +147,16 @@ def protocol_binding(candidate, scenario, file_hashes):
         "protocol_projection_sha256": digest(json_bytes(projection)),
         "inputs": {
             key: sha for key, sha in file_hashes.items()
-            if key not in ("case", "scenario", "paired_manifest")
+            if key not in ("case", "scenario", "paired_manifest", "runtime_invocation")
         },
     }
 
 
 def ensure_pair(path, binding, schema, archive):
     root = DATA_ROOT.resolve(strict=True)
+    g1 = (root.parent / "fs01/g1").resolve()
     path = path.resolve(strict=True)
-    if path.name != "manifest.json" or not path.is_relative_to(root):
+    if path.name != "manifest.json" or not (path.is_relative_to(root) or path.is_relative_to(g1)):
         raise InputError("paired manifest must be a previous FS05 attempt under the data root")
     prior = archive.copy("paired_manifest", "inputs/paired-manifest.json", path)
     raw = (archive.root / prior["path"]).read_bytes()
@@ -228,7 +231,7 @@ def prepare(args, archive, manifest):
 
     manifest["stage"] = "check_candidate"
     manifest["checkout_before"] = candidate_state()
-    require_candidate(args.candidate, manifest["checkout_before"])
+    require_candidate(args.candidate, manifest["checkout_before"], args.development_dirty)
 
     manifest["stage"] = "validate_inputs"
     schema = parse_json(SCHEMA.read_bytes(), str(SCHEMA))
@@ -273,6 +276,8 @@ def prepare(args, archive, manifest):
     manifest["stage"] = "bind_dependencies"
     for key, source in DOCUMENTS.items():
         archive.copy(key, f"inputs/bindings/{key}/{source.name}", source)
+    if args.profile_template is not None:
+        archive.copy("profile_template", "inputs/profile-template.json", args.profile_template)
     if schedule_bytes is not None:
         archive.copy("schedule_generator", f"inputs/bindings/{GENERATOR.name}", GENERATOR)
     toolchain = {
@@ -280,7 +285,8 @@ def prepare(args, archive, manifest):
         "python_executable": sys.executable,
         "jsonschema": version("jsonschema"),
         "git": git("--version").decode().strip(),
-        "runtime_toolchain": None,
+        "runtime_toolchain": archive.copy("runtime_toolchain", "inputs/bindings/runtime-toolchain.txt", args.runtime_toolchain)
+        if args.runtime_toolchain is not None else None,
     }
     archive.put("toolchain", "inputs/bindings/toolchain.json", json_bytes(toolchain))
     if args.binary.name != BINARY_NAME or not DIGEST.fullmatch(args.binary_sha256):
@@ -318,7 +324,48 @@ def prepare(args, archive, manifest):
     manifest["stage"] = "recheck_bindings"
     archive.verify()
     manifest["checkout_after"] = candidate_state()
-    require_candidate(args.candidate, manifest["checkout_after"])
+    require_candidate(args.candidate, manifest["checkout_after"], args.development_dirty)
+
+
+def execute(args, archive, manifest):
+    manifest["stage"] = "launch_runtime"
+    binary = archive.root / archive.files["binary"]["path"]
+    binary.chmod(0o755)
+    if hash_file(binary) != args.binary_sha256:
+        raise InputError("archived executable SHA-256 mismatch")
+    argv = [str(binary), *manifest["planned_argv"][1:]]
+    invocation = {"candidate": args.candidate, "dirty": manifest["checkout_after"]["dirty"],
+                  "attempt_id": archive.root.name, "command": manifest["planned_argv"],
+                  "wall_pause": manifest["wall_pause"], "inputs": dict(archive.files)}
+    archive.put("runtime_invocation", "inputs/runtime-invocation.json", json_bytes(invocation))
+    env = {**os.environ, "M1_CANDIDATE": args.candidate}
+    with (archive.root / "runtime.stdout").open("xb") as stdout, (archive.root / "runtime.stderr").open("xb") as stderr:
+        with subprocess.Popen(argv, cwd=archive.root, env=env, stdout=stdout, stderr=stderr) as runtime:
+            manifest["execution_started"] = True
+            manifest["pending_real_cli"] = False
+            try:
+                code = runtime.wait()
+            except KeyboardInterrupt:
+                runtime.terminate()
+                try:
+                    runtime.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    runtime.kill()
+                    runtime.wait()
+                raise
+    manifest["runtime_exit_code"] = code
+    bundle = archive.root / "runtime/evidence-bundle.json"
+    if bundle.is_file():
+        manifest["runtime_ready"] = True
+        manifest["bundle"] = {"path": "runtime/evidence-bundle.json", "sha256": hash_file(bundle)}
+    manifest["execution"] = "COMPLETED" if code == 0 else "FAILED"
+    manifest["stage"] = "recheck_runtime_bindings"
+    archive.verify()
+    observed = candidate_state()
+    require_candidate(args.candidate, observed, args.development_dirty)
+    if observed != manifest["checkout_after"]:
+        raise InputError("checkout binding changed during runtime")
+    return code
 
 
 def interrupted(signum, frame):
@@ -334,7 +381,15 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--pause-grant")
     parser.add_argument("--paired-manifest", type=Path)
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--development-dirty", action="store_true")
+    parser.add_argument("--profile-template", type=Path)
+    parser.add_argument("--runtime-toolchain", type=Path)
     args = parser.parse_args()
+    if args.execute and args.structure_only:
+        parser.error("--execute requires strict input verification")
+    if args.development_dirty and (not args.execute or args.paired_manifest is not None):
+        parser.error("--development-dirty requires an unpaired execution")
     try:
         output = create_attempt(args.output)
     except (InputError, OSError, RuntimeError) as exc:
@@ -375,6 +430,8 @@ def main():
     try:
         prepare(args, archive, manifest)
         manifest["prepare_status"] = "PREPARED"
+        if args.execute:
+            code = execute(args, archive, manifest)
     except (ArchiveLimit, KeyboardInterrupt, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         if isinstance(exc, ArchiveLimit):
             status, code = "RESOURCE_LIMIT", 3

@@ -9,7 +9,7 @@ mod public;
 mod worker;
 
 use poc_types::domain::Pid;
-use std::{fmt::Debug, path::PathBuf};
+use std::{fmt::Debug, path::{Path, PathBuf}};
 
 type M1Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -29,6 +29,22 @@ pub fn run_m4_driver(args:&[String])->M1Result<()> {m4::run_driver(args)}
 
 pub fn run(args: &[String]) -> M1Result<()> {
     match args {
+        [mode, profile_flag, profile, output_flag, output]
+            if mode == "--force-suite-export" && profile_flag == "--profile" && output_flag == "--output" =>
+        {
+            force_suite::config::export(Path::new(profile), Path::new(output))
+        }
+        [mode, scenario_flag, scenario, root_flag, root, output_flag, output]
+            if matches!(mode.as_str(), "--force-suite" | "--force-suite-check")
+                && scenario_flag == "--scenario" && root_flag == "--input-root" && output_flag == "--output" =>
+        {
+            let bound = force_suite::config::RunInput::load(Path::new(scenario), Path::new(root))?;
+            if mode == "--force-suite-check" {
+                force_suite::config::check_receipt(&bound, Path::new(output))
+            } else {
+                Err(problem("Force suite controlled execution is pending G1 runtime wiring"))
+            }
+        }
         [mode, seed_flag, seed, output_flag, output]
             if mode == "--force-suite-two-cid" && seed_flag == "--seed" && seed == "42"
                 && output_flag == "--output" =>
