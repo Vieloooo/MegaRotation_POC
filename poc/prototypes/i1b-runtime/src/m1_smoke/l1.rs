@@ -214,16 +214,34 @@ impl SuiteL1 {
     }
 
     pub fn deliver(&mut self, reader: &str, height: u64) -> M1Result<FinalizedBlock> {
-        let reply = self.apply(l1_adapter::Action::Deliver { reader: reader.into(), through_height: height, from_height: None })?;
+        self.deliver_with_commands(reader, height)
+            .map(|(block, _)| block)
+    }
+
+    pub fn deliver_with_commands(
+        &mut self,
+        reader: &str,
+        height: u64,
+    ) -> M1Result<(FinalizedBlock, [u64; 2])> {
+        let reply = self.apply(l1_adapter::Action::Deliver {
+            reader: reader.into(),
+            through_height: height,
+            from_height: None,
+        })?;
         ready(&reply)?;
+        let delivery_id = reply.id;
         let id = self.next_id;
         self.next_id += 1;
-        let command = l1_adapter::Command { id, action: l1_adapter::Action::Read {
-            reader: reader.into(), query: l1_adapter::Query::Block { height },
-        } };
+        let command = l1_adapter::Command {
+            id,
+            action: l1_adapter::Action::Read {
+                reader: reader.into(),
+                query: l1_adapter::Query::Block { height },
+            },
+        };
         let (reply, block) = self.gateway.read_finalized_block(id, reader, height);
         self.record(&command, &reply)?;
-        Ok(block?)
+        Ok((block?, [delivery_id, id]))
     }
 
     pub fn cursor(&mut self, reader: &str, height: u64) -> M1Result<Result<batch_services::accepted_view::CurrentCursor, batch_services::accepted_view::ReadError>> {

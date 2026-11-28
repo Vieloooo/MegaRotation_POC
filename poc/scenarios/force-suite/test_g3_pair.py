@@ -45,13 +45,18 @@ class ExecutedPairGate(unittest.TestCase):
         scenario = json.loads((cwd / "inputs/scenario.json").read_bytes())
         profile = invocation["inputs"]["profile"]
         point = {"seq": 1, "tick_us": scenario["end"]["hard_end_us"], "event_sha256": "a" * 64}
+        binaries = run.json_bytes([ref for key, ref in sorted(invocation["inputs"].items())
+                                   if key == "binary" or key.startswith("binary_")])
+        (cwd / "binary-index.json").write_bytes(binaries)
         (cwd / "evidence-bundle.json").write_bytes(run.json_bytes({
             "version": "fs01-i-v1", "provenance": "recorded", "snapshot": None, "frozen_prefix": None,
             "streams": {}, "manifest": {
                 "candidate": invocation["candidate"], "attempt_id": invocation["attempt_id"],
                 "dirty": False, "run_id": scenario["run_id"], "seeds": scenario["seeds"],
                 "backend_kind": scenario["profile"]["backend_kind"], "config_hash": profile["sha256"],
-                "inputs": {"profile": profile, "scenario": invocation["inputs"]["scenario"]},
+                "command": invocation["command"], "wall_pause": invocation["wall_pause"],
+                "inputs": {"profile": profile, "scenario": invocation["inputs"]["scenario"],
+                           "binaries": {"path": "binary-index.json", "sha256": run.digest(binaries)}},
                 "start": point, "last": point, "stop_reason": self.stop,
             },
         }))
@@ -163,3 +168,22 @@ class ExecutedPairGate(unittest.TestCase):
         path = prior.parent / "evidence-bundle.json"
         path.write_bytes(path.read_bytes() + b"\n")
         self.reject(prior, "recorded bundle SHA-256 mismatch")
+
+    def test_g3_pair_rejects_missing_runtime_invocation(self):
+        prior = self.baseline()
+        (prior.parent / "inputs/runtime-invocation.json").unlink()
+        self.mutate(prior, lambda manifest: manifest["files"].pop("runtime_invocation"))
+        self.reject(prior, "omits archived runtime invocation")
+
+    def test_g3_pair_rejects_rehashed_wrong_bundle_binary_index(self):
+        prior = self.baseline()
+        path = prior.parent / "binary-index.json"
+        raw_index = run.json_bytes(json.loads(path.read_bytes())[1:])
+        path.write_bytes(raw_index)
+        bundle_path = prior.parent / "evidence-bundle.json"
+        bundle = json.loads(bundle_path.read_bytes())
+        bundle["manifest"]["inputs"]["binaries"]["sha256"] = run.digest(raw_index)
+        bundle_raw = run.json_bytes(bundle)
+        bundle_path.write_bytes(bundle_raw)
+        self.mutate(prior, lambda manifest: manifest["bundle"].update(sha256=run.digest(bundle_raw)))
+        self.reject(prior, "binary index disagrees with runtime invocation")

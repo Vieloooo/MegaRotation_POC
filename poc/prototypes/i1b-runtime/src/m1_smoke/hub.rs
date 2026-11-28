@@ -30,7 +30,7 @@ use super::{
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
-        types::{DeliveryEvent, DeliveryStage, Freeze, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
+        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
@@ -99,6 +99,8 @@ enum Event {
     SuiteMine(u64),
     SuiteFinalize(u64),
     SuiteDeliverL1(u64),
+    SuiteSlowL1(Option<u64>),
+    SuiteSlowOrdering(Arc<FinalizedBlock>),
     SuiteProbeRound(u64),
     SuiteProbeReply(ProbeRequest),
     SuiteProbeReceive(g1::ProbeAck),
@@ -1667,6 +1669,7 @@ impl Hub {
                 self.schedule(input.batch.tick_us, Event::SuiteFault(input))?;
             }
             self.schedule(0, Event::SuiteDeliverL1(0))?;
+            self.schedule(0, Event::SuiteSlowL1(Some(0)))?;
             self.suite_schedule_delivery_l1(0)?;
             self.schedule(100_000,Event::SuiteBatchPrepare)?;
             self.schedule(10 * SECOND, Event::Heartbeat)?;
@@ -1946,8 +1949,15 @@ impl Hub {
                 }
                 Event::SuiteFault(batch) => {
                     let id = batch.batch.batch_id;
+                    let restores_slow_l1 = batch.batch.operations.iter().any(|op| matches!(op,
+                        FaultOperation::ReaderMaterial{reader,stream:ReaderStream::L1Control,available:true,..}
+                            if reader==g1::SLOW_PUBLIC_READER)
+                        || matches!(op,FaultOperation::Service{service:Service::L1Reader,available:true}));
                     let seq = self.suite.as_mut().expect("Force mode").commit_fault(&self.root, batch, self.now.tick)?;
                     self.log("FaultBatchCommitted", None, json!({"batch_id":id,"receipt_seq":seq}))?;
+                    if restores_slow_l1 {
+                        self.schedule(self.now.tick,Event::SuiteSlowL1(None))?;
+                    }
                 }
                 Event::SuiteMine(slot) => {
                     let host = &mut self.suite.as_mut().expect("Force mode").l1;
@@ -1985,6 +1995,8 @@ impl Hub {
                     self.log("L1Finalized", None, json!({"height":slot}))?;
                     self.schedule(self.now.tick, Event::SuiteDeliverL1(slot))?;
                     self.suite_schedule_delivery_l1(slot)?;
+                    let delay=self.suite.as_ref().expect("Force mode").clocks.public_reader_delivery_us[1];
+                    self.schedule(self.now.tick+delay,Event::SuiteSlowL1(Some(slot)))?;
                 }
                 Event::SuiteDeliverL1(height) => {
                     let covered = self.public.public_l1().finalized_tip().map(|tip| tip.height);
@@ -2001,6 +2013,8 @@ impl Hub {
                     if height==0 { self.suite_advertise_l1(0)?; }
                     self.replay(None)?;
                 }
+                Event::SuiteSlowL1(announced) => self.suite_slow_l1(announced)?,
+                Event::SuiteSlowOrdering(block) => self.suite_slow_ordering(block)?,
                 Event::SuiteProbeRound(round) => {
                     let suite = self.suite.as_mut().expect("Force mode");
                     let period = suite.clocks.probe_round_us;
@@ -2584,6 +2598,132 @@ impl Hub {
         for (role,delay) in batch_delays.into_iter().enumerate() {
             self.schedule(self.now.tick+delay,Event::SuiteDeliveryOrdering(role,Arc::clone(&row)))?;
         }
+        self.schedule(self.now.tick+batch_delays[1],Event::SuiteSlowOrdering(row))?;
+        Ok(())
+    }
+
+    fn suite_slow_l1(&mut self, announced: Option<u64>) -> M1Result<()> {
+        let suite = self.suite.as_mut().expect("Force mode");
+        let name = g1::SLOW_PUBLIC_READER;
+        let slow = &mut suite.slow_public;
+        if let Some(height) = announced {
+            slow.advertised_l1 = Some(slow.advertised_l1.map_or(height, |old| old.max(height)));
+        }
+        let Some(through) = slow.advertised_l1 else {
+            return Ok(());
+        };
+        let next = slow.delivered_l1.map_or(0, |height| height + 1);
+        for height in next..=through {
+            if !suite.faults.service(Service::L1Reader)
+                || !suite
+                    .faults
+                    .reader(name, ReaderStream::L1Control, &format!("b{height}"))
+            {
+                suite.evidence.record(
+                    self.now.tick,
+                    "l1-driver",
+                    name,
+                    "SlowGfrL1Withheld",
+                    &json!({"height":height,
+                    "advertised_through":through,"verified_through":slow.delivered_l1}),
+                    TraceOutcome::Wait,
+                )?;
+                break;
+            }
+            let (block, commands) = suite.l1.deliver_with_commands(name, height)?;
+            check(
+                block.domain() == suite.l1.gateway.domain()
+                    && block.reader() == name
+                    && block.height() == height,
+                "slow GFR L1 block does not belong to its named gateway reader",
+            )?;
+            slow.reader.receive_l1(&block, &self.public.inputs)?;
+            slow.delivered_l1 = Some(height);
+            let refs = suite.evidence.delivered_l1_refs(commands)?;
+            suite.evidence.record(self.now.tick,"l1-driver",name,"SlowGfrL1Delivered",&json!({"height":height,
+                "advertised_through":through,"block_hash":block.verified_block()["hash"],"commands":refs}),TraceOutcome::Committed)?;
+        }
+        self.suite_advance_slow_public()
+    }
+
+    fn suite_slow_ordering(&mut self, block: Arc<FinalizedBlock>) -> M1Result<()> {
+        let suite = self.suite.as_mut().expect("Force mode");
+        let name = g1::SLOW_PUBLIC_READER;
+        let q = block.proposal.q;
+        let raw_ref = suite.evidence.ordering_ref(q)?;
+        let input = json!({"q":q,"theta_us":block.proposal.theta_us.0,"raw_ref":raw_ref});
+        if !suite
+            .faults
+            .reader(name, ReaderStream::Espresso, &format!("q{q}"))
+        {
+            suite.evidence.record_at(
+                block.finalized_at_us.0,
+                self.now.tick,
+                "ordering",
+                name,
+                "SlowGfrOrderingWithheld",
+                &input,
+                TraceOutcome::Wait,
+            )?;
+            return Ok(());
+        }
+        suite
+            .slow_public
+            .reader
+            .receive_espresso((*block).clone(), self.now.tick)?;
+        suite.evidence.record_at(
+            block.finalized_at_us.0,
+            self.now.tick,
+            "ordering",
+            name,
+            "SlowGfrOrderingDelivered",
+            &input,
+            TraceOutcome::Committed,
+        )?;
+        self.suite_advance_slow_public()
+    }
+
+    fn suite_advance_slow_public(&mut self) -> M1Result<()> {
+        let suite = self.suite.as_mut().expect("Force mode");
+        let slow = &mut suite.slow_public;
+        let (status, commits) = slow.reader.advance_with_status(&self.public)?;
+        for commit in commits {
+            slow.record_commit(
+                &mut suite.evidence,
+                true,
+                self.now.tick,
+                commit.state.public_state(),
+            )?;
+        }
+        if let Some(poc_viewer_gfr::ReplayStatus::Wait {
+            next_position,
+            missing,
+        }) = status
+        {
+            use poc_viewer_gfr::Missing;
+            let missing = missing
+                .iter()
+                .map(|item| match item {
+                    Missing::L1Header { height } => json!({"kind":"L1Header","height":height}),
+                    Missing::L1ControlCoverage { through_height } => {
+                        json!({"kind":"L1ControlCoverage","through_height":through_height})
+                    }
+                    other => json!({"detail":format!("{other:?}")}),
+                })
+                .collect::<Vec<_>>();
+            let state = slow.reader.state();
+            suite.evidence.record(
+                self.now.tick,
+                g1::SLOW_PUBLIC_READER,
+                "hub",
+                "SlowGfrWait",
+                &json!({
+                "pc":state.pc,"branch":state.branch,"next_position":next_position,"missing":missing,
+                "l1_advertised_through":slow.advertised_l1,"l1_verified_through":slow.delivered_l1,
+                "ordering_tip":slow.reader.ordering_tip()}),
+                TraceOutcome::Wait,
+            )?;
+        }
         Ok(())
     }
 
@@ -2724,6 +2864,9 @@ impl Hub {
                 "local_visible_us":self.now.tick,"new_acceptances":rows.iter().map(|row|json!({
                     "height":row.height,"hub_accept_seq":row.accept_seq,"tick_us":row.accepted_us,
                     "source_ref":row.source_ref,"physical_ancestry_ref":row.physical_ancestry_ref})).collect::<Vec<_>>() }))?)?;
+            if role==0 {
+                suite.slow_public.record_commit(&mut suite.evidence,false,self.now.tick,commit.state.public_state())?;
+            }
             emitted.extend(out);
             inputs.pending_g[role].pop_front();
         }

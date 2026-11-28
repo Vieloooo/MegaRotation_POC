@@ -49,7 +49,7 @@ pub(crate) struct Submitted {
     pub dispatch_ref: Vec<u8>,
 }
 
-/// Independently delivered public inputs for a named batch service.
+/// Independently delivered public inputs for one named reader.
 pub(super) struct DeliveryPublicReader {
     name: String,
     l1: super::l1::Reader,
@@ -72,7 +72,11 @@ impl DeliveryPublicReader {
             espresso: checked(ReaderState::new(SOURCE.to_vec(), name.as_bytes().to_vec()))?,
             replay: genesis.clone(),
             // Genesis is the initial complete prefix, before any L1 receipt.
-            coverage: L1Position { block: 0, tx: 0, log: 0 },
+            coverage: L1Position {
+                block: 0,
+                tx: 0,
+                log: 0,
+            },
         })
     }
 
@@ -81,15 +85,43 @@ impl DeliveryPublicReader {
         block: &batch_services::accepted_view::FinalizedBlock,
         public: &PublicInputs,
     ) -> M1Result<()> {
-        check(block.reader() == self.name, "Force batch reader received another reader's sealed block")?;
-        let verified = block.verified_block();
+        check(
+            block.reader() == self.name,
+            "Force batch reader received another reader's sealed block",
+        )?;
+        self.receive_verified_block(block.verified_block(), block.height(), public)
+    }
+
+    fn receive_verified_block(
+        &mut self,
+        verified: &Value,
+        height: u64,
+        public: &PublicInputs,
+    ) -> M1Result<()> {
         let header = self.l1.receive(verified, public)?;
-        check(header.height == block.height(), "Force batch reader block height disagrees with the gateway")?;
-        if let Some(event) = verified["events"].as_array().and_then(|events| events.last()) {
+        check(
+            header.height == height,
+            "Force public reader block height disagrees with the gateway",
+        )?;
+        if let Some(event) = verified["events"]
+            .as_array()
+            .and_then(|events| events.last())
+        {
             let row = &event["position"];
-            let index = |key: &str| row[key].as_u64().ok_or_else(|| super::problem(format!("missing verified L1 {key}")));
-            let last = L1Position { block: index("block")?, tx: index("tx")?, log: index("log")? };
-            check(last.block == header.height && last >= self.coverage, "Force batch reader position regression")?;
+            let index = |key: &str| {
+                row[key]
+                    .as_u64()
+                    .ok_or_else(|| super::problem(format!("missing verified L1 {key}")))
+            };
+            let last = L1Position {
+                block: index("block")?,
+                tx: index("tx")?,
+                log: index("log")?,
+            };
+            check(
+                last.block == header.height && last >= self.coverage,
+                "Force batch reader position regression",
+            )?;
             self.coverage = last;
         }
         Ok(())
@@ -101,22 +133,60 @@ impl DeliveryPublicReader {
     }
 
     pub fn advance(&mut self, public: &Public) -> M1Result<Vec<DeliveryPublicCommit>> {
-        let Some((q, theta)) = self.espresso.tip() else { return Ok(Vec::new()) };
-        let bound = ReplayPosition { key_us: theta.0, kind: ReplayKind::Espresso, index: ReplayIndex::Espresso(q) };
+        self.advance_with_status(public).map(|(_, commits)| commits)
+    }
+
+    pub fn state(&self) -> &gfr::PublicReplayState {
+        self.replay.public_state()
+    }
+
+    pub fn ordering_tip(&self) -> Option<(u64, u64)> {
+        self.espresso.tip().map(|(q, theta)| (q, theta.0))
+    }
+
+    pub fn advance_with_status(
+        &mut self,
+        public: &Public,
+    ) -> M1Result<(Option<ReplayStatus>, Vec<DeliveryPublicCommit>)> {
+        let Some((q, theta)) = self.espresso.tip() else {
+            return Ok((None, Vec::new()));
+        };
+        let bound = ReplayPosition {
+            key_us: theta.0,
+            kind: ReplayKind::Espresso,
+            index: ReplayIndex::Espresso(q),
+        };
         let result = public.advance_reader(&self.replay, &self.espresso, &self.l1, &bound)?;
-        check(matches!(result.status, ReplayStatus::Ready | ReplayStatus::Wait { .. }),
-            format!("{} public replay: {:?}", self.name, result.status))?;
+        check(
+            matches!(
+                result.status,
+                ReplayStatus::Ready | ReplayStatus::Wait { .. }
+            ),
+            format!("{} public replay: {:?}", self.name, result.status),
+        )?;
         let mut commits = Vec::with_capacity(result.added_records.len());
         for record in &result.added_records {
             let first_new_row = self.replay.public_state().entries.len();
-            let commit = public.advance_reader(&self.replay, &self.espresso, &self.l1, &record.position)?;
-            check(commit.status == ReplayStatus::Ready && commit.state.public_state().pc.as_ref() == Some(&record.position)
-                && commit.added_records.as_slice() == [record.clone()], "Force batch reader missed exact committed replay position")?;
+            let commit =
+                public.advance_reader(&self.replay, &self.espresso, &self.l1, &record.position)?;
+            check(
+                commit.status == ReplayStatus::Ready
+                    && commit.state.public_state().pc.as_ref() == Some(&record.position)
+                    && commit.added_records.as_slice() == [record.clone()],
+                "Force batch reader missed exact committed replay position",
+            )?;
             self.replay = commit.state;
-            commits.push(DeliveryPublicCommit { state: self.replay.clone(), coverage: self.coverage, first_new_row });
+            commits.push(DeliveryPublicCommit {
+                state: self.replay.clone(),
+                coverage: self.coverage,
+                first_new_row,
+            });
         }
-        check(self.replay == result.state, "Force batch reader exact positions disagree with its complete replay")?;
-        Ok(commits)
+        check(
+            self.replay == result.state,
+            "Force batch reader exact positions disagree with its complete replay",
+        )?;
+        Ok((Some(result.status), commits))
     }
 }
 
@@ -760,5 +830,215 @@ fn public_l1<'a>(
     match anvil {
         Some(reader) => reader,
         None => fixture,
+    }
+}
+
+#[cfg(test)]
+mod g3_tests {
+    use super::*;
+    use crate::native_config::Resolved;
+    use commonware_codec::Encode;
+    use commonware_consensus::{
+        simplex::types::{Finalization, Finalize, Proposal},
+        types::{Epoch, Round, View},
+    };
+    use commonware_cryptography::sha256::Digest;
+    use commonware_parallel::Sequential;
+    use commonware_utils::iter::NonEmpty;
+    use poc_publication_bridge::publication_messages;
+
+    fn fixture_final_h1(public: &Public) -> Vec<sim_espresso::LogMessage> {
+        let descriptor = initial_descriptor(&public.replay).unwrap().clone();
+        let material = ReadyMaterial::prepare(
+            public.inputs.clone(),
+            &Install {
+                descriptor: descriptor.clone(),
+                execution: public.inputs.genesis.clone(),
+                history: vec![],
+                prepared_at_us: 13 * SECOND,
+                projected_l1_lag_us: None,
+                plan_basis: None,
+                resume_cut: None,
+                resume_cut_digest: None,
+            },
+            Pid::new(0).unwrap(),
+        )
+        .unwrap();
+        let InputStatus::Ready(block) = material.build(&[], descriptor.anchor.block.block_id, 1)
+        else {
+            panic!("missing fixture h1")
+        };
+        let proposal = Proposal::new(
+            Round::new(Epoch::new(1), View::new(1)),
+            View::new(0),
+            Digest(*block.digest().unwrap().as_bytes()),
+        );
+        let native = Resolved::normal(&public.finality.0, &descriptor).unwrap();
+        let mut signers = (0..4).map(|member| {
+            native
+                .signer(u32::from(member), fixture_key(Pid::new(member).unwrap()))
+                .unwrap()
+        });
+        let first = signers.next().unwrap();
+        let votes = NonEmpty::new(
+            Finalize::sign(&first, proposal.clone()).unwrap(),
+            signers.map(|signer| Finalize::sign(&signer, proposal.clone()).unwrap()),
+        );
+        let proof = Finalization::from_owned_finalizes(&first, votes, &Sequential)
+            .unwrap()
+            .encode()
+            .to_vec();
+        let result = public.result(descriptor, vec![block], proof).unwrap();
+        publication_messages(&result, SOURCE).unwrap()
+    }
+
+    fn fixture_block(header: &L1Header) -> Value {
+        let events = if header.height == 8 {
+            json!([{"event":"force","branch":0,"seq":1,"act":header.timestamp_s+10,
+            "position":{"block":8,"tx":0,"log":0},"policy":{"enabled_mask":4,"order":[0,1,2],"l1_floor":3}}])
+        } else {
+            json!([])
+        };
+        json!({"number":header.height,"hash":format!("0x{}",poc_types::hex(header.hash.as_bytes())),
+            "timestamp":header.timestamp_s,"header_and_transactions":{"parentHash":format!("0x{}",poc_types::hex(header.parent_hash.as_bytes()))},
+            "events":events})
+    }
+
+    #[test]
+    fn g3_slow_reader_waits_for_original_l1_then_matches_same_force_position() {
+        // Normalized fixture L1 input and a real four-signature Commonware
+        // Final. This exercises the same reader/replay path without an
+        // Anvil run or constructing a synthetic sealed FinalizedBlock.
+        let root = std::env::temp_dir().join(format!("poc-g3-readers-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let public = Public::with_inputs(
+            &root,
+            PublicInputs::fixture().unwrap(),
+            true,
+            true,
+            false,
+            false,
+            Some(([1; 32], 3 * SECOND)),
+        )
+        .unwrap();
+        let mut healthy = DeliveryPublicReader::new("batcher", &public.replay).unwrap();
+        let mut slow = DeliveryPublicReader::new("slow-gfr-control", &public.replay).unwrap();
+        for row in public.inputs.l1.rows.iter().take(10) {
+            let header = &row.header;
+            let block = fixture_block(header);
+            healthy
+                .receive_verified_block(&block, header.height, &public.inputs)
+                .unwrap();
+            if header.height < 8 {
+                slow.receive_verified_block(&block, header.height, &public.inputs)
+                    .unwrap();
+            }
+        }
+        let mut ordering = SimEspresso::new(
+            SOURCE.to_vec(),
+            TimestampPolicy::Offset {
+                offset_us: 0,
+                quantum_us: 1,
+            },
+        )
+        .unwrap();
+        ordering
+            .propose(TickUs(11 * SECOND + 1_000), true, fixture_final_h1(&public))
+            .unwrap();
+        let first = ordering
+            .finalize(0, TickUs(11 * SECOND + 2_000))
+            .unwrap()
+            .clone();
+        ordering.propose(TickUs(26 * SECOND), true, vec![]).unwrap();
+        let through = ordering
+            .finalize(1, TickUs(26 * SECOND + 1_000))
+            .unwrap()
+            .clone();
+        for reader in [&mut healthy, &mut slow] {
+            reader
+                .receive_espresso(first.clone(), first.finalized_at_us.0)
+                .unwrap();
+            reader
+                .receive_espresso(through.clone(), through.finalized_at_us.0)
+                .unwrap();
+        }
+        let (ready, healthy_commits) = healthy.advance_with_status(&public).unwrap();
+        assert_eq!(ready, Some(ReplayStatus::Ready));
+        let (wait, _) = slow.advance_with_status(&public).unwrap();
+        let Some(ReplayStatus::Wait {
+            next_position,
+            missing,
+        }) = wait
+        else {
+            panic!("missing b8 did not WAIT")
+        };
+        assert!(missing.iter().any(|entry| matches!(
+            entry,
+            gfr::Missing::L1ControlCoverage { through_height: 8 }
+                | gfr::Missing::L1Header { height: 8 }
+        )));
+        assert_eq!(slow.state().branch, 0);
+        assert_eq!(slow.state().entries.len(), 1);
+        let before = slow.state().pc.clone();
+        let later = fixture_block(&public.inputs.l1.rows[9].header);
+        assert!(
+            slow.receive_verified_block(&later, 9, &public.inputs)
+                .is_err()
+        );
+        assert_eq!(slow.state().pc, before);
+        assert!(slow.advance_with_status(&public).unwrap().1.is_empty());
+
+        let original = fixture_block(&public.inputs.l1.rows[8].header);
+        slow.receive_verified_block(&original, 8, &public.inputs)
+            .unwrap();
+        slow.receive_verified_block(&later, 9, &public.inputs)
+            .unwrap();
+        let (ready, slow_commits) = slow.advance_with_status(&public).unwrap();
+        assert_eq!(ready, Some(ReplayStatus::Ready));
+        let force = ReplayPosition {
+            key_us: 26 * SECOND,
+            kind: ReplayKind::Force,
+            index: ReplayIndex::L1(L1Position {
+                block: 8,
+                tx: 0,
+                log: 0,
+            }),
+        };
+        let at_force = |commits: Vec<DeliveryPublicCommit>| {
+            let matched = commits
+                .into_iter()
+                .filter(|commit| commit.state.public_state().pc.as_ref() == Some(&force))
+                .collect::<Vec<_>>();
+            assert_eq!(matched.len(), 1);
+            matched.into_iter().next().unwrap().state
+        };
+        let healthy_force = at_force(healthy_commits);
+        let slow_force = at_force(slow_commits);
+        let h = healthy_force.public_state();
+        let s = slow_force.public_state();
+        assert_eq!(h.branch, 1);
+        assert_eq!(h.l1_floor, s.l1_floor);
+        assert_eq!(h.policies, s.policies);
+        assert_eq!(h.plan_bases, s.plan_bases);
+        assert_eq!(h.entries, s.entries);
+        assert_eq!(h.tail, s.tail);
+        let Tail::Next(assigned) = &s.tail else {
+            panic!("missing Force successor")
+        };
+        assert_eq!(assigned.anchor.block.height, 1);
+        assert_eq!(s.entries.len(), 1);
+        slow.receive_espresso(through.clone(), through.finalized_at_us.0)
+            .unwrap();
+        assert!(slow.advance_with_status(&public).unwrap().1.is_empty());
+        eprintln!(
+            "fixture WAIT pc={before:?}, next={next_position:?}, missing={missing:?}; same original b8 Force once at {force:?}"
+        );
     }
 }

@@ -16,8 +16,10 @@ use crate::{
     m1_smoke::{M1Result, check, checked, l1::SuiteL1, problem, worker::durable_file},
 };
 use commonware_cryptography::Signer;
-use poc_types::domain::{ExecutionAnchor, Hash32, Pid, RegionId, RegistryRecord};
-use poc_viewer_gfr::{ChainView, ReplayEffect, ReplayRecord};
+use poc_types::domain::{ExecutionAnchor, Hash32, Pid, RegionId, RegistryRecord, ReplayKind};
+use poc_viewer_gfr::{
+    ChainView, PublicReplayState, ReplayEffect, ReplayRecord, Tail, encode_position,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -157,9 +159,143 @@ pub(crate) struct Runtime {
     pub max_events: u64,
     pub evidence: Evidence,
     pub delivery_inputs: DeliveryInputs,
+    pub slow_public: SlowPublic,
     probes: BTreeMap<(u64, RegionId), ProbeRound>,
     probe_responders: Vec<ProbeResponder>,
     fault_steps: BTreeMap<u64, (FaultBatch, u64)>,
+}
+
+pub(crate) const SLOW_PUBLIC_READER: &str = "slow-gfr-control";
+
+pub(crate) struct SlowPublic {
+    pub reader: crate::m1_smoke::public::DeliveryPublicReader,
+    pub advertised_l1: Option<u64>,
+    pub delivered_l1: Option<u64>,
+    unmatched: [BTreeMap<String, PositionObservation>; 2],
+}
+
+struct PositionObservation {
+    tick_us: u64,
+    raw_ref: FileRef,
+    projection: serde_json::Value,
+}
+
+impl SlowPublic {
+    fn new(genesis: &poc_viewer_gfr::ReplayState) -> M1Result<Self> {
+        Ok(Self {
+            reader: crate::m1_smoke::public::DeliveryPublicReader::new(
+                SLOW_PUBLIC_READER,
+                genesis,
+            )?,
+            advertised_l1: None,
+            delivered_l1: None,
+            unmatched: std::array::from_fn(|_| BTreeMap::new()),
+        })
+    }
+
+    /// Compare independent committed views at a full force ReplayPosition.
+    /// No observation here is an input to either reader's replay.
+    pub fn record_commit(
+        &mut self,
+        evidence: &mut Evidence,
+        slow: bool,
+        tick_us: u64,
+        state: &PublicReplayState,
+    ) -> M1Result<()> {
+        let record = state
+            .records
+            .last()
+            .ok_or_else(|| problem("missing independent GFR commit"))?;
+        check(
+            state.pc.as_ref() == Some(&record.position),
+            "independent GFR snapshot is not at its record",
+        )?;
+        let is_force = record.position.kind == ReplayKind::Force;
+        if !slow && !is_force {
+            return Ok(());
+        }
+        let reader = if slow {
+            SLOW_PUBLIC_READER
+        } else {
+            DELIVERY_READERS[0]
+        };
+        let gpos = poc_types::hex(&encode_position(&record.position)?);
+        let projection = replay_projection(state, record, is_force)?;
+        let event = evidence.record(
+            tick_us,
+            reader,
+            "hub",
+            "IndependentGfrCommitted",
+            &serde_json::json!({
+            "reader":reader,"gpos":gpos,"projection":projection}),
+            TraceOutcome::Committed,
+        )?;
+        if !is_force {
+            return Ok(());
+        }
+
+        let side = if slow { 1 } else { 0 };
+        let observed = PositionObservation {
+            tick_us,
+            raw_ref: event.raw_ref,
+            projection,
+        };
+        let Some(peer) = self.unmatched[1 - side].remove(&gpos) else {
+            check(
+                self.unmatched[side].insert(gpos, observed).is_none(),
+                "independent Force position was applied twice",
+            )?;
+            return Ok(());
+        };
+        let (healthy, delayed) = if slow {
+            (peer, observed)
+        } else {
+            (observed, peer)
+        };
+        let equal = healthy.projection == delayed.projection;
+        evidence.record(tick_us,"gfr-observer","hub","SamePositionGfrComparison",&serde_json::json!({
+            "position":record.position,"gpos":gpos,"equal":equal,
+            "healthy":{"reader":DELIVERY_READERS[0],"committed_us":healthy.tick_us,"raw_ref":healthy.raw_ref},
+            "slow":{"reader":SLOW_PUBLIC_READER,"committed_us":delayed.tick_us,"raw_ref":delayed.raw_ref},
+        }), if equal {TraceOutcome::Committed} else {TraceOutcome::Reject})?;
+        Ok(())
+    }
+}
+
+fn replay_projection(
+    state: &PublicReplayState,
+    record: &ReplayRecord,
+    include_prefix: bool,
+) -> M1Result<serde_json::Value> {
+    let tail = match &state.tail {
+        Tail::Next(descriptor) => serde_json::json!({"next":descriptor}),
+        Tail::Pending(boundary) => serde_json::json!({"pending":boundary}),
+        Tail::Halt { boundary, anchor } => serde_json::json!({"halt":boundary,"anchor":anchor}),
+    };
+    let head = state.entries.last().map_or_else(
+        || {
+            serde_json::json!({"height":state.genesis.anchor.block.height,
+        "native_hash":state.genesis.native_hash,"post_root":state.config.genesis_state_root})
+        },
+        |row| {
+            serde_json::json!({"height":row.block.virtual_block.metadata.height,
+            "native_hash":row.block.native_hash,"post_root":row.block.native_block.post_state_root})
+        },
+    );
+    let mut result = serde_json::json!({"pc":record.position,"tail":tail,"branch":state.branch,"l1_floor":state.l1_floor,
+        "head":head,"events":record.events});
+    if include_prefix {
+        let policies=state.policies.iter().map(|(branch,active)|serde_json::json!({"branch":branch,
+            "mask_and_order":active.policy.mask_and_order(),"signed_floor":active.policy.signed_floor,
+            "force":active.force,"control_seq":active.control_seq,"floor":active.floor})).collect::<Vec<_>>();
+        let plan_bases=state.plan_bases.iter().map(|(cid,basis)|serde_json::json!({"cid":cid,"basis":poc_types::hex(&basis.encode())})).collect::<Vec<_>>();
+        let rows=state.entries.iter().map(|row|serde_json::json!({"height":row.block.virtual_block.metadata.height,
+            "position":row.position,"native_hash":row.block.native_hash,"post_root":row.block.native_block.post_state_root,
+            "parent":row.block.native_block.parent,"physical_digest":row.block.physical_digest})).collect::<Vec<_>>();
+        result["history"] = serde_json::json!({"policies":policies,"plan_bases":plan_bases});
+        result["g_prefix"] = serde_json::json!({"genesis":state.genesis,"rows":rows});
+    }
+    Ok(result)
 }
 
 pub(crate) struct RunEnd {
@@ -623,6 +759,7 @@ impl Runtime {
             max_events: input.scenario.profile.limits.max_events,
             evidence: Evidence::new(root, input)?,
             delivery_inputs: DeliveryInputs::new(root, &public.replay)?,
+            slow_public: SlowPublic::new(&public.replay)?,
             probes: BTreeMap::new(),
             probe_responders,
             fault_steps: BTreeMap::new(),

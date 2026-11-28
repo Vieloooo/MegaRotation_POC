@@ -221,11 +221,27 @@ def ensure_pair(path, binding, schema, archive, executed=False):
     if computed != binding:
         left, right = computed["inputs"], binding["inputs"]
         differences = sorted(key for key in left.keys() | right.keys() if left.get(key) != right.get(key))
-        differences.extend(key for key in computed.keys() - {"inputs"} if computed[key] != binding[key])
+        differences.extend(key for key in sorted(computed.keys() - {"inputs"}) if computed[key] != binding[key])
         raise InputError(f"paired manifest has different run_id or bound inputs: {', '.join(differences)}")
 
 
 def verify_executed_baseline(root, manifest, metadata, files, schema):
+    invocation_ref = files.get("runtime_invocation")
+    if invocation_ref is None:
+        raise InputError("paired manifest omits archived runtime invocation")
+    invocation_path = reference_path(schema, root, invocation_ref)
+    invocation_raw = regular_file(invocation_path).read_bytes()
+    if digest(invocation_raw) != invocation_ref["sha256"]:
+        raise InputError("paired archived runtime invocation SHA-256 mismatch")
+    invocation = parse_json(invocation_raw, str(invocation_path))
+    invocation_identity = {"candidate": manifest["requested_candidate"], "dirty": False,
+                           "attempt_id": manifest.get("attempt_id"), "command": manifest.get("planned_argv"),
+                           "wall_pause": manifest.get("wall_pause")}
+    if not isinstance(invocation, dict) or any(invocation.get(key) != value for key, value in invocation_identity.items()):
+        raise InputError("paired archived runtime invocation identity disagrees with manifest")
+    if invocation.get("inputs") != {key: ref for key, ref in files.items() if key != "runtime_invocation"}:
+        raise InputError("paired archived runtime invocation dependencies disagree with manifest")
+
     reference = manifest.get("bundle")
     path = reference_path(schema, root, reference)
     raw = regular_file(path).read_bytes()
@@ -242,6 +258,17 @@ def verify_executed_baseline(root, manifest, metadata, files, schema):
     bound_inputs = ending.get("inputs")
     if not isinstance(bound_inputs, dict) or any(bound_inputs.get(key) != files[key] for key in ("profile", "scenario")):
         raise InputError("paired recorded bundle references different profile or scenario bytes")
+    if ending.get("command") != invocation["command"] or ending.get("wall_pause") != invocation["wall_pause"]:
+        raise InputError("paired recorded bundle command disagrees with runtime invocation")
+    binaries_ref = bound_inputs.get("binaries")
+    binaries_path = reference_path(schema, root, binaries_ref)
+    binaries_raw = regular_file(binaries_path).read_bytes()
+    if digest(binaries_raw) != binaries_ref["sha256"]:
+        raise InputError("paired recorded bundle binary index SHA-256 mismatch")
+    expected_binaries = [ref for key, ref in sorted(invocation["inputs"].items())
+                         if key == "binary" or key.startswith("binary_")]
+    if parse_json(binaries_raw, str(binaries_path)) != expected_binaries:
+        raise InputError("paired recorded bundle binary index disagrees with runtime invocation")
     stop = ending.get("stop_reason")
     states = {"END_CONDITION": "COMPLETED", "WAIT_AT_END": "WAIT_AT_END"}
     if not isinstance(stop, str) or stop not in states or manifest.get("execution") != states[stop] or manifest.get("stop_reason") != stop:

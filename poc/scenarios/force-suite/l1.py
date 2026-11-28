@@ -15,7 +15,7 @@ from governance_port import GovernancePort, _m3, codec
 
 
 READERS = ["public-a", "public-b", "signer-0", "signer-1", "signer-2",
-           "batcher", "certifier", "d-a", "d-b"]
+           "batcher", "certifier", "d-a", "d-b", "slow-gfr-control"]
 CHAIN_ID = 31337
 
 

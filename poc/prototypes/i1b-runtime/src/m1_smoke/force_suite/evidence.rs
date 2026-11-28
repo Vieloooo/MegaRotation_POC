@@ -50,6 +50,21 @@ struct FrozenPrefix {
 }
 
 impl Evidence {
+    pub fn delivered_l1_refs(&self, commands: [u64; 2]) -> M1Result<Vec<Value>> {
+        commands.into_iter().map(|id| {
+            let directory = self.output.join("l1");
+            Ok(json!({"id":id,"command":from_path(&self.root,&directory.join(format!("{id:08}-command.json")))?,
+                "rpc":from_path(&self.root,&directory.join(format!("{id:08}-rpc.json")))?}))
+        }).collect()
+    }
+
+    pub fn ordering_ref(&self, q: u64) -> M1Result<FileRef> {
+        from_path(
+            &self.root,
+            &self.output.join("espresso").join(format!("{q:04}.bin")),
+        )
+    }
+
     pub fn new(output: &Path, input: &RunInput) -> M1Result<Self> {
         let root = output
             .parent()
