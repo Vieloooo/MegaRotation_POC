@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FS01-I v1 assembled ScenarioInput",
+  "$ref": "#/$defs/ScenarioInput",
+  "$defs": {
+    "FileRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path","sha256"],
+      "properties": {
+        "path": {"type":"string","pattern":"^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"},
+        "sha256": {"type":"string","pattern":"^[a-f0-9]{64}$"}
+      }
+    },
+    "Limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_events","max_evidence_bytes","dep_through_height","l1_through_block","payer_initial_balance"],
+      "properties": {
+        "max_events": {"type":"integer","minimum":1,"maximum":18446744073709551615},
+        "max_evidence_bytes": {"type":"integer","minimum":1,"maximum":18446744073709551615},
+        "dep_through_height": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+        "l1_through_block": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+        "payer_initial_balance": {"type":"integer","minimum":0,"maximum":18446744073709551615}
+      }
+    },
+    "Seeds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fault","scheduler","workload"],
+      "properties": {
+        "fault": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+        "scheduler": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+        "workload": {"type":"integer","minimum":0,"maximum":18446744073709551615}
+      }
+    },
+    "SuiteProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "backend_kind",
+        "registry",
+        "public_config",
+        "policy_history",
+        "dep",
+        "workload",
+        "clock_and_links",
+        "sequence_window_blocks",
+        "window_heights",
+        "clock_error_us",
+        "rpc_one_way_us",
+        "l1_slot_us",
+        "l2_slot_us",
+        "limits"
+      ],
+      "properties": {
+        "id": {"const":"force-f1-n64-v1"},
+        "backend_kind": {"enum":["native-15","region-model"]},
+        "registry": {"$ref":"#/$defs/FileRef"},
+        "public_config": {"$ref":"#/$defs/FileRef"},
+        "policy_history": {"$ref":"#/$defs/FileRef"},
+        "dep": {"$ref":"#/$defs/FileRef"},
+        "workload": {"$ref":"#/$defs/FileRef"},
+        "clock_and_links": {"$ref":"#/$defs/FileRef"},
+        "sequence_window_blocks": {"const":64},
+        "window_heights": {"const":10},
+        "clock_error_us": {"const":1000},
+        "rpc_one_way_us": {"const":250},
+        "l1_slot_us": {"const":2000000},
+        "l2_slot_us": {"const":1000000},
+        "limits": {"$ref":"#/$defs/Limits"}
+      }
+    },
+    "FaultOperation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op","region","mask"],
+          "properties": {
+            "op": {"const":"reachability"},
+            "region": {"type":"integer","minimum":0,"maximum":2},
+            "mask": {"type":"integer","minimum":0,"maximum":31}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op","region","mask"],
+          "properties": {
+            "op": {"const":"participation"},
+            "region": {"type":"integer","minimum":0,"maximum":2},
+            "mask": {"type":"integer","minimum":0,"maximum":31}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op","region","enabled"],
+          "properties": {"op":{"const":"production"},"region":{"type":"integer","minimum":0,"maximum":2},"enabled":{"type":"boolean"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op","region","enabled"],
+          "properties": {"op":{"const":"publication"},"region":{"type":"integer","minimum":0,"maximum":2},"enabled":{"type":"boolean"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op","reader","stream","object_key","available"],
+          "properties": {
+            "op": {"const":"reader_material"},
+            "reader": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"},
+            "stream": {"enum":["l1_control","l1_batch","espresso","da"]},
+            "object_key": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"},
+            "available": {"type":"boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op","service","available"],
+          "properties": {
+            "op": {"const":"service"},
+            "service": {"enum":["probe","publisher","ordering","batcher","certifier","da","l1_reader"]},
+            "available": {"type":"boolean"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op","lane"],
+          "properties": {"op":{"const":"lose_broadcast_reply"},"lane":{"enum":["governance","batch"]}}
+        }
+      ]
+    },
+    "FaultBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["batch_id","tick_us","operations"],
+      "properties": {
+        "batch_id": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+        "tick_us": {"type":"integer","minimum":0,"maximum":18446744073709551615},
+        "operations": {"type":"array","items":{"$ref":"#/$defs/FaultOperation"},"minItems":1}
+      }
+    },
+    "FrozenSchedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format","file"],
+      "properties": {"format":{"const":"force-long-v1"},"file":{"$ref":"#/$defs/FileRef"}}
+    },
+    "EndCondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["freeze","stop","hard_end_us"],
+      "properties": {
+        "freeze": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind","tick_us"],
+              "properties": {"kind":{"const":"at_tick"},"tick_us":{"type":"integer","minimum":0,"maximum":18446744073709551615}}
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind","height"],
+              "properties": {"kind":{"const":"first_g_covering"},"height":{"type":"integer","minimum":0,"maximum":18446744073709551615}}
+            },
+            {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"none"}}}
+          ]
+        },
+        "stop": {"enum":["at_hard_end","both_d_cover_frozen_prefix"]},
+        "hard_end_us": {"type":"integer","minimum":1,"maximum":18446744073709551615}
+      }
+    },
+    "ScenarioInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version","provenance","case_id","run_id","profile","seeds","grace_us","fault_batches","schedule","end"],
+      "properties": {
+        "version": {"const":"fs01-i-v1"},
+        "provenance": {"enum":["scenario","synthetic"]},
+        "case_id": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$"},
+        "run_id": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "profile": {"$ref":"#/$defs/SuiteProfile"},
+        "seeds": {"$ref":"#/$defs/Seeds"},
+        "grace_us": {"enum":[3000000,8000000]},
+        "fault_batches": {"type":"array","items":{"$ref":"#/$defs/FaultBatch"}},
+        "schedule": {"anyOf":[{"$ref":"#/$defs/FrozenSchedule"},{"type":"null"}]},
+        "end": {"$ref":"#/$defs/EndCondition"}
+      }
+    }
+  }
+}

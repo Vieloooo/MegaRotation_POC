@@ -1,0 +1,23 @@
+{
+  "revision": "e9ecc486263df3ffa029baebfc8227409d1f893a",
+  "review_status": "ORIGINAL_E9_READ_ONLY_REVIEWED_REVISION_PENDING",
+  "files": [
+    {
+      "source_path": "poc/docs/contracts/force-suite-v1.md",
+      "copy": "contract.md",
+      "sha256": "177561c8b383de0663665020b952af9e4ed60ebd7afe0d19d7215eb17dfd893b"
+    },
+    {
+      "source_path": "poc/scenarios/force-suite/schema.json",
+      "copy": "scenario-schema.json",
+      "sha256": "c59e833e36b8e2e9bd60e552f7a485569eab71ef9c5b005b09ef82ae78f566c9"
+    },
+    {
+      "source_path": "poc/scenarios/force-suite/evidence-schema.json",
+      "copy": "evidence-schema.json",
+      "sha256": "4eb0df2d120a85d36c2e5be0de5bfa1f9de5448980907c5dfbf775aeb090712d"
+    }
+  ],
+  "adapter_decision_revision": "7684f210873117617683c22d6e1dc408c4076ecf",
+  "adapter_decisions_sha256": "12b688343e4ea45264c842d694aee0662851d954e3be7c4cf3eced6460b7c89e"
+}
