@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from intake import PINS_PATH, check_prefix, digest
+from intake import CONTROL_PINS, PINS_PATH, check_prefix, digest
 
 
 def compact(value):
@@ -71,6 +71,39 @@ for name in ('native', 'probes'):
     checker = loaded['check_' + name]
     assert Path(checker.__code__.co_filename).resolve() == here / (name + '.py')
 """, str(directory)], check=True)
+
+
+class CompletedControl(unittest.TestCase):
+    def test_pinned_completed_630_keeps_monitor_failure(self):
+        root = Path(json.loads(CONTROL_PINS.read_bytes())["input_files"][0]["path"]).parent
+        if not root.is_dir():
+            self.skipTest("sealed 630 archive unavailable")
+        result = check_prefix(root)
+        self.assertEqual((result["verdict"], result["evidence_integrity"], result["f1_suite_verdict"]),
+                         ("FAIL", "CHECKED_AVAILABLE_PREFIX", "INCONCLUSIVE"))
+        runtime, facts = result["runtime"], result["checked_prefix"]
+        self.assertEqual((runtime["status"], runtime["exit_code"], runtime["trace_endpoint"]["seq"], runtime["trace_endpoint"]["tick_us"]),
+                         ("COMPLETED", 0, 31907, 46000000))
+        self.assertEqual((facts["native"]["grants"], facts["native"]["ack_root_joins"], facts["native"]["unpaired_grants"]),
+                         (7191, 7191, []))
+        self.assertTrue(all(row["head"] and row["witness"]["head"] for row in facts["native"]["roots"]))
+        self.assertEqual((len(facts["faults"]["receipts"]), facts["espresso"]["objects"],
+                          facts["l1"]["command_files"] + facts["l1"]["rpc_arrays"]), (6, 145, 556))
+        controls = facts["controls"]
+        self.assertEqual(controls["bootstrap"]["position"], [3, 0, 0])
+        self.assertEqual(controls["authority"]["position"], {"block": 8, "tx": 0, "log": 0})
+        self.assertEqual(controls["authority"]["digest"], "a1e8568aaceaf21696aa501ed58d07bb4317482ee57d8436cc7e5274ecd3b6fd")
+        self.assertEqual((controls["governance"]["pairs"], len(controls["governance"]["releases"])), (2765, 7))
+        self.assertEqual(controls["governance"]["action_counts"], {"Propose": 1, "Sign": 2, "Submit": 1, "Reconcile": 6})
+        self.assertEqual([(row["tick_us"], row["completion_us"], row["cutoff_us"], row["allowed"]) for row in controls["later_window_budget"]],
+                         [(33001000, 50750000, 42000000, False), (33011000, 50750000, 42000000, False), (33021000, 50750000, 42000000, False)])
+        halt = controls["public"]["halt"]
+        self.assertEqual((halt["trace_seq"], halt["no_action_governance_steps"], halt["l1_included"]["block"], halt["l1_finalized"]["block"]),
+                         (27990, 250, 23, 22))
+        monitor = result["first_difference"]
+        self.assertEqual((monitor["expected"], monitor["observed"], monitor["original"]["trace_seq"]), (42000000, 32750000, 11869))
+        self.assertEqual(result["independently_verified_controls"], 1)
+        self.assertIsNone(result["effective_control_total"])
 
 
 class ActualPrefix(unittest.TestCase):

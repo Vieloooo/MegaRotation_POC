@@ -76,22 +76,23 @@ def _frame_event(event, tape, tape_path, slots, proto, wire, run):
     return key, (obj, detail, payload, info)
 
 
-def _root_records(blob, wire):
+def _ledger_records(blob, wire, role="root-step"):
+    seq_key = "root_seq" if role == "root-step" else "witness_seq"
     at, seq, previous = 0, 0, bytes(32)
     while at < len(blob.raw):
         seq += 1
-        header = blob.loc(at, min(16, len(blob.raw) - at), root_seq=seq)
-        need(len(blob.raw) - at >= 16, "truncated root record header", header)
+        header = blob.loc(at, min(16, len(blob.raw) - at), **{seq_key: seq})
+        need(len(blob.raw) - at >= 16, f"truncated {role} record header", header)
         length, complement = struct.unpack_from(">QQ", blob.raw, at)
         end = at + 16 + length
         need(0 < length <= ROOT_LIMIT and complement == (1 << 64) - 1 - length and end + 32 <= len(blob.raw),
-             "root record framed length/complement", header)
+             f"{role} record framed length/complement", header)
         payload, checksum = blob.raw[at + 16:end], blob.raw[end:end + 32]
-        loc = blob.loc(at, length + 48, root_seq=seq)
-        need(checksum == wire.h(ROOT_CODEC, payload), "root record framed SHA-256", loc)
+        loc = blob.loc(at, length + 48, **{seq_key: seq})
+        need(checksum == wire.h(f"I1b/{role}-record/v1", payload), f"{role} record framed SHA-256", loc)
         row = json_value(payload, loc)
         need(type(row["schema"]) is int and row["schema"] == 1 and type(row["sequence"]) is int and row["sequence"] == seq
-             and hex_bytes(row["previous_record_hash"], 32) == previous, "root record sequence/previous digest", loc)
+             and hex_bytes(row["previous_record_hash"], 32) == previous, f"{role} record sequence/previous digest", loc)
         yield seq, row, checksum, loc
         at, previous = end + 32, checksum
 
@@ -125,8 +126,36 @@ def _join_root(disk, checksum, loc, grant, ack, cid, wire):
             "carried_witness_receipt": {"sequence": witness["sequence"], "hash": bytes(witness["hash"]).hex()}}
 
 
-def check_native(tape, tape_path, root_files, events, failure, wire, proto, run):
+def _head(blob, head, identity, role, count, last, wire):
+    magic = b"I1SHEAD1" if role == "root-step" else b"I1WHEAD1"
+    prefix = magic + struct.pack(">QQ", len(blob.raw), count) + last
+    run, cfg, pid = identity
+    need(head.raw == prefix + wire.h(f"I1b/{role}-head/v1", run, cfg, pid.to_bytes(4, "big"), prefix),
+         f"indexed {role} head extent/sequence/identity", head)
+    return head.loc()
+
+
+def _witness(blob, head, identity, wire):
+    count, checksum, cid = 0, bytes(32), None
+    receipts = {}
+    for count, row, checksum, loc in _ledger_records(blob, wire, "witness"):
+        owner = row["identity"]
+        need((hex_bytes(owner["run_id"], 32), hex_bytes(owner["config_hash"], 32), owner["worker"]) == identity,
+             "indexed witness owner identity", loc)
+        if count == 1:
+            policy = row["entries"][0]
+            scope = policy["value"]["config"]
+            need(policy["entry"] == "policy" and (hex_bytes(scope["run_id"], 32), hex_bytes(scope["config_hash"], 32), scope["worker"]) == identity,
+                 "indexed witness policy identity", loc)
+            cid = hex_bytes(scope["cid"], 32).hex()
+        receipts[count] = checksum.hex(), loc
+    head_loc = _head(blob, head, identity, "witness", count, checksum, wire) if head is not None else None
+    return cid, receipts, {"body": blob.loc(), "head": head_loc, "records": count}
+
+
+def check_native(tape, tape_path, indexed, events, failure, wire, proto, run):
     need(__debug__, "native protobuf assertions must be enabled")
+    root_files = {name: value for name, value in indexed.items() if name.endswith("/root-step")}
     slots = frames(tape)
     frame_count = len(slots)
     grants, acks, roots = {}, {}, {}
@@ -152,29 +181,56 @@ def check_native(tape, tape_path, root_files, events, failure, wire, proto, run)
         need(key in grants and grants[key][0]["binding"] == item[0]["binding"]
              and grants[key][3]["trace_seq"] < item[3]["trace_seq"], "Ack has no preceding matching native Grant", item[3]["detail"])
     unmatched = [value[3] for key, value in grants.items() if key not in acks]
-    need(len(unmatched) == 1, "failed prefix must bind its one trailing unpaired Grant", tape.loc())
-    pending, = unmatched
-    need(pending["trace_seq"] == failure["row"]["seq"] - 1
-         and pending["wire_payload"]["byte_offset"] + pending["wire_payload"]["byte_length"] == len(tape.raw)
-         and failure["data"]["detail"]["reason"].startswith(f"worker {pending['pid']} failed to return Ack:"),
-         "unpaired Grant is not the observed failed terminal wait", pending["detail"])
-    pending = {**pending, "status": "SENT_NO_OBSERVED_ACK", "durable_state": "UNVERIFIED"}
-    joins, unjoined, counts = [], [], []
+    need(len(unmatched) == int(failure is not None), "native pairing disagrees with the recorded runtime endpoint", tape.loc())
+    if failure is not None:
+        pending, = unmatched
+        need(pending["trace_seq"] == failure["row"]["seq"] - 1
+             and pending["wire_payload"]["byte_offset"] + pending["wire_payload"]["byte_length"] == len(tape.raw)
+             and failure["data"]["detail"]["reason"].startswith(f"worker {pending['pid']} failed to return Ack:"),
+             "unpaired Grant is not the observed failed terminal wait", pending["detail"])
+        unmatched = [{**pending, "status": "SENT_NO_OBSERVED_ACK", "durable_state": "UNVERIFIED"}]
+    joins, unjoined, counts, checked_files = [], [], [], set()
     for name, body in root_files.items():
         match = re.fullmatch(r"runtime/worker-([0-9]+)/root-step", name)
         need(match is not None, "index row is not a worker root-step body", body)
-        count = 0
-        for seq, disk, checksum, loc in _root_records(body, wire):
+        count, checksum, identity = 0, bytes(32), None
+        records = []
+        for seq, disk, checksum, loc in _ledger_records(body, wire):
             count = seq
             key = roots.pop((name, seq), None)
             if key is None:
                 unjoined.append(loc)
             else:
-                joins.append(_join_root(disk, checksum, loc, grants[key], acks[key], key[3], wire))
-        counts.append({"pid": int(match[1]), "records": count, "body": body.loc()})
+                binding = grants[key][0]["binding"]
+                owner = hex_bytes(binding["run_id"], 32), hex_bytes(binding["config_hash"], 32), key[0]
+                need(identity in (None, owner), "indexed worker root binding changes within one body", loc)
+                identity = owner
+                records.append(_join_root(disk, checksum, loc, grants[key], acks[key], key[3], wire))
+        checked_files.add(name)
+        head_name = name + ".head"
+        witness_name = name.removesuffix("root-step") + "witness"
+        scope = {"pid": int(match[1]), "records": count, "body": body.loc(), "head": None, "witness": None}
+        if identity is not None and head_name in indexed:
+            scope["head"] = _head(body, indexed[head_name], identity, "root-step", count, checksum, wire)
+            checked_files.add(head_name)
+        if identity is not None and witness_name in indexed:
+            witness_head = indexed.get(witness_name + ".head")
+            cid, witness_records, scope["witness"] = _witness(indexed[witness_name], witness_head, identity, wire)
+            checked_files.add(witness_name)
+            if witness_head is not None:
+                checked_files.add(witness_name + ".head")
+            for record in records:
+                receipt = record["carried_witness_receipt"]
+                witness = witness_records.get(receipt["sequence"])
+                need(record["ack"]["cid"] == cid and witness is not None and receipt["hash"] == witness[0],
+                     "Ack witness receipt differs from indexed witness ledger", record["ack"]["detail"])
+                record["indexed_witness_record"] = witness[1]
+        counts.append(scope)
+        joins.extend(records)
     need(not roots, "Ack references a root record absent from the supplied body", acks[next(iter(roots.values()))][3]["detail"] if roots else None)
     return {"frames": frame_count, "grants": len(grants), "ack_committed": len(acks), "ack_root_joins": len(joins),
             "roots": counts, "joins": sorted(joins, key=lambda j: j["ack"]["trace_seq"]), "unjoined_indexed_roots": unjoined,
-            "unpaired_grants": [pending],
+            "other_identity_material_hash_bound_only": [value.loc() for name, value in indexed.items() if name not in checked_files],
+            "unpaired_grants": unmatched,
             "native_binding_config_hashes": sorted({hex_bytes(value[0]["binding"]["config_hash"], 32).hex() for value in grants.values()}),
             "final_heads_witness_files_and_hub_release_verified": False}
