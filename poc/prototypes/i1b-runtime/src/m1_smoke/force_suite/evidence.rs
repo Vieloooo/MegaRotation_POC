@@ -1,11 +1,14 @@
 //! Sealing of actual G1 input bindings and controlled output, including partial runs.
 
 use super::{
-    config::{RunInput, sha},
+    config::{RunInput, reference_bytes, sha},
+    g1::{BlockDigest, ObservedD},
     types::{DeliveredEvent, DeliveryEvent, DeliveryStage, EventPoint, FileRef, TraceOutcome},
 };
 use crate::m1_smoke::{M1Result, check, problem, worker::durable_file};
-use serde::Deserialize;
+use poc_types::domain::{CanonicalObject, ExecutionAnchor};
+use poc_viewer_gfr::{ChainView, encode_position};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -35,6 +38,15 @@ pub(crate) struct Evidence {
     last: Option<EventPoint>,
     source_seq: BTreeMap<String, u64>,
     sequence: u64,
+    frozen_prefix: Option<FrozenPrefix>,
+}
+
+#[derive(Serialize)]
+struct FrozenPrefix {
+    through: EventPoint,
+    gpos: String,
+    height: u64,
+    rows: FileRef,
 }
 
 impl Evidence {
@@ -113,7 +125,110 @@ impl Evidence {
             last: None,
             source_seq: BTreeMap::new(),
             sequence: 0,
+            frozen_prefix: None,
         })
+    }
+
+    pub fn freeze_prefix(
+        &mut self,
+        tick_us: u64,
+        chain: ChainView<'_>,
+        boundary: &Value,
+    ) -> M1Result<()> {
+        check(
+            self.frozen_prefix.is_none(),
+            "Force prefix evidence already sealed",
+        )?;
+        let pc = chain
+            .pc
+            .ok_or_else(|| problem("Force freeze requires a committed replay position"))?;
+        let gpos = poc_types::hex(&encode_position(pc)?);
+        let mut height = chain.genesis.anchor.block.height;
+        let genesis = self.output.join("genesis.bin");
+        check(
+            fs::read(&genesis)? == chain.genesis.encode_checked()?,
+            "Force freeze genesis binding changed",
+        )?;
+        let mut refs = vec![from_path(&self.root, &genesis)?];
+        for row in chain.entries {
+            height = height
+                .checked_add(1)
+                .ok_or_else(|| problem("Force frozen height overflow"))?;
+            check(
+                row.block.virtual_block.metadata.height == height,
+                "Force frozen G is not continuous",
+            )?;
+            let raw = self
+                .output
+                .join("g-accepted")
+                .join(format!("{height:06}.json"));
+            let material: Value = serde_json::from_slice(&fs::read(&raw)?)?;
+            check(
+                material["height"] == height
+                    && material["position"] == json!(row.position)
+                    && material["native_hash"] == json!(row.block.native_hash)
+                    && material["native_block"]["post_state_root"]
+                        == json!(row.block.native_block.post_state_root),
+                "Force frozen row does not bind authoritative G",
+            )?;
+            refs.push(from_path(&self.root, &raw)?);
+        }
+        let rows = bundle_index(&self.root, &self.output, "frozen-rows.json", refs)?;
+        self.record(
+            tick_us,
+            "gfr",
+            "hub",
+            "FrozenPrefix",
+            &json!({"gpos":gpos,"height":height,"rows":rows,"boundary":boundary}),
+            TraceOutcome::Committed,
+        )?;
+        let through = self
+            .last
+            .clone()
+            .ok_or_else(|| problem("missing actual Freeze EventPoint"))?;
+        self.frozen_prefix = Some(FrozenPrefix {
+            through,
+            gpos,
+            height,
+            rows,
+        });
+        Ok(())
+    }
+
+    pub fn derived_row(
+        &self,
+        event: &DeliveryEvent,
+    ) -> M1Result<Option<(u64, ExecutionAnchor, ObservedD)>> {
+        #[derive(Deserialize)]
+        struct Raw {
+            height: u64,
+            parent: ExecutionAnchor,
+            #[serde(flatten)]
+            block: BlockDigest,
+        }
+        let bytes = match reference_bytes(&self.root, &event.raw_ref) {
+            Ok(bytes) => bytes,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let row: Raw = serde_json::from_slice(&bytes)?;
+        check(
+            event.first == row.height && event.last == row.height,
+            "Force D evidence height disagrees with event",
+        )?;
+        let observed = ObservedD {
+            block: row.block,
+            parent: Some(BlockDigest::anchor(&row.parent)?),
+            tick_us: event.tick_us,
+            raw_ref: event.raw_ref.clone(),
+        };
+        Ok(Some((row.height, row.parent, observed)))
     }
 
     pub fn record(
@@ -272,7 +387,7 @@ impl Evidence {
             "signer_decisions":index("governance-index.json",decisions)?,"da_frames":da,"g_rows":g_rows,"inbox_rows":inbox,"d_rows":d_rows,
         });
         let bundle = json!({"version":"fs01-i-v1","provenance":"recorded","manifest":self.manifest,
-            "streams":streams,"snapshot":null,"frozen_prefix":null,"check_report":null});
+            "streams":streams,"snapshot":null,"frozen_prefix":self.frozen_prefix,"check_report":null});
         durable_file(
             &self.root.join("evidence-bundle.json"),
             &serde_json::to_vec_pretty(&bundle)?,

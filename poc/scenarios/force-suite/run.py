@@ -410,11 +410,22 @@ def execute(args, archive, manifest):
                     runtime.wait()
                 raise
     manifest["runtime_exit_code"] = code
+    manifest["execution"] = "COMPLETED" if code == 0 else "FAILED"
     bundle = archive.root / "evidence-bundle.json"
     if bundle.is_file():
+        raw = bundle.read_bytes()
+        sealed = parse_json(raw, str(bundle))
+        ending = sealed["manifest"]
         manifest["runtime_ready"] = True
-        manifest["bundle"] = {"path": "evidence-bundle.json", "sha256": hash_file(bundle)}
-    manifest["execution"] = "COMPLETED" if code == 0 else "FAILED"
+        manifest["bundle"] = {"path": "evidence-bundle.json", "sha256": digest(raw)}
+        for field in ("start", "last", "stop_reason"):
+            manifest[field] = ending[field]
+        for field in ("streams", "frozen_prefix", "snapshot"):
+            manifest[field] = sealed[field]
+        if ending["last"] is not None:
+            manifest["stop_tick_us"] = ending["last"]["tick_us"]
+        if code == 0 and ending["stop_reason"] == "WAIT_AT_END":
+            manifest["execution"] = "WAIT_AT_END"
     manifest["stage"] = "recheck_runtime_bindings"
     archive.verify()
     observed = candidate_state()

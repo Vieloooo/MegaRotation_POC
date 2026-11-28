@@ -30,7 +30,7 @@ use super::{
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
-        types::{DeliveryEvent, DeliveryStage, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
+        types::{DeliveryEvent, DeliveryStage, Freeze, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
@@ -268,10 +268,10 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
     hub.trace.sync_all()?;
     hub.frames.sync_all()?;
     if let Some(suite) = hub.suite.take() {
-        let g1::Runtime {l1, governance, evidence, ..}=suite;
+        let g1::Runtime {l1, governance, evidence, end, ..}=suite;
         drop(governance);
         let finished = l1.finish();
-        let stopped = if result.is_ok() && finished.is_ok() { "END_CONDITION" }
+        let stopped = if result.is_ok() && finished.is_ok() { end.stopped.map_or("REJECT", |stop|stop.reason) }
             else if result.as_ref().err().is_some_and(|error| error.to_string().contains("scheduler bound")) { "RESOURCE_LIMIT" }
             else { "REJECT" };
         let sealed = evidence.seal(stopped);
@@ -390,7 +390,7 @@ impl Hub {
                 "profile_hash":poc_types::hex(&suite.profile_hash),"profile_ref":"inputs/profile.json",
                 "native_config_ref":public_config.reference()?,"native_config_hash_rule":"PoC/M1/runtime/v1(configRef)",
                 "native_codec":"rotation.native.v1","trace_identity":"collector event ids; Grant/Ack original event_id in native_frame",
-                "clock_and_links":suite.clocks,"hard_end_us":suite.hard_end_us,"seed":SEED});
+                "clock_and_links":suite.clocks,"hard_end_us":suite.end.condition.hard_end_us,"end":suite.end.condition,"seed":SEED});
         }
         durable_file(&self.root.join("profile.json"), &serde_json::to_vec_pretty(&profile)?)?;
         for number in 0..15u8 {
@@ -799,7 +799,7 @@ impl Hub {
     }
 
     fn suite_binding(&self) -> Option<SuiteRun> {
-        self.suite.as_ref().map(|suite| SuiteRun { run_id: suite.run_id, profile_hash: suite.profile_hash, cutoff_us: suite.hard_end_us })
+        self.suite.as_ref().map(|suite| SuiteRun { run_id: suite.run_id, profile_hash: suite.profile_hash, cutoff_us: suite.end.condition.hard_end_us })
     }
 
     async fn send(&mut self, node: u32, bytes: &[u8]) -> M1Result<()> {
@@ -1386,8 +1386,24 @@ impl Hub {
             }
             if self.suite.is_some() { self.archive_g_acceptance(row, source)?; }
         }
+        let genesis_height = self.public.replay.public_state().genesis.anchor.block.height;
+        let mut committed = genesis_height.checked_add(before as u64).ok_or_else(||problem("Force replay height overflow"))?;
         for (sequence, delivery) in &records {
             self.record_delivery(*sequence, delivery, finalized)?;
+            if let Some(suite) = &self.suite {
+                let record = delivery.record();
+                let height = g1::commit_height(committed, record)?;
+                if let Some(target)=suite.end.first_covering(height) {
+                    self.freeze_suite_prefix(self.now.tick, &record.position, height,
+                        &json!({"trigger":"first_g_covering","target":target,"previous_height":committed,
+                            "replay_record_sequence":sequence,"record_id":delivery.id(),"causal_event_id":self.now.id,"wave":self.now.wave}))?;
+                }
+                committed=height;
+            }
+        }
+        if self.suite.is_some() {
+            check(genesis_height.checked_add(self.public.replay.public_state().entries.len() as u64) == Some(committed),
+                "Force authoritative record heights disagree with G")?;
         }
         if (self.scenario.is_some() || self.resume || self.suite.is_some()) && records.is_empty() {
             return Ok(());
@@ -1397,6 +1413,34 @@ impl Hub {
             self.schedule(self.now.tick, Event::ApplyRecords(node, Arc::clone(&records)))?;
         }
         Ok(())
+    }
+
+    fn freeze_suite_prefix(&mut self, tick_us:u64, position:&ReplayPosition, height:u64, boundary:&Value) -> M1Result<()> {
+        let chain = poc_viewer_gfr::chain(&self.public.replay);
+        let count = height.checked_sub(chain.genesis.anchor.block.height).ok_or_else(||problem("Force freeze before genesis"))?;
+        let entries = chain.entries.get(..usize::try_from(count)?).ok_or_else(||problem("Force freeze beyond authoritative G"))?;
+        let at_boundary = || poc_viewer_gfr::ChainView { genesis:chain.genesis, entries, pc:Some(position) };
+        let suite = self.suite.as_mut().expect("Force mode");
+        suite.evidence.freeze_prefix(tick_us,at_boundary(),boundary)?;
+        suite.end.freeze(tick_us,at_boundary())
+    }
+
+    fn suite_end_boundary(&mut self, next_tick:Option<u64>) -> M1Result<Option<g1::Stop>> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        if let Some(tick_us)=suite.end.tick_freeze_due(next_tick) {
+            suite.end.tick_freeze_observed=true;
+            let state=self.public.replay.public_state();
+            let boundary=json!({"trigger":"at_tick","target_tick_us":tick_us,"last_processed_tick_us":self.now.tick,
+                "last_processed_wave":self.now.wave,"causal_event_id":self.now.id});
+            if let Some(position)=state.pc.clone() {
+                let height=state.genesis.anchor.block.height.checked_add(state.entries.len() as u64)
+                    .ok_or_else(||problem("Force replay height overflow"))?;
+                self.freeze_suite_prefix(tick_us,&position,height,&boundary)?;
+            } else {
+                suite.evidence.record(tick_us,"gfr","hub","FreezePositionUnavailable",&boundary,TraceOutcome::Wait)?;
+            }
+        }
+        Ok(self.suite.as_ref().expect("Force mode").end.stop_at_boundary(self.now.tick,next_tick))
     }
 
     fn archive_g_acceptance(&mut self, row: &poc_viewer_gfr::ChainEntry, source: ResultKey) -> M1Result<()> {
@@ -1617,7 +1661,7 @@ impl Hub {
         if let Some(suite) = &self.suite {
             let fault_input = suite.fault_input.clone();
             let slot_us = self.public.inputs.config.l1_block_us;
-            let end = suite.hard_end_us;
+            let end = suite.end.condition.hard_end_us;
             let finality_us = suite.clocks.l1_finality_us;
             for input in fault_input {
                 self.schedule(input.batch.tick_us, Event::SuiteFault(input))?;
@@ -1675,17 +1719,25 @@ impl Hub {
             }
         }
         let mut cutoff_scheduled = false;
-        while let Some((&next, _)) = self.events.first_key_value() {
+        loop {
+            let next=self.events.first_key_value().map(|(&key,_)|key);
             let height = self.public.replay.public_state().entries.len();
-            if let Some(suite) = &self.suite && next.tick > suite.hard_end_us {
-                if cutoff_scheduled { break; }
-                let end = suite.hard_end_us;
-                let active = self.workers.iter().filter(|worker| worker.launched && !worker.terminal)
-                    .map(|worker| u32::from(worker.pid.get())).collect::<Vec<_>>();
-                for node in active { self.schedule(end, Event::CutoffRetire(node))?; }
-                cutoff_scheduled = true;
-                continue;
+            if self.suite.is_some() {
+                if cutoff_scheduled {
+                    if !self.events.first_key_value().is_some_and(|(key,event)| key.tick==self.now.tick && matches!(event,Event::CutoffRetire(_))) {break;}
+                } else if let Some(stop)=self.suite_end_boundary(next.map(|key|key.tick))? {
+                    self.suite.as_mut().expect("Force mode").end.stopped=Some(stop);
+                    if self.now.tick<stop.tick_us {
+                        self.now=Key{tick:stop.tick_us,wave:0,tie:[0;32],id:0};
+                    }
+                    let active = self.workers.iter().filter(|worker| worker.launched && !worker.terminal)
+                        .map(|worker| u32::from(worker.pid.get())).collect::<Vec<_>>();
+                    for node in active { self.schedule(stop.tick_us,Event::CutoffRetire(node))?; }
+                    cutoff_scheduled=true;
+                    continue;
+                }
             }
+            let Some(next)=next else {break};
             if self.suite.is_none() && self.reached_cutoff() && next.tick > self.now.tick {
                 if cutoff_scheduled {
                     break;
@@ -2160,7 +2212,7 @@ impl Hub {
                 }
             }
         }
-        if self.suite.is_some() { return Ok(()); }
+        if let Some(suite)=&self.suite { return check(suite.end.stopped.is_some(),"Force run ended without an observed stop boundary"); }
         if self.m5.is_some() {return check(self.reached_cutoff(),"M5 acceptance cutoff not reached");}
         if self.resume {return check(self.reached_cutoff() && self.conflict_seen,"M4 cutoff failed");}
         if self.scenario.is_some() {
@@ -2709,6 +2761,13 @@ impl Hub {
         }
         let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
         let progress=leaf.step(d_reader_side(role),tick,&mut inputs.next_event_id)?;
+        let genesis_height=self.public.inputs.genesis.anchor.block.height;
+        if !matches!(suite.end.condition.freeze,Freeze::None {}) && !suite.end.has_d(role-2,genesis_height)
+            && let Some(head)=leaf.head(d_reader_side(role)) && head.anchor.block.height==genesis_height {
+            let row=suite.evidence.record(tick,reader,"hub","DGenesisObserved",&serde_json::to_value(&head)?,TraceOutcome::Committed)?;
+            suite.end.observe_d(role-2,genesis_height,g1::ObservedD{block:g1::BlockDigest::anchor(&head)?,parent:None,
+                tick_us:tick,raw_ref:row.raw_ref})?;
+        }
         events.extend(progress.events);
         if let Some(wait)=progress.wait {
             suite.evidence.record(tick,reader,"hub","DerivationWait",&json!({"reason":format!("{wait:?}")}),TraceOutcome::Wait)?;
@@ -2789,8 +2848,16 @@ impl Hub {
             "DeliveryEvent",&serde_json::to_value(event)?,TraceOutcome::Committed)?;
         let delays=suite.clocks.signer_reader_delivery_us;
         if event.stage==DeliveryStage::DExecuted {
-            let readers:&[usize]=match event.reader.as_deref(){Some("d-a")=>&[0,2],Some("d-b")=>&[1],
+            let (side,readers):(usize,&[usize])=match event.reader.as_deref(){Some("d-a")=>(0,&[0,2]),Some("d-b")=>(1,&[1]),
                 _=>return Err(problem("missing independent D delivery identity"))};
+            if !matches!(suite.end.condition.freeze,Freeze::None {}) && let Some((height,parent,row))=suite.evidence.derived_row(event)? {
+                let genesis_height=self.public.inputs.genesis.anchor.block.height;
+                if parent.anchor.block.height==genesis_height && !suite.end.has_d(side,genesis_height) {
+                    suite.end.observe_d(side,genesis_height,g1::ObservedD{block:g1::BlockDigest::anchor(&parent)?,parent:None,
+                        tick_us:event.tick_us,raw_ref:event.raw_ref.clone()})?;
+                }
+                suite.end.observe_d(side,height,row)?;
+            }
             for signer in readers {
                 self.schedule(self.now.tick+delays[*signer],Event::SuiteSignerDerived(*signer as u8,event.clone()))?;
             }
@@ -3000,9 +3067,12 @@ impl Hub {
             let state = self.public.replay.public_state();
             let heads=suite.delivery_inputs.leaf.as_ref().map(|leaf| [leaf.head(DReaderSide::A),leaf.head(DReaderSide::B)]);
             let info = json!({"height":state.entries.len(),"replay_pc":state.pc,"branch":state.branch,
-                "hard_end_us":suite.hard_end_us,"run_id":poc_types::hex(&suite.run_id),"workers_started":self.workers.len(),
+                "hard_end_us":suite.end.condition.hard_end_us,"run_id":poc_types::hex(&suite.run_id),"workers_started":self.workers.len(),
                 "governance_wired":true,"independent_delivery_wired":heads.is_some(),
-                "inbox_height":heads.as_ref().map(|_|suite.delivery_inputs.inbox_height),"d_heads":heads});
+                "inbox_height":heads.as_ref().map(|_|suite.delivery_inputs.inbox_height),"d_heads":heads,
+                "end_state":suite.end.diagnostics(),"pending_events":self.events.len(),
+                "pending_da":suite.delivery_inputs.pending_da.len(),"pending_batch":suite.delivery_inputs.batch_in_flight,
+                "pending_g_captures":suite.delivery_inputs.pending_g.each_ref().map(|queue|queue.len())});
             self.log("ForceRuntimeStopped", None, info.clone())?;
             return Ok(durable_file(&self.root.join("summary.json"), &serde_json::to_vec_pretty(&info)?)?);
         }

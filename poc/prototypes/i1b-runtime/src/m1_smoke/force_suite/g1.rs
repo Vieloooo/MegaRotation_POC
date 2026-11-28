@@ -7,8 +7,8 @@ use super::{
     evidence::Evidence,
     probe,
     types::{
-        FaultBatch, FaultOperation, L1Lane, ProbeReply, ProbeRequest, ReaderStream, Service,
-        TraceOutcome,
+        EndCondition, FaultBatch, FaultOperation, FileRef, Freeze, L1Lane, ProbeReply,
+        ProbeRequest, ReaderStream, Service, StopCondition, TraceOutcome,
     },
 };
 use crate::{
@@ -16,7 +16,8 @@ use crate::{
     m1_smoke::{M1Result, check, checked, l1::SuiteL1, problem, worker::durable_file},
 };
 use commonware_cryptography::Signer;
-use poc_types::domain::{Hash32, Pid, RegionId, RegistryRecord};
+use poc_types::domain::{ExecutionAnchor, Hash32, Pid, RegionId, RegistryRecord};
+use poc_viewer_gfr::{ChainView, ReplayEffect, ReplayRecord};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -152,13 +153,258 @@ pub(crate) struct Runtime {
     pub l1: SuiteL1,
     pub governance: Governance,
     pub included: BTreeMap<u64, serde_json::Value>,
-    pub hard_end_us: u64,
+    pub end: RunEnd,
     pub max_events: u64,
     pub evidence: Evidence,
     pub delivery_inputs: DeliveryInputs,
     probes: BTreeMap<(u64, RegionId), ProbeRound>,
     probe_responders: Vec<ProbeResponder>,
     fault_steps: BTreeMap<u64, (FaultBatch, u64)>,
+}
+
+pub(crate) struct RunEnd {
+    pub condition: EndCondition,
+    pub tick_freeze_observed: bool,
+    pub stopped: Option<Stop>,
+    frozen: Option<FrozenBlocks>,
+    derived: [BTreeMap<u64, ObservedD>; 2],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Stop {
+    pub tick_us: u64,
+    pub reason: &'static str,
+}
+
+struct FrozenBlocks {
+    tick_us: u64,
+    first: u64,
+    blocks: Vec<BlockDigest>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+pub(crate) struct BlockDigest {
+    pub native_hash: Hash32,
+    pub post_root: Hash32,
+}
+
+impl BlockDigest {
+    pub fn anchor(anchor: &ExecutionAnchor) -> M1Result<Self> {
+        Ok(Self {
+            native_hash: anchor.native_hash,
+            post_root: anchor.state.root()?,
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ObservedD {
+    pub block: BlockDigest,
+    pub parent: Option<BlockDigest>,
+    pub tick_us: u64,
+    pub raw_ref: FileRef,
+}
+
+#[derive(Serialize)]
+struct ReaderCoverage<'a> {
+    reader: &'static str,
+    last_observed_height: Option<u64>,
+    matched_through: Option<u64>,
+    matched_at_us: Option<u64>,
+    last_matched_ref: Option<&'a FileRef>,
+    missing_height: Option<u64>,
+    conflicting_height: Option<u64>,
+}
+
+impl RunEnd {
+    fn new(condition: EndCondition) -> Self {
+        Self {
+            condition,
+            tick_freeze_observed: false,
+            stopped: None,
+            frozen: None,
+            derived: std::array::from_fn(|_| BTreeMap::new()),
+        }
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.frozen.is_some()
+    }
+
+    pub fn first_covering(&self, height: u64) -> Option<u64> {
+        match self.condition.freeze {
+            Freeze::FirstGCovering { height: target } if !self.is_frozen() && height >= target => {
+                Some(target)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn tick_freeze_due(&self, next_tick: Option<u64>) -> Option<u64> {
+        match self.condition.freeze {
+            Freeze::AtTick { tick_us }
+                if !self.tick_freeze_observed && tick_drained(tick_us, next_tick) =>
+            {
+                Some(tick_us)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn freeze(&mut self, tick_us: u64, chain: ChainView<'_>) -> M1Result<()> {
+        check(!self.is_frozen(), "Force prefix already frozen")?;
+        let mut blocks = Vec::with_capacity(chain.entries.len() + 1);
+        blocks.push(BlockDigest::anchor(chain.genesis)?);
+        blocks.extend(chain.entries.iter().map(|entry| BlockDigest {
+            native_hash: entry.block.native_hash,
+            post_root: entry.block.native_block.post_state_root,
+        }));
+        self.frozen = Some(FrozenBlocks {
+            tick_us,
+            first: chain.genesis.anchor.block.height,
+            blocks,
+        });
+        Ok(())
+    }
+
+    pub fn has_d(&self, side: usize, height: u64) -> bool {
+        self.derived[side].contains_key(&height)
+    }
+
+    pub fn observe_d(&mut self, side: usize, height: u64, row: ObservedD) -> M1Result<()> {
+        use std::collections::btree_map::Entry;
+        match self.derived[side].entry(height) {
+            Entry::Vacant(entry) => {
+                entry.insert(row);
+            }
+            Entry::Occupied(entry) => check(
+                entry.get() == &row,
+                "conflicting Force D execution evidence",
+            )?,
+        }
+        Ok(())
+    }
+
+    fn coverage(&self, side: usize) -> ReaderCoverage<'_> {
+        let rows = &self.derived[side];
+        let mut coverage = ReaderCoverage {
+            reader: DELIVERY_READERS[side + 2],
+            last_observed_height: rows.last_key_value().map(|(height, _)| *height),
+            matched_through: None,
+            matched_at_us: None,
+            last_matched_ref: None,
+            missing_height: None,
+            conflicting_height: None,
+        };
+        if let Some(prefix) = &self.frozen {
+            for (offset, expected) in prefix.blocks.iter().enumerate() {
+                let height = prefix.first + offset as u64;
+                let Some(row) = rows.get(&height) else {
+                    coverage.missing_height = Some(height);
+                    break;
+                };
+                if row.block != *expected
+                    || (offset > 0 && row.parent != Some(prefix.blocks[offset - 1]))
+                {
+                    coverage.conflicting_height = Some(height);
+                    break;
+                }
+                coverage.matched_through = Some(height);
+                coverage.matched_at_us = Some(
+                    coverage
+                        .matched_at_us
+                        .map_or(row.tick_us, |old| old.max(row.tick_us)),
+                );
+                coverage.last_matched_ref = Some(&row.raw_ref);
+            }
+        }
+        coverage
+    }
+
+    fn both_covered_at(&self) -> Option<u64> {
+        let prefix = self.frozen.as_ref()?;
+        let final_height = prefix.first + prefix.blocks.len() as u64 - 1;
+        [0, 1].into_iter().try_fold(0, |latest, side| {
+            let coverage = self.coverage(side);
+            (coverage.matched_through == Some(final_height))
+                .then(|| latest.max(coverage.matched_at_us.expect("matched row has a time")))
+        })
+    }
+
+    pub fn stop_at_boundary(&self, now_us: u64, next_tick: Option<u64>) -> Option<Stop> {
+        if self.condition.stop == StopCondition::BothDCoverFrozenPrefix
+            && let Some(prefix) = &self.frozen
+        {
+            let cut = now_us.max(prefix.tick_us);
+            if cut <= self.condition.hard_end_us
+                && tick_drained(cut, next_tick)
+                && self.both_covered_at().is_some()
+            {
+                return Some(Stop {
+                    tick_us: cut,
+                    reason: "END_CONDITION",
+                });
+            }
+        }
+        let hard_end = self.condition.hard_end_us;
+        if !tick_drained(hard_end, next_tick) {
+            return None;
+        }
+        let required = !matches!(self.condition.freeze, Freeze::None {});
+        let reason = if required && self.both_covered_at().is_none() {
+            "WAIT_AT_END"
+        } else {
+            "END_CONDITION"
+        };
+        Some(Stop {
+            tick_us: hard_end,
+            reason,
+        })
+    }
+
+    pub fn diagnostics(&self) -> serde_json::Value {
+        let freeze_required = !matches!(self.condition.freeze, Freeze::None {});
+        let coverage = [self.coverage(0), self.coverage(1)];
+        let completed_at = self.both_covered_at();
+        let mut unmet = Vec::new();
+        if freeze_required && !self.is_frozen() {
+            unmet.push("frozen_prefix");
+        }
+        if freeze_required && completed_at.is_none() {
+            for row in &coverage {
+                if row.missing_height.is_some()
+                    || row.conflicting_height.is_some()
+                    || !self.is_frozen()
+                {
+                    unmet.push(row.reader);
+                }
+            }
+        }
+        serde_json::json!({"end":self.condition,"freeze_tick_us":self.frozen.as_ref().map(|prefix|prefix.tick_us),
+            "stop_tick_us":self.stopped.map(|stop|stop.tick_us),"stop_reason":self.stopped.map(|stop|stop.reason),
+            "readers":coverage,"both_d_covered_at_us":completed_at,"unmet":unmet})
+    }
+}
+
+pub(crate) fn tick_drained(tick_us: u64, next_tick: Option<u64>) -> bool {
+    next_tick.is_none_or(|next| next > tick_us)
+}
+
+pub(crate) fn commit_height(mut height: u64, record: &ReplayRecord) -> M1Result<u64> {
+    for effect in &record.effects {
+        match effect {
+            ReplayEffect::Append { first, last, .. } => {
+                check(
+                    height.checked_add(1) == Some(*first) && first <= last,
+                    "noncontinuous authoritative G append",
+                )?;
+                height = *last;
+            }
+            ReplayEffect::Reset { .. } => return Err(problem("unexpected G reset in Force suite")),
+            ReplayEffect::Duty { .. } => {}
+        }
+    }
+    Ok(height)
 }
 
 pub(crate) const DELIVERY_READERS: [&str; 4] = ["batcher", "certifier", "d-a", "d-b"];
@@ -373,7 +619,7 @@ impl Runtime {
             l1,
             governance,
             included: BTreeMap::new(),
-            hard_end_us: input.scenario.end.hard_end_us,
+            end: RunEnd::new(input.scenario.end),
             max_events: input.scenario.profile.limits.max_events,
             evidence: Evidence::new(root, input)?,
             delivery_inputs: DeliveryInputs::new(root, &public.replay)?,
@@ -677,5 +923,228 @@ fn lane_index(lane: L1Lane) -> usize {
     match lane {
         L1Lane::Governance => 0,
         L1Lane::Batch => 1,
+    }
+}
+
+#[cfg(test)]
+mod g2_tests {
+    use super::*;
+    use crate::m1_smoke::profile::PublicInputs;
+    use poc_core::merge::MergedBlock;
+    use poc_types::domain::{
+        Cid, NativeBlock, ReplayIndex, ReplayKind, ReplayPosition, ResultKey, VirtualBlock,
+    };
+    use poc_viewer_gfr::{ChainEntry, GlobalSource, InputRef};
+
+    fn record(q: u64, first: u64, last: u64) -> ReplayRecord {
+        ReplayRecord {
+            position: ReplayPosition {
+                key_us: q,
+                kind: ReplayKind::Espresso,
+                index: ReplayIndex::Espresso(q),
+            },
+            input_ref: InputRef::Espresso(q),
+            events: Vec::new(),
+            effects: vec![ReplayEffect::Append {
+                first,
+                last,
+                source: GlobalSource::Regional(ResultKey {
+                    cid: Cid::new(hash(4)),
+                    block_hash: hash(5),
+                }),
+            }],
+        }
+    }
+
+    fn hash(value: u8) -> Hash32 {
+        Hash32::new([value; 32])
+    }
+
+    fn blocks(genesis: &ExecutionAnchor, record: &ReplayRecord) -> Vec<ChainEntry> {
+        let mut parent = genesis.native_hash;
+        (1..=2u64)
+            .map(|height| {
+                let mut state = genesis.state.clone();
+                state.metadata.height = height;
+                let native_hash = hash(height as u8);
+                let native_block = NativeBlock {
+                    parent,
+                    metadata: state.metadata.clone(),
+                    dep: vec![],
+                    kept: vec![],
+                    post_state_root: state.root().unwrap(),
+                };
+                parent = native_hash;
+                let virtual_block = VirtualBlock {
+                    metadata: state.metadata.clone(),
+                    dep: vec![],
+                    pre_state_root: genesis.state.root().unwrap(),
+                    transactions: vec![],
+                };
+                ChainEntry {
+                    block: MergedBlock {
+                        virtual_block,
+                        physical_digest: None,
+                        state,
+                        native_block,
+                        native_hash,
+                    },
+                    source: GlobalSource::Derived {
+                        resume_position: poc_types::domain::L1Position {
+                            block: 0,
+                            tx: 0,
+                            log: 0,
+                        },
+                        height,
+                    },
+                    position: record.position.clone(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn g2_first_covering_commit_is_whole_and_immutable() {
+        let mut end = RunEnd::new(EndCondition {
+            freeze: Freeze::FirstGCovering { height: 1 },
+            stop: StopCondition::BothDCoverFrozenPrefix,
+            hard_end_us: 20,
+        });
+        let first = record(1, 1, 2);
+        let second = record(2, 3, 3);
+        let height = commit_height(0, &first).unwrap();
+        assert_eq!(height, 2);
+        assert!(end.first_covering(0).is_none());
+        assert_eq!(end.first_covering(height), Some(1));
+        let genesis = PublicInputs::fixture().unwrap().genesis;
+        let entries = blocks(&genesis, &first);
+        end.freeze(
+            5,
+            ChainView {
+                genesis: &genesis,
+                entries: &entries,
+                pc: Some(&first.position),
+            },
+        )
+        .unwrap();
+        assert!(
+            end.first_covering(commit_height(height, &second).unwrap())
+                .is_none()
+        );
+        assert!(
+            end.freeze(
+                5,
+                ChainView {
+                    genesis: &genesis,
+                    entries: &[],
+                    pc: Some(&second.position)
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(end.frozen.as_ref().unwrap().blocks.len(), 3);
+    }
+
+    #[test]
+    fn g2_requires_continuous_matching_d_from_each_reader() {
+        let mut end = RunEnd::new(EndCondition {
+            freeze: Freeze::FirstGCovering { height: 1 },
+            stop: StopCondition::BothDCoverFrozenPrefix,
+            hard_end_us: 20,
+        });
+        let first = record(1, 1, 2);
+        let genesis = PublicInputs::fixture().unwrap().genesis;
+        let entries = blocks(&genesis, &first);
+        end.freeze(
+            5,
+            ChainView {
+                genesis: &genesis,
+                entries: &entries,
+                pc: Some(&first.position),
+            },
+        )
+        .unwrap();
+        let expected = end.frozen.as_ref().unwrap().blocks.clone();
+        let row = |height: usize, tick_us: u64| ObservedD {
+            block: expected[height],
+            parent: height.checked_sub(1).map(|prev| expected[prev]),
+            tick_us,
+            raw_ref: FileRef {
+                path: format!("d-{height}.json"),
+                sha256: "a".repeat(64),
+            },
+        };
+        for height in 0..3 {
+            end.observe_d(0, height as u64, row(height, 6 + height as u64))
+                .unwrap();
+        }
+        end.observe_d(1, 0, row(0, 6)).unwrap();
+        end.observe_d(1, 2, row(2, 12)).unwrap();
+        assert_eq!(end.coverage(1).missing_height, Some(1));
+        assert!(end.stop_at_boundary(12, Some(13)).is_none());
+        assert_eq!(
+            end.stop_at_boundary(20, Some(21)).unwrap().reason,
+            "WAIT_AT_END"
+        );
+        let mut conflicting = row(1, 11);
+        conflicting.block.post_root = hash(99);
+        end.observe_d(1, 1, conflicting).unwrap();
+        assert_eq!(end.coverage(1).conflicting_height, Some(1));
+        assert!(end.stop_at_boundary(12, Some(13)).is_none());
+        end.derived[1].remove(&1);
+        end.observe_d(1, 1, row(1, 11)).unwrap();
+        assert!(end.stop_at_boundary(12, Some(12)).is_none());
+        assert_eq!(end.stop_at_boundary(12, Some(13)).unwrap().tick_us, 12);
+    }
+
+    #[test]
+    fn g2_tick_freeze_waits_for_later_wave_and_hard_end_still_drains() {
+        let mut end = RunEnd::new(EndCondition {
+            freeze: Freeze::AtTick { tick_us: 10 },
+            stop: StopCondition::AtHardEnd,
+            hard_end_us: 20,
+        });
+        assert!(end.tick_freeze_due(Some(10)).is_none());
+        assert_eq!(end.tick_freeze_due(Some(11)), Some(10));
+        let genesis = PublicInputs::fixture().unwrap().genesis;
+        end.tick_freeze_observed = true;
+        end.freeze(
+            10,
+            ChainView {
+                genesis: &genesis,
+                entries: &[],
+                pc: Some(&record(1, 1, 1).position),
+            },
+        )
+        .unwrap();
+        for side in 0..2 {
+            end.observe_d(
+                side,
+                0,
+                ObservedD {
+                    block: BlockDigest::anchor(&genesis).unwrap(),
+                    parent: None,
+                    tick_us: 11,
+                    raw_ref: FileRef {
+                        path: "genesis.json".into(),
+                        sha256: "a".repeat(64),
+                    },
+                },
+            )
+            .unwrap();
+        }
+        assert!(end.stop_at_boundary(11, Some(12)).is_none());
+        assert!(end.stop_at_boundary(20, Some(20)).is_none());
+        assert_eq!(
+            end.stop_at_boundary(20, None).unwrap().reason,
+            "END_CONDITION"
+        );
+        let k4 = RunEnd::new(EndCondition {
+            freeze: Freeze::None {},
+            stop: StopCondition::AtHardEnd,
+            hard_end_us: 46,
+        });
+        assert_eq!(k4.stop_at_boundary(45, None).unwrap().tick_us, 46);
+        assert!(!k4.is_frozen());
     }
 }
