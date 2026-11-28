@@ -238,6 +238,7 @@ fn fixture_launches(root: &Path, pid: Pid) -> M1Result<(Launch, Install)> {
         Launch {
             install: install_a,
             inputs,
+            suite_run: None,
         },
         install_b,
     ))

@@ -12,7 +12,7 @@ use super::m5;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::Write,
+    io::{Seek, Write},
     path::PathBuf,
     process::Stdio,
     sync::Arc,
@@ -27,7 +27,8 @@ use super::{
     M1Result, check, checked, governance::{self as gov, Scenario}, l1, problem,
     profile::*,
     public::{Public, Submitted, initial_descriptor},
-    worker::{IDLE_RETIRE, Launch, durable_file},
+    worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, durable_file},
+    force_suite::{config::RunInput, g1, types::{ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
@@ -57,6 +58,8 @@ struct Worker {
     rx: ChildStdout,
     manager: Manager,
     config: Option<Arc<Resolved>>,
+    next_config: Option<Arc<Resolved>>,
+    launched: bool,
     pending_prepare: Option<(ActionIntent, Install)>,
     local_ready: bool,
     last_manager_time_us: u64,
@@ -90,6 +93,14 @@ enum Event {
     Finalize(Submitted),
     CutoffRetire(u32),
     L1(l1::Event),
+    SuiteFault(g1::FaultInput),
+    SuiteDeploy,
+    SuiteMine(u64),
+    SuiteFinalize(u64),
+    SuiteDeliverL1(u64),
+    SuiteProbeRound(u64),
+    SuiteProbeReply(ProbeRequest),
+    SuiteProbeClose(u64, RegionId),
     CloseProbe(u32, p::Work),
     OfflineRegion,
     Heartbeat,
@@ -151,13 +162,27 @@ struct Hub {
     m5_held: Option<(u32, ActionId, BridgeResult)>,
     m5_eligibility: Option<(u64, gov::Request)>,
     m5_solution: Option<m5::Solution>,
+    suite: Option<g1::Runtime>,
 
 }
 
 pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Option<Scenario>, resume:bool, m5: Option<m5::Mode>) -> M1Result<()> {
+    run_mode(root, force, wall_pause_ms, scenario, resume, m5, None).await
+}
+
+pub(crate) async fn run_suite(root: PathBuf, input: RunInput, package: PathBuf) -> M1Result<()> {
+    run_mode(root, true, 0, None, false, None, Some((input, package))).await
+}
+
+async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Option<Scenario>, resume:bool, m5: Option<m5::Mode>,
+    args: Option<(RunInput, PathBuf)>) -> M1Result<()> {
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
-    let public = Public::new_mode(&root, force, scenario.is_some(),resume,m5.is_some())?;
+    let (public, suite) = if let Some((input, package)) = args {
+        (Public::new_suite(&root, &input)?, Some(g1::Runtime::new(&root, &input, &package)?))
+    } else {
+        (Public::new_mode(&root, force, scenario.is_some(),resume,m5.is_some())?, None)
+    };
     let governors = if m5.is_some() {
         (0..3).map(|id|gov::Signer::resumable(id, &public.replay)).collect::<M1Result<_>>()?
     } else if scenario.is_some() {
@@ -166,7 +191,7 @@ pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario
         Vec::new()
     };
     let source = Hash32::new(hash_parts(b"PoC/M1/GFR/source/v1", &[SOURCE, public.public_l1().source_id()]));
-    let l1 = if force {
+    let l1 = if force && suite.is_none() {
         Some(l1::Port::start(&root, Hash32::new(*public.inputs.config.reference()?.as_bytes()))?)
     } else {
         None
@@ -213,6 +238,7 @@ pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario
         contrast_complete: false,
         resume, derived_head:None, conflict_seen:false, included_cursor:0,
         m5, m5_held:None, m5_eligibility:None, m5_solution:None,
+        suite,
 
     };
     let execution = hub.run_inner().await;
@@ -224,6 +250,14 @@ pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario
     }
     hub.trace.sync_all()?;
     hub.frames.sync_all()?;
+    if let Some(suite) = hub.suite.take() {
+        let finished = suite.l1.finish();
+        let stopped = if result.is_ok() && finished.is_ok() { "END_CONDITION" }
+            else if result.as_ref().err().is_some_and(|error| error.to_string().contains("scheduler bound")) { "RESOURCE_LIMIT" }
+            else { "REJECT" };
+        let sealed = suite.evidence.seal(stopped);
+        return result.and(finished).and(sealed);
+    }
     result
 }
 
@@ -238,12 +272,20 @@ impl Hub {
             }),
         )?;
         self.trace.write_all(b"\n")?;
+        if let Some(suite) = &mut self.suite && !matches!(kind,"WorkerSpawn" | "WorkerExit") {
+            let recipient = node.map_or_else(|| "hub".to_owned(), |id| format!("worker-{id}"));
+            let outcome = if kind.ends_with("Withheld") || kind == "WorkWithheld" { TraceOutcome::Wait }
+                else if kind == "RunFailed" { TraceOutcome::Reject } else { TraceOutcome::Committed };
+            suite.evidence.record(self.now.tick, "hub", &recipient, kind,
+                &json!({"hub_seq":self.trace_seq,"causal_event_id":self.now.id,"pid":node,"detail":detail}), outcome)?;
+        }
         Ok(())
     }
 
     fn schedule(&mut self, tick: u64, event: Event) -> M1Result<()> {
+        let max = self.suite.as_ref().map_or(MAX_EVENTS, |suite| suite.max_events);
         check(
-            tick >= self.now.tick && self.next_id < MAX_EVENTS,
+            tick >= self.now.tick && self.next_id < max,
             "M1 scheduler bound or time regression",
         )?;
         self.next_id += 1;
@@ -251,10 +293,13 @@ impl Hub {
             tick,
             wave: if tick == self.now.tick {
                 self.now.wave + 1
+            } else if !matches!(&event, Event::SuiteFault(_)) && self.suite.as_ref().is_some_and(|suite|
+                suite.fault_input.iter().any(|input| input.batch.tick_us == tick)) {
+                1
             } else {
                 0
             },
-            tie: wire::tie_hash(SEED, self.next_id),
+            tie: if matches!(&event, Event::SuiteFault(_)) { [0; 32] } else { wire::tie_hash(SEED, self.next_id) },
             id: self.next_id,
         };
         self.events.insert(key, event);
@@ -350,7 +395,7 @@ impl Hub {
             )?;
             let mut child = Command::new(&binary);
             child
-                .arg(if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
+                .arg(if self.suite.is_some() { "--force-suite-worker" } else if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
                 .arg(node.to_string())
                 .arg(&dir)
                 .stdin(Stdio::piped())
@@ -376,6 +421,8 @@ impl Hub {
                 rx,
                 manager,
                 config: None,
+                next_config: None,
+                launched: false,
                 pending_prepare: None,
                 local_ready: false,
                 last_manager_time_us: 0,
@@ -412,8 +459,8 @@ impl Hub {
         let mut successful = true;
         for node in 0..self.workers.len() {
             let early_status = self.workers[node].child.try_wait()?;
-            if healthy && (self.scenario.is_some() || self.m5.is_some()) && early_status.is_none()
-                && !self.workers[node].offline && self.workers[node].config.is_none()
+            if healthy && (self.scenario.is_some() || self.m5.is_some() || self.suite.is_some()) && early_status.is_none()
+                && !self.workers[node].offline && !self.workers[node].launched
             {
                 self.send(node as u32, IDLE_RETIRE).await?;
                 self.log("IdleRetire", Some(node as u32), json!({"assigned":false}))?;
@@ -562,7 +609,8 @@ impl Hub {
                 .dispatchable(worker.last_manager_time_us)
                 .into_iter()
                 .find(|intent| match intent.kind {
-                    ActionKind::Prepare { .. } => worker.pending_prepare.is_none(),
+                    ActionKind::Prepare { .. } => worker.pending_prepare.is_none()
+                        && (self.suite.is_none() || worker.next_config.is_none() || worker.terminal),
                     ActionKind::Publish { .. } => false,
                     _ => true,
                 })
@@ -577,7 +625,8 @@ impl Hub {
                     provenance_ref,
                 } => {
                     check(
-                        self.workers[node as usize].config.is_none(),
+                        self.workers[node as usize].config.is_none()
+                            || (self.suite.is_some() && self.workers[node as usize].next_config.is_none()),
                         "duplicate M1 instance installation",
                     )?;
                     let bytes = descriptor.encode_checked()?;
@@ -586,9 +635,13 @@ impl Hub {
                         &[&node.to_be_bytes(), &bytes, provenance_ref.as_bytes()],
                     ));
                     let dir = self.root.join(format!("worker-{node}"));
-                    durable_file(&dir.join("descriptor.bin"), &bytes)?;
-                    let cfg = Arc::new(Resolved::normal(&self.public.finality.0, &descriptor)?);
-                    self.workers[node as usize].config = Some(cfg);
+                    let file = if self.suite.is_some() { format!("descriptor-{}.bin", poc_types::hex(descriptor.cid.as_bytes())) } else { "descriptor.bin".into() };
+                    durable_file(&dir.join(file), &bytes)?;
+                    let mut cfg = Resolved::normal(&self.public.finality.0, &descriptor)?;
+                    if let Some(run) = self.suite_binding() { run.bind(&mut cfg); }
+                    let worker = &mut self.workers[node as usize];
+                    if worker.config.is_some() { worker.next_config = Some(Arc::new(cfg)); }
+                    else { worker.config = Some(Arc::new(cfg)); }
                     self.log("Create", Some(node), json!({"action": action_id(id), "cid": descriptor.cid,
                         "descriptor": descriptor, "instance_ref": instance, "public_record_ref": provenance_ref}))?;
                     self.manager_receipt(
@@ -611,13 +664,17 @@ impl Hub {
                     let install =
                         self.public
                             .install(descriptor, self.history.clone(), self.now.tick)?;
-                    let frame = serde_json::to_vec(&Launch {
+                    let frame = if self.workers[node as usize].launched && self.suite.is_some() {
+                        serde_json::to_vec(&install)?
+                    } else { serde_json::to_vec(&Launch {
                         install: install.clone(),
                         inputs: self.public.inputs.clone(),
-                    })?;
+                        suite_run: self.suite_binding(),
+                    })? };
                     // Fsync the exact controlled install input before delivering it.
                     durable_file(
-                        &self.root.join(format!("worker-{node}/install-grant.json")),
+                        &self.root.join(if self.suite.is_some() { format!("worker-{node}/install-grant-{}.json",poc_types::hex(cid.as_bytes())) }
+                            else { format!("worker-{node}/install-grant.json") }),
                         &frame,
                     )?;
                     self.log(
@@ -629,11 +686,21 @@ impl Hub {
                         }),
                     )?;
                     self.workers[node as usize].pending_prepare = Some((intent, install));
-                    self.send(node, &frame).await?;
-                    self.schedule(
-                        self.now.tick,
-                        Event::Grant(node, input::Kind::RequestSample(p::Empty {})),
-                    )?;
+                    if self.suite.is_some() && self.workers[node as usize].launched {
+                        let worker = &mut self.workers[node as usize];
+                        let next = worker.next_config.take().ok_or_else(|| problem("Force successor config missing"))?;
+                        check(worker.terminal && next.cid == *cid.as_bytes(), "Force install before worker terminal or wrong cid")?;
+                        worker.config = Some(next);
+                        worker.regional = Regional::default();
+                        worker.terminal = false;
+                        worker.local_stop_ack = None;
+                        worker.last_work = None;
+                        self.grant_with_install(node, input::Kind::DriveReady(p::Empty {}), Some(&frame)).await?;
+                    } else {
+                        self.send(node, &frame).await?;
+                        self.workers[node as usize].launched = true;
+                        self.schedule(self.now.tick, Event::Grant(node, input::Kind::RequestSample(p::Empty {})))?;
+                    }
                 }
                 ActionKind::Enter {
                     cid, instance_ref, ..
@@ -687,7 +754,7 @@ impl Hub {
                         root_hash(&ack)?,
                         ReceiptOutcome::Closed { instance_ref },
                     )?;
-                    if self.force && cause == poc_session_manager::TerminalCause::Public(CloseReason::Force) {
+                    if self.force && self.suite.is_none() && cause == poc_session_manager::TerminalCause::Public(CloseReason::Force) {
                         let work = self.workers[node as usize].last_work.clone()
                             .ok_or_else(|| problem("old Force worker lacks prior native work"))?;
                         self.schedule(self.now.tick, Event::CloseProbe(node, work))?;
@@ -703,6 +770,10 @@ impl Hub {
             .config
             .clone()
             .ok_or_else(|| problem("worker not installed"))
+    }
+
+    fn suite_binding(&self) -> Option<SuiteRun> {
+        self.suite.as_ref().map(|suite| SuiteRun { run_id: suite.run_id, profile_hash: suite.profile_hash, cutoff_us: suite.hard_end_us })
     }
 
     async fn send(&mut self, node: u32, bytes: &[u8]) -> M1Result<()> {
@@ -733,16 +804,27 @@ impl Hub {
     }
 
     async fn grant(&mut self, node: u32, kind: input::Kind) -> M1Result<p::Ack> {
+        self.grant_with_install(node, kind, None).await
+    }
+
+    async fn grant_with_install(&mut self, node: u32, kind: input::Kind, install: Option<&[u8]>) -> M1Result<p::Ack> {
         let cfg = self.cfg(node)?;
+        if self.next_step == 0 && let Some(suite) = &self.suite && let Some(delay) = suite.evidence.paused_grant_us()? {
+            tokio::time::sleep(Duration::from_micros(delay)).await;
+        }
         self.next_step += 1;
         let member = node % 5;
+        let grant_event = if self.suite.is_some() {
+            self.next_id += 1;
+            self.next_id
+        } else { self.now.id };
         let mut grant = p::Grant {
             binding: Some(cfg.binding(member)),
             logical_step_id: self.next_step,
-            event_id: self.now.id,
+            event_id: grant_event,
             tick_us: self.now.tick,
             causal_wave: self.now.wave,
-            tie_rank: self.now.tie.to_vec(),
+            tie_rank: wire::tie_hash(SEED, grant_event).to_vec(),
             input: Some(p::Input {
                 kind: Some(kind.clone()),
             }),
@@ -750,15 +832,29 @@ impl Hub {
         };
         grant.grant_hash = wire::grant_hash(&grant).to_vec();
         let bytes = grant.encode_to_vec();
+        let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
         let mut detail = json!({
             "logical_step_id":grant.logical_step_id, "grant_hash": grant.grant_hash, "input": kind,
         });
+        if self.suite.is_some() {
+            detail["native_frame"] = json!({"codec":"rotation.native.v1/Grant","version":1,"path":"runtime/frames.bin",
+                "offset":grant_offset,"length":bytes.len(),"event_id":grant.event_id,"cid":poc_types::hex(&cfg.cid),
+                "native_config_hash":poc_types::hex(&cfg.config_hash)});
+        }
         if self.force {
             detail["worker_l1_through"] = json!(self.public.ensure_worker_l1_projection(self.now.tick)?);
         }
         self.log("Grant", Some(node), detail)?;
-        self.send(node, &bytes).await?;
+        if self.suite.is_some() {
+            let mut frame = Vec::with_capacity(37 + bytes.len() + install.map_or(0, |value| value.len()));
+            frame.push(if install.is_some() { FORCE_INSTALL } else { FORCE_STEP });
+            frame.extend_from_slice(&cfg.cid);
+            frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&bytes);
+            if let Some(install) = install { frame.extend_from_slice(install); }
+            self.send(node, &frame).await?;
+        } else { self.send(node, &bytes).await?; }
         let rx = &mut self.workers[node as usize].rx;
         let bytes = tokio::time::timeout(WATCHDOG, async {
             let len = rx.read_u32().await? as usize;
@@ -772,8 +868,13 @@ impl Hub {
         .await
         .map_err(|_| problem(format!("worker {node} Ack timeout")))?
         .map_err(|error| problem(format!("worker {node} failed to return Ack: {error}")))?;
-        self.frame(1, node, &bytes)?;
-        let ack = p::Ack::decode(bytes.as_slice())?;
+        let bytes = if self.suite.is_some() {
+            check(bytes.first() == Some(&FORCE_ACK), format!("Force worker {node} did not commit {:?}, private response {:?}",kind,bytes.first()))?;
+            &bytes[1..]
+        } else { &bytes };
+        let ack_offset = self.frames.stream_position()? + 9;
+        self.frame(1, node, bytes)?;
+        let ack = p::Ack::decode(bytes)?;
         let worker = &mut self.workers[node as usize];
         let head = fs::read(self.root.join(format!("worker-{node}/root-step.head")))?;
         check(
@@ -821,16 +922,23 @@ impl Hub {
             )?;
             worker.last_manager_time_us = now;
         }
-        self.log("AckCommitted", Some(node), json!({
+        let mut detail = json!({
             "logical_step_id": ack.logical_step_id, "durable_step_sequence": ack.durable_step_sequence,
             "root_hash": ack.durable_step_hash, "effects": ack.effects.len(),
-        }))?;
+        });
+        if self.suite.is_some() {
+            detail["native_frame"] = json!({"codec":"rotation.native.v1/Ack","version":1,"path":"runtime/frames.bin",
+                "offset":ack_offset,"length":bytes.len(),"event_id":ack.event_id,"cid":poc_types::hex(&cfg.cid)});
+            detail["root_step"] = json!({"codec":"I1b/root-step-record/v1","path":format!("runtime/worker-{node}/root-step"),
+                "record":ack.durable_step_sequence,"head":poc_types::hex(&ack.durable_step_hash),"witness":ack.witness_receipt});
+        }
+        self.log("AckCommitted", Some(node), detail)?;
         for effect in &ack.effects {
             if let Some(effect) = &effect.kind {
                 self.effect(node, &cfg, &ack, effect)?;
             }
         }
-        if self.m5.is_some() && ack.effects.iter().any(|effect| {
+        if (self.m5.is_some() || self.suite.is_some()) && ack.effects.iter().any(|effect| {
             matches!(&effect.kind,Some(effect::Kind::Lifecycle(e)) if e.event=="terminated" && e.reason=="LocalStop")
         }) {
             let worker=&mut self.workers[node as usize];
@@ -937,7 +1045,8 @@ impl Hub {
         let member = node % 5;
         match effect {
             effect::Kind::ClockRequest(request) => {
-                let delay = self.m5.map_or(CLOCK_TRANSIT_US,m5::Mode::transit);
+                let delay = self.suite.as_ref().map_or_else(|| self.m5.map_or(CLOCK_TRANSIT_US,m5::Mode::transit), |suite| suite.clocks.rpc_one_way_us);
+                let refresh = self.suite.as_ref().map_or(REFRESH_US, |suite| suite.clocks.replica_refresh_us);
                 let worker = &mut self.workers[node as usize];
                 check(
                     worker.request_seq + 1 == request.request_id,
@@ -956,7 +1065,7 @@ impl Hub {
                     Event::Clock(node, request.request_id),
                 )?;
                 self.schedule(
-                    self.now.tick + REFRESH_US,
+                    self.now.tick + refresh,
                     Event::Grant(node, input::Kind::RequestSample(p::Empty {})),
                 )?;
             }
@@ -1099,7 +1208,8 @@ impl Hub {
         let key = (node, dest, envelope.channel);
         let (prior, queued) = self.routes.entry(key).or_default();
         check(*queued < ROUTE_BOUND, "M1 link queue exhausted")?;
-        let due = (self.now.tick + LINK_US).max(prior.saturating_add(1));
+        let delay = self.suite.as_ref().map_or(LINK_US, |suite| suite.clocks.region_link_us);
+        let due = (self.now.tick + delay).max(prior.saturating_add(1));
         *prior = due;
         *queued += 1;
         self.log("NetworkAdmitted", Some(node), json!({
@@ -1115,7 +1225,7 @@ impl Hub {
         }
         let selected = match &self.public.replay.public_state().tail {
             poc_viewer_gfr::Tail::Next(descriptor) => descriptor.clone(),
-            _ if self.scenario.is_some() || self.resume => return Ok(()),
+            _ if self.scenario.is_some() || self.resume || self.suite.is_some() => return Ok(()),
             _ => return Err(problem("M1 expected an assigned session")),
         };
         let height = (self.public.replay.public_state().entries.len() as u64 + 1)
@@ -1176,13 +1286,13 @@ impl Hub {
             "action": action_id(id), "height": height, "cid": key.cid, "physical_id": key.block_hash,
             "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
         }))?;
-        let due = if self.force && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0 && height == 11 {
+        let due = if self.force && self.suite.is_none() && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0 && height == 11 {
             self.log("LatePublicationHeld", Some(node), json!({
                 "cid": key.cid, "physical_id": key.block_hash, "height": height, "until_us": l1::ACT_US,
             }))?;
             l1::ACT_US
         } else {
-            self.now.tick + PUBLIC_LINK_US
+            self.now.tick + self.suite.as_ref().map_or(PUBLIC_LINK_US, |suite| suite.clocks.publisher_link_us)
         };
         self.schedule(due, Event::Publish(node, id, result))
     }
@@ -1225,7 +1335,7 @@ impl Hub {
                 }
             };
             let height = row.block.state.metadata.height;
-            check(finalized.is_none_or(|result| self.resume || self.scenario.is_some() || source == result.key())
+            check(finalized.is_none_or(|result| self.resume || self.scenario.is_some() || self.suite.is_some() || source == result.key())
                 && height == (before + offset + 1) as u64,
                 "G append identity or height does not match its finalized result")?;
             if let Some(identity) = row.block.physical_digest {
@@ -1252,7 +1362,7 @@ impl Hub {
         for (sequence, delivery) in &records {
             self.record_delivery(*sequence, delivery, finalized)?;
         }
-        if (self.scenario.is_some() || self.resume) && records.is_empty() {
+        if (self.scenario.is_some() || self.resume || self.suite.is_some()) && records.is_empty() {
             return Ok(());
         }
         let records: Arc<[_]> = records.into();
@@ -1392,11 +1502,15 @@ impl Hub {
                 });
                 self.pending_control = false;
                 self.governance_applied = true;
-                self.journal("Applied", activation.clone())?;
+                if self.suite.is_none() { self.journal("Applied", activation.clone())?; }
             }
             self.log("ForceActivated", None, activation)?;
         } else if self.m5.is_some() && record.position.kind==ReplayKind::Expire {
             self.log("PublicHalt",None,json!({"position":record.position,"record_id":delivery.id()}))?;
+        } else if self.suite.is_some() {
+            if record.position.kind == ReplayKind::Expire {
+                self.log("PublicHalt",None,json!({"position":record.position,"record_id":delivery.id()}))?;
+            }
         } else if self.scenario.is_some() {
             if let InputRef::L1(control) = &record.input_ref
                 && self.pending_control
@@ -1419,7 +1533,23 @@ impl Hub {
 
     async fn run_inner(&mut self) -> M1Result<()> {
         self.spawn().await?;
-        if self.force {
+        if let Some(suite) = &self.suite {
+            let fault_input = suite.fault_input.clone();
+            let slot_us = self.public.inputs.config.l1_block_us;
+            let end = suite.hard_end_us;
+            let finality_us = suite.clocks.l1_finality_us;
+            for input in fault_input {
+                self.schedule(input.batch.tick_us, Event::SuiteFault(input))?;
+            }
+            self.schedule(0, Event::SuiteDeploy)?;
+            self.schedule(0, Event::SuiteDeliverL1(0))?;
+            self.schedule(10 * SECOND, Event::Heartbeat)?;
+            self.schedule(0, Event::SuiteProbeRound(0))?;
+            for slot in 1..=end / slot_us {
+                self.schedule(slot * slot_us, Event::SuiteMine(slot))?;
+                self.schedule(slot * slot_us + finality_us, Event::SuiteFinalize(slot))?;
+            }
+        } else if self.force {
             self.schedule_l1()?;
         }
         fs::create_dir(self.root.join("results"))?;
@@ -1463,7 +1593,16 @@ impl Hub {
         let mut cutoff_scheduled = false;
         while let Some((&next, _)) = self.events.first_key_value() {
             let height = self.public.replay.public_state().entries.len();
-            if self.reached_cutoff() && next.tick > self.now.tick {
+            if let Some(suite) = &self.suite && next.tick > suite.hard_end_us {
+                if cutoff_scheduled { break; }
+                let end = suite.hard_end_us;
+                let active = self.workers.iter().filter(|worker| worker.launched && !worker.terminal)
+                    .map(|worker| u32::from(worker.pid.get())).collect::<Vec<_>>();
+                for node in active { self.schedule(end, Event::CutoffRetire(node))?; }
+                cutoff_scheduled = true;
+                continue;
+            }
+            if self.suite.is_none() && self.reached_cutoff() && next.tick > self.now.tick {
                 if cutoff_scheduled {
                     break;
                 }
@@ -1484,7 +1623,7 @@ impl Hub {
                 continue;
             }
             let (key, event) = self.events.pop_first().expect("peeked M1 next event");
-            if key.tick > if self.scenario.is_some() || self.resume { 60 * SECOND } else { CUT_US } {
+            if self.suite.is_none() && key.tick > if self.scenario.is_some() || self.resume { 60 * SECOND } else { CUT_US } {
                 return Err(problem(format!("M1 virtual cutoff at G height {height}")));
             }
             self.now = key;
@@ -1524,14 +1663,23 @@ impl Hub {
                 Event::Grant(node, kind) => {
                     if self.workers[node as usize].offline { continue; }
                     if self.workers[node as usize].terminal
+                        && self.suite.is_none()
                         && matches!(kind, input::Kind::RequestSample(_) | input::Kind::Sample(_))
                     {
                         continue;
                     }
+                    if let Some(suite) = &self.suite && let input::Kind::WorkCompleted(work) = &kind {
+                        let worker = &self.workers[node as usize];
+                        if worker.terminal || worker.config.as_ref().is_none_or(|cfg| work.cid != cfg.cid)
+                            || (work.kind == p::WorkKind::Propose as i32 && !suite.faults.produce(worker.pid.region())) {
+                            self.log("WorkWithheld",Some(node),json!({"work":work}))?;
+                            continue;
+                        }
+                    }
                     self.grant(node, kind).await?;
                 }
                 Event::Clock(node, request_id) => {
-                    if self.workers[node as usize].offline || self.workers[node as usize].terminal {
+                    if self.workers[node as usize].offline || (self.suite.is_none() && self.workers[node as usize].terminal) {
                         continue;
                     }
                     let cfg = self.cfg(node)?;
@@ -1550,11 +1698,11 @@ impl Hub {
                         as_of_tick_us: self.now.tick,
                         node_time_at_as_of_us: i64::try_from(self.now.tick)? + profile.epsilon_us,
                         uncertainty_us: profile.epsilon_us.unsigned_abs(),
-                        lease_end_tick_us: self.now.tick + LEASE_US,
+                        lease_end_tick_us: self.now.tick + self.suite.as_ref().map_or(LEASE_US, |suite| suite.clocks.replica_lease_us),
                     };
                     self.log("ClockServiceSample", Some(node), json!(sample))?;
                     self.schedule(
-                        self.now.tick + self.m5.map_or(CLOCK_TRANSIT_US,m5::Mode::transit),
+                        self.now.tick + self.suite.as_ref().map_or_else(|| self.m5.map_or(CLOCK_TRANSIT_US,m5::Mode::transit), |suite| suite.clocks.rpc_one_way_us),
                         Event::Grant(node, input::Kind::Sample(sample)),
                     )?;
                 }
@@ -1577,12 +1725,28 @@ impl Hub {
                         self.log("NetworkDroppedOffline", Some(key.1), json!({"src":key.0,"message_id":envelope.message_id}))?;
                         continue;
                     }
+                    if let Some(suite) = &self.suite {
+                        let dst = &self.workers[key.1 as usize];
+                        let src = &self.workers[key.0 as usize];
+                        if !suite.faults.participates(src.pid) || !suite.faults.participates(dst.pid)
+                            || dst.terminal || dst.config.as_ref().is_none_or(|cfg| envelope.cid != cfg.cid) {
+                            self.log("NetworkWithheld", Some(key.1), json!({"src":key.0,"message_id":envelope.message_id}))?;
+                            continue;
+                        }
+                    }
                     self.log("NetworkDelivered", Some(key.1), json!({
                         "src": key.0, "channel": key.2, "message_id": envelope.message_id, "attempt": envelope.attempt,
                     }))?;
                     self.grant(key.1, input::Kind::Deliver(envelope)).await?;
                 }
                 Event::Publish(node, action, result) => {
+                    if let Some(suite) = &self.suite && (!suite.faults.publish(self.workers[node as usize].pid.region())
+                        || !suite.faults.service(Service::Ordering)) {
+                        let retry = self.now.tick + suite.clocks.governance_poll_us;
+                        self.log("PublicationWithheld",Some(node),json!({"key":result.key(),"action":action_id(action)}))?;
+                        self.schedule(retry, Event::Publish(node, action, result))?;
+                        continue;
+                    }
                     if self.m5.is_some_and(|mode| self.now.tick < mode.recovery()
                         && self.now.tick + FINALIZE_US >= mode.stall()) {
                         self.log("LatePublicationHeld",Some(node),json!({"height":result.result().block.metadata.height,
@@ -1599,11 +1763,11 @@ impl Hub {
                         self.publication_pending=false;
                         continue;
                     }
-                    if (self.scenario.is_some() || self.resume) && !self.public.espresso_idle() {
+                    if (self.scenario.is_some() || self.resume || self.suite.is_some()) && !self.public.espresso_idle() {
                         self.schedule(self.now.tick + FINALIZE_US, Event::Publish(node, action, result))?;
                         continue;
                     }
-                    if self.force && self.scenario.is_none() && !self.resume && self.now.tick == l1::ACT_US && self.wall_pause_ms != 0 {
+                    if self.force && self.suite.is_none() && self.scenario.is_none() && !self.resume && self.now.tick == l1::ACT_US && self.wall_pause_ms != 0 {
                         tokio::time::sleep(Duration::from_millis(self.wall_pause_ms)).await;
                     }
                     let staged = self.public.propose(result, self.now.tick)?;
@@ -1629,7 +1793,7 @@ impl Hub {
                             self.journal("RecoveryObserved", json!({"height":result.result().block.metadata.height,"cid":result.key().cid}))?;
                         }
                     }
-                    if self.force && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0
+                    if self.force && self.suite.is_none() && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0
                         && result.result().block.metadata.height == 11
                     {
                         check(self.public.replay.public_state().branch == 1
@@ -1642,6 +1806,57 @@ impl Hub {
                         }))?;
                     }
                     self.publication_pending = false;
+                }
+                Event::SuiteFault(batch) => {
+                    let id = batch.batch.batch_id;
+                    let seq = self.suite.as_mut().expect("Force mode").commit_fault(&self.root, batch, self.now.tick)?;
+                    self.log("FaultBatchCommitted", None, json!({"batch_id":id,"receipt_seq":seq}))?;
+                }
+                Event::SuiteDeploy => self.suite.as_mut().expect("Force mode").l1.deploy()?,
+                Event::SuiteMine(slot) => {
+                    let host = &mut self.suite.as_mut().expect("Force mode").l1;
+                    let tick = host.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?;
+                    l1::ready(&tick)?;
+                    let mined = host.apply(l1_adapter::Action::Mine { slot })?;
+                    let block = &l1::ready(&mined)?["included_block"];
+                    self.log("L1Included", None, json!({"height":slot,"block":block}))?;
+                }
+                Event::SuiteFinalize(slot) => {
+                    let host = &mut self.suite.as_mut().expect("Force mode").l1;
+                    let tick = host.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?;
+                    l1::ready(&tick)?;
+                    let finalized = host.apply(l1_adapter::Action::Finalize { through_height: slot })?;
+                    l1::ready(&finalized)?;
+                    self.log("L1Finalized", None, json!({"height":slot}))?;
+                    self.schedule(self.now.tick, Event::SuiteDeliverL1(slot))?;
+                }
+                Event::SuiteDeliverL1(height) => {
+                    let covered = self.public.public_l1().finalized_tip().map(|tip| tip.height);
+                    let next = covered.map_or(0, |height| height + 1);
+                    for block in next..=height {
+                        let suite = self.suite.as_mut().expect("Force mode");
+                        if !suite.faults.service(Service::L1Reader)
+                            || !suite.faults.reader("public-a", ReaderStream::L1Control, &format!("b{block}")) { break; }
+                        let row = suite.l1.deliver("public-a", block)?;
+                        self.public.deliver_anvil(row.verified_block())?;
+                        self.log("L1ReaderVisible", None, json!({"reader":"public-a","height":block}))?;
+                    }
+                    self.replay(None)?;
+                }
+                Event::SuiteProbeRound(round) => {
+                    let suite = self.suite.as_mut().expect("Force mode");
+                    let period = suite.clocks.probe_round_us;
+                    let response = suite.clocks.probe_response_us;
+                    let close = suite.clocks.probe_close_us;
+                    let requests = suite.probe_round(round)?;
+                    for request in requests { self.schedule(self.now.tick + response, Event::SuiteProbeReply(request))?; }
+                    for region in 0..3 { self.schedule(self.now.tick + close, Event::SuiteProbeClose(round, RegionId::new(region)?))?; }
+                    self.schedule(self.now.tick + period, Event::SuiteProbeRound(round + 1))?;
+                }
+                Event::SuiteProbeReply(request) => self.suite.as_mut().expect("Force mode").answer_probe(request, self.now.tick)?,
+                Event::SuiteProbeClose(round, region) => {
+                    let count = self.suite.as_mut().expect("Force mode").close_probe(&self.root, &self.public.inputs.registry, round, region, self.now.tick)?;
+                    self.log("ProbeReport", None, json!({"round":round,"region":region,"authenticated_replies":count}))?;
                 }
                 Event::L1(event) => self.run_l1(event)?,
                 Event::M4Batch(height)=>self.m4_batch(height)?,
@@ -1753,6 +1968,7 @@ impl Hub {
                 }
             }
         }
+        if self.suite.is_some() { return Ok(()); }
         if self.m5.is_some() {return check(self.reached_cutoff(),"M5 acceptance cutoff not reached");}
         if self.resume {return check(self.reached_cutoff() && self.conflict_seen,"M4 cutoff failed");}
         if self.scenario.is_some() {
@@ -2033,6 +2249,19 @@ impl Hub {
     }
 
     fn heartbeat(&mut self) -> M1Result<()> {
+        if let Some(suite) = &self.suite {
+            let period = suite.clocks.espresso_heartbeat_us;
+            let delay = suite.clocks.espresso_finalize_us;
+            if !suite.faults.service(Service::Ordering) {
+                return self.schedule(self.now.tick + period, Event::Heartbeat);
+            }
+            if !self.public.espresso_idle() {
+                return self.schedule(self.now.tick + delay, Event::Heartbeat);
+            }
+            let q = self.public.heartbeat(self.now.tick, None)?;
+            self.schedule(self.now.tick + delay, Event::FinalizeHeartbeat(q))?;
+            return self.schedule(self.now.tick + period, Event::Heartbeat);
+        }
         if let Some(mode)=self.m5 {
             let stalled=(mode.stall()..mode.recovery()).contains(&self.now.tick);
             let crosses_start=self.now.tick<mode.stall() && self.now.tick+FINALIZE_US>=mode.stall();
@@ -2265,6 +2494,14 @@ impl Hub {
     }
 
     fn complete(&mut self) -> M1Result<()> {
+        if let Some(suite) = &self.suite {
+            let state = self.public.replay.public_state();
+            let info = json!({"height":state.entries.len(),"replay_pc":state.pc,"branch":state.branch,
+                "hard_end_us":suite.hard_end_us,"run_id":poc_types::hex(&suite.run_id),"workers_started":self.workers.len(),
+                "governance_wired":false,"independent_delivery_wired":false});
+            self.log("ForceRuntimeStopped", None, info.clone())?;
+            return Ok(durable_file(&self.root.join("summary.json"), &serde_json::to_vec_pretty(&info)?)?);
+        }
         let entries = &self.public.replay.public_state().entries;
         let height = if self.scenario.is_some() || self.m5.is_some() { entries.len() } else { self.stop_height() };
         let tip = entries.get(height.saturating_sub(1)).ok_or_else(|| problem("no G tip at cutoff"))?;

@@ -1,18 +1,22 @@
 use super::{M1Result, check, problem, profile::PublicInputs};
+use batch_services::{accepted_view::{FinalizedBlock, InboxGateway}, crypto::{InboxSigners, decode_fixed}};
 use poc_types::domain::{
     FinalizedL1Reader, Hash32, InputMissing, InputStatus, L1BlockRef, L1Header, L1Position,
 };
 use poc_viewer_gfr::{ControlRef, L1ControlReader, RegionalPolicy, ResumeControl, ResumeBasis};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     env,
     fs::File,
     io::{BufRead, BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    rc::Rc,
 };
 
 pub(super) const SOURCE: &[u8] = b"M2/healthy-force/anvil-l1/v1";
+const SUITE_SOURCE: &[u8] = b"PoC/Force/Anvil/v1";
 pub(super) const SUBMIT_US: u64 = 11_500_000;
 pub(super) const ACT_US: u64 = 22_000_000;
 pub(super) const L1_SLOT_US: u64 = 2_000_000;
@@ -67,6 +71,10 @@ impl Port {
         serde_json::to_writer(&mut *input, &command)?;
         input.write_all(b"\n")?;
         input.flush()?;
+        self.receive()
+    }
+
+    fn receive(&mut self) -> M1Result<Value> {
         let mut line = String::new();
         check(
             self.output.read_line(&mut line)? != 0,
@@ -84,6 +92,110 @@ impl Port {
     }
 }
 
+/// The Python child supplies deployment material and signatures. All Anvil writes
+/// flow through this one Rust gateway.
+pub(super) struct SuiteL1 {
+    pub gateway: InboxGateway,
+    pub config: l1_adapter::Config,
+    pub signers: InboxSigners,
+    pub signing: Rc<RefCell<Port>>,
+    deployment: String,
+    deployment_hash: String,
+    next_id: u64,
+    directory: PathBuf,
+}
+
+impl SuiteL1 {
+    pub fn start(root: &Path, inputs: &PublicInputs, expected_finality_us: u64) -> M1Result<Self> {
+        let tool = |name| env::var_os(name).ok_or_else(|| problem(format!("missing {name}")));
+        let directory = root.join("l1");
+        let mut child = Command::new(tool("FORCE_SUITE_PYTHON")?)
+            .arg("-B").arg(tool("FORCE_SUITE_L1_PORT")?)
+            .arg("--anvil").arg(tool("FORCE_SUITE_ANVIL")?)
+            .arg("--contracts").arg(tool("FORCE_SUITE_CONTRACTS")?)
+            .arg("--output").arg(&directory)
+            .arg("--config-ref").arg(format!("0x{}", poc_types::hex(inputs.config.reference()?.as_bytes())))
+            .arg("--genesis-origin").arg(inputs.genesis.anchor.block.origin.to_string())
+            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .stderr(File::create(root.join("l1-port.stderr"))?).spawn()?;
+        let input = child.stdin.take();
+        let output = BufReader::new(child.stdout.take().ok_or_else(|| problem("missing Force L1 child stdout"))?);
+        let mut port = Port { child, input, output };
+        let bootstrap = port.receive()?;
+        let config: l1_adapter::Config = serde_json::from_value(bootstrap["config"].clone())?;
+        check(config.chain_id == inputs.config.chain_id && config.slot_seconds * 1_000_000 == inputs.config.l1_block_us
+            && config.genesis_timestamp_seconds * 1_000_000 == inputs.config.l1_genesis_timestamp_us
+            && config.finality_delay_us == expected_finality_us
+            && config.genesis_origin == inputs.genesis.anchor.block.origin
+            && config.config_ref == format!("0x{}", poc_types::hex(inputs.config.reference()?.as_bytes())),
+            "Force Anvil bootstrap differs from the bound public inputs")?;
+        let signers = InboxSigners {
+            da: decode_fixed(&string(&bootstrap, "da")?, "Force DA address")?,
+            certifier: decode_fixed(&string(&bootstrap, "certifier")?, "Force certifier address")?,
+        };
+        let gateway = InboxGateway::connect(string(&bootstrap, "endpoint")?.parse()?, config.clone(), signers)?;
+        let mut host = Self { gateway, config, signers, signing: Rc::new(RefCell::new(port)),
+            deployment: string(&bootstrap,"deployment_raw")?, deployment_hash: string(&bootstrap,"deployment_hash")?,
+            next_id: 1, directory };
+        host.record_rpc(0)?;
+        Ok(host)
+    }
+
+    pub fn finish(self) -> M1Result<()> {
+        Rc::try_unwrap(self.signing).map_err(|_| problem("Force signer still holds the L1 port"))?.into_inner().finish()
+    }
+
+    pub fn apply(&mut self, action: l1_adapter::Action) -> M1Result<l1_adapter::Reply> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let command = l1_adapter::Command { id, action };
+        let reply = self.gateway.apply(command.clone());
+        self.record(&command, &reply)?;
+        Ok(reply)
+    }
+
+    pub fn deploy(&mut self) -> M1Result<()> {
+        let reply = self.apply(l1_adapter::Action::Submit { raw: self.deployment.clone() })?;
+        check(ready(&reply)?["submitted_tx_hash"] == self.deployment_hash, "delivered a different deployment transaction")
+    }
+
+    pub fn deliver(&mut self, reader: &str, height: u64) -> M1Result<FinalizedBlock> {
+        let reply = self.apply(l1_adapter::Action::Deliver { reader: reader.into(), through_height: height, from_height: None })?;
+        ready(&reply)?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let command = l1_adapter::Command { id, action: l1_adapter::Action::Read {
+            reader: reader.into(), query: l1_adapter::Query::Block { height },
+        } };
+        let (reply, block) = self.gateway.read_finalized_block(id, reader, height);
+        self.record(&command, &reply)?;
+        Ok(block?)
+    }
+
+    fn record(&mut self, command: &l1_adapter::Command, reply: &l1_adapter::Reply) -> M1Result<()> {
+        super::worker::durable_file(&self.directory.join(format!("{:08}-command.json", command.id)),
+            &serde_json::to_vec(&json!({"command":command,"reply":reply}))?)?;
+        self.record_rpc(command.id)
+    }
+
+    fn record_rpc(&mut self, id: u64) -> M1Result<()> {
+        let raw = self.gateway.drain_rpc_evidence();
+        super::worker::durable_file(&self.directory.join(format!("{id:08}-rpc.json")), &serde_json::to_vec(&raw)?)?;
+        Ok(())
+    }
+}
+
+pub(super) fn ready(reply: &l1_adapter::Reply) -> M1Result<&Value> {
+    match &reply.outcome {
+        l1_adapter::Outcome::Ready { result } => Ok(result),
+        result => Err(problem(format!("Force L1 command {}: {result:?}", reply.id))),
+    }
+}
+
+fn string(value: &Value, name: &str) -> M1Result<String> {
+    value[name].as_str().map(ToOwned::to_owned).ok_or_else(|| problem(format!("missing Force L1 {name}")))
+}
+
 impl Drop for Port {
     fn drop(&mut self) {
         drop(self.input.take());
@@ -98,6 +210,7 @@ pub(super) struct Reader {
     controls: Vec<Vec<ControlRef>>,
     regional: bool,
     resumable: bool,
+    suite: bool,
     cuts: std::collections::BTreeMap<L1Position, (ResumeBasis, Vec<u8>)>,
 }
 
@@ -112,6 +225,10 @@ impl Reader {
 
     pub fn resumable() -> Self {
         Self { regional: true,resumable:true, ..Self::default() }
+    }
+
+    pub fn suite() -> Self {
+        Self { regional: true, suite: true, ..Self::default() }
     }
 
     pub fn cut_bytes(&self, at:L1Position) -> Option<&[u8]> {
@@ -177,6 +294,7 @@ impl Reader {
                     }
                 }
                 Some("cursor_advanced" | "cursor_set") if self.resumable => {},
+                Some("cursor_advanced") if self.suite => {},
                 Some("resume") if self.resumable => {
                     let position=&event["position"];
                     let at=L1Position {block:field(position,"block")?,tx:field(position,"tx")?,log:field(position,"log")?};
@@ -240,7 +358,7 @@ impl FinalizedL1Reader for Reader {
 
 impl L1ControlReader for Reader {
     fn source_id(&self) -> &[u8] {
-        SOURCE
+        if self.suite { SUITE_SOURCE } else { SOURCE }
     }
 
     fn resume_cut(&self, position:L1Position)->InputStatus<ResumeBasis> {

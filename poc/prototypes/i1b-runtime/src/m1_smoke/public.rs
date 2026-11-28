@@ -161,7 +161,15 @@ impl Public {
     }
 
     pub fn new_mode(root:&Path, force:bool,auto:bool,resume:bool,m5:bool) -> M1Result<Self> {
-        let mut inputs = PublicInputs::fixture()?;
+        Self::with_inputs(root, PublicInputs::fixture()?, force, auto, resume, m5, None)
+    }
+
+    pub fn new_suite(root: &Path, bound: &super::force_suite::config::RunInput) -> M1Result<Self> {
+        Self::with_inputs(root, bound.inputs.clone(), true, true, false, false,
+            Some((bound.run_id, bound.scenario.grace_us)))
+    }
+
+    fn with_inputs(root: &Path, mut inputs: PublicInputs, force: bool, auto: bool, resume: bool, m5: bool, suite: Option<(crate::Id, u64)>) -> M1Result<Self> {
         if resume {inputs.config.chain_id=31337;}
         if m5 {
             inputs.dep.rows.extend((41..=50).map(|amount| vec![Credit { to: 2, amount }]));
@@ -194,7 +202,8 @@ impl Public {
             parameters.expiry_us = 30 * SECOND;
         }
         if m5 { parameters.expiry_us = super::m5::EXPIRY_US; }
-        let anvil_l1 = force.then(|| if resume {super::l1::Reader::resumable()} else if auto { super::l1::Reader::regional() } else { super::l1::Reader::default() });
+        if let Some((_, grace_us)) = suite { parameters.grace_us = grace_us; }
+        let anvil_l1 = force.then(|| if suite.is_some() { super::l1::Reader::suite() } else if resume {super::l1::Reader::resumable()} else if auto { super::l1::Reader::regional() } else { super::l1::Reader::default() });
         let reader_l1: &dyn L1ControlReader = match &anvil_l1 {
             Some(reader) => reader,
             None => &l1,
@@ -247,7 +256,7 @@ impl Public {
             BridgeStateCodec,
         ))?;
         let custody = checked(AttemptCustody::new(CustodyBinding {
-            run: native.run_id,
+            run: suite.map_or(native.run_id, |(run_id, _)| run_id),
             config: native.config_hash,
             source_id: SOURCE.to_vec(),
             owner_reference: OWNER.to_vec(),

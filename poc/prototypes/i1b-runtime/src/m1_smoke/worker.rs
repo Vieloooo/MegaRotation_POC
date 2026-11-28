@@ -22,6 +22,23 @@ use std::{
 pub(crate) struct Launch {
     pub install: Install,
     pub inputs: PublicInputs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_run: Option<SuiteRun>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SuiteRun {
+    pub run_id: Id,
+    pub profile_hash: Id,
+    pub cutoff_us: u64,
+}
+
+impl SuiteRun {
+    pub fn bind(&self, cfg: &mut Resolved) {
+        cfg.run_id = self.run_id;
+        cfg.base.cutoff = self.cutoff_us;
+    }
 }
 
 pub(super) fn frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>> {
@@ -72,13 +89,15 @@ pub(super) fn run_force_suite(pid: Pid, root: PathBuf) -> Result<()> {
 fn run_worker(pid: Pid, root: PathBuf, auto_force: bool, force_suite: bool) -> Result<()> {
     let mut input = std::io::stdin();
     let frame_bytes = frame(&mut input)?.ok_or(Error("M1 worker exited before assigned"))?;
-    if auto_force && frame_bytes == IDLE_RETIRE {
+    if (auto_force || force_suite) && frame_bytes == IDLE_RETIRE {
         return durable_file(&root.join("idle-retire.bin"), &frame_bytes);
     }
     let launch: Launch =
         serde_json::from_slice(&frame_bytes).map_err(|_| Error("invalid M1 Launch"))?;
     let plans = launch.inputs.plans()?;
-    let cfg = Arc::new(Resolved::normal(&plans, &launch.install.descriptor)?);
+    let mut cfg = Resolved::normal(&plans, &launch.install.descriptor)?;
+    if let Some(run) = &launch.suite_run { run.bind(&mut cfg); }
+    let cfg = Arc::new(cfg);
     let member = u32::from(pid.member().get());
     let native = cfg.signer(member, profile::fixture_key(pid))?;
     let mut replica = Replica::new(cfg.clone(), member, native)?;
@@ -344,9 +363,10 @@ impl ForceSuiteWorker {
             return Ok(ForceReply::Wait);
         }
         let plans = self.launch.inputs.plans()?;
-        let Ok(config) = Resolved::normal(&plans, &install.descriptor) else {
+        let Ok(mut config) = Resolved::normal(&plans, &install.descriptor) else {
             return Ok(ForceReply::Reject);
         };
+        if let Some(run) = &self.launch.suite_run { run.bind(&mut config); }
         if config.binding(member) != self.cfg.binding(member) {
             return Ok(ForceReply::Reject);
         }

@@ -329,6 +329,29 @@ def prepare(args, archive, manifest):
 
 def execute(args, archive, manifest):
     manifest["stage"] = "launch_runtime"
+    for role, record in manifest["references"].items():
+        declared = record["declared"]
+        target = rooted_path(archive.root, declared["path"])
+        archived = archive.root / record["archived"]["path"]
+        if target.exists():
+            if hash_file(target) != declared["sha256"]:
+                raise InputError(f"bundle path collision for {role}")
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.link(archived, target)
+    env = {**os.environ, "M1_CANDIDATE": args.candidate}
+    for key, variable, filename in (
+        ("anvil", "FORCE_SUITE_ANVIL", "anvil"),
+        ("python", "FORCE_SUITE_PYTHON", "python"),
+        ("l1_port", "FORCE_SUITE_L1_PORT", "l1.py"),
+    ):
+        if variable not in env:
+            raise InputError(f"missing runtime dependency {variable}")
+        archive.copy(f"binary_{key}", f"inputs/binaries/{filename}", Path(env[variable]).resolve(strict=True))
+    if "FORCE_SUITE_CONTRACTS" not in env:
+        raise InputError("missing runtime dependency FORCE_SUITE_CONTRACTS")
+    contract = Path(env["FORCE_SUITE_CONTRACTS"]) / "CommitteeControlAuthority.sol/CommitteeControlAuthority.json"
+    archive.copy("binary_committee_authority", "inputs/binaries/CommitteeControlAuthority.json", contract)
     binary = archive.root / archive.files["binary"]["path"]
     binary.chmod(0o755)
     if hash_file(binary) != args.binary_sha256:
@@ -338,7 +361,6 @@ def execute(args, archive, manifest):
                   "attempt_id": archive.root.name, "command": manifest["planned_argv"],
                   "wall_pause": manifest["wall_pause"], "inputs": dict(archive.files)}
     archive.put("runtime_invocation", "inputs/runtime-invocation.json", json_bytes(invocation))
-    env = {**os.environ, "M1_CANDIDATE": args.candidate}
     with (archive.root / "runtime.stdout").open("xb") as stdout, (archive.root / "runtime.stderr").open("xb") as stderr:
         with subprocess.Popen(argv, cwd=archive.root, env=env, stdout=stdout, stderr=stderr) as runtime:
             manifest["execution_started"] = True
@@ -354,10 +376,10 @@ def execute(args, archive, manifest):
                     runtime.wait()
                 raise
     manifest["runtime_exit_code"] = code
-    bundle = archive.root / "runtime/evidence-bundle.json"
+    bundle = archive.root / "evidence-bundle.json"
     if bundle.is_file():
         manifest["runtime_ready"] = True
-        manifest["bundle"] = {"path": "runtime/evidence-bundle.json", "sha256": hash_file(bundle)}
+        manifest["bundle"] = {"path": "evidence-bundle.json", "sha256": hash_file(bundle)}
     manifest["execution"] = "COMPLETED" if code == 0 else "FAILED"
     manifest["stage"] = "recheck_runtime_bindings"
     archive.verify()

@@ -42,7 +42,8 @@ pub fn run(args: &[String]) -> M1Result<()> {
             if mode == "--force-suite-check" {
                 force_suite::config::check_receipt(&bound, Path::new(output))
             } else {
-                Err(problem("Force suite controlled execution is pending G1 runtime wiring"))
+                tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                    .block_on(hub::run_suite(PathBuf::from(output), bound, PathBuf::from(root)))
             }
         }
         [mode, seed_flag, seed, output_flag, output]

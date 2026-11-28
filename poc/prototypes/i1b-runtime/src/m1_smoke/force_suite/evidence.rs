@@ -1,0 +1,246 @@
+//! Sealing of actual G1 input bindings and controlled output, including partial runs.
+
+use super::{
+    config::{RunInput, sha},
+    types::{DeliveredEvent, EventPoint, FileRef, TraceOutcome},
+};
+use crate::m1_smoke::{M1Result, check, problem, worker::durable_file};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize)]
+struct Invocation {
+    candidate: String,
+    dirty: bool,
+    attempt_id: String,
+    command: Vec<String>,
+    wall_pause: Option<Value>,
+    inputs: BTreeMap<String, FileRef>,
+}
+
+pub(crate) struct Evidence {
+    root: PathBuf,
+    output: PathBuf,
+    invocation: Invocation,
+    trace: File,
+    manifest: Value,
+    run_id: String,
+    first: Option<EventPoint>,
+    last: Option<EventPoint>,
+    source_seq: BTreeMap<String, u64>,
+    sequence: u64,
+}
+
+impl Evidence {
+    pub fn new(output: &Path, input: &RunInput) -> M1Result<Self> {
+        let root = output
+            .parent()
+            .ok_or_else(|| problem("Force output has no attempt directory"))?
+            .to_owned();
+        let invocation: Invocation =
+            serde_json::from_slice(&fs::read(root.join("inputs/runtime-invocation.json"))?)?;
+        let get = |name: &str| {
+            invocation
+                .inputs
+                .get(name)
+                .ok_or_else(|| problem(format!("missing archived Force {name}")))
+        };
+        for required in [
+            "profile",
+            "scenario",
+            "fs01_contract",
+            "fs04_expectations",
+            "input_schema",
+            "evidence_schema",
+            "lockfile",
+        ] {
+            get(required)?;
+        }
+        check(
+            get("profile")?.sha256 == poc_types::hex(&input.profile_hash),
+            "Force invocation profile binding changed",
+        )?;
+        fs::create_dir(output.join("trace-raw"))?;
+        let trace = File::options()
+            .create_new(true)
+            .write(true)
+            .open(output.join("controlled-trace.jsonl"))?;
+        let binaries = bundle_index(
+            &root,
+            output,
+            "binary-index.json",
+            invocation
+                .inputs
+                .iter()
+                .filter(|(key, _)| *key == "binary" || key.starts_with("binary_"))
+                .map(|(_, item)| item.clone())
+                .collect(),
+        )?;
+        let toolchain = bundle_index(
+            &root,
+            output,
+            "toolchain-index.json",
+            invocation
+                .inputs
+                .iter()
+                .filter(|(key, _)| *key == "toolchain" || *key == "runtime_toolchain")
+                .map(|(_, item)| item.clone())
+                .collect(),
+        )?;
+        let manifest = json!({"candidate":invocation.candidate,"dirty":invocation.dirty,
+        "backend_kind":input.scenario.profile.backend_kind,"run_id":input.scenario.run_id,"attempt_id":invocation.attempt_id,
+        "config_hash":poc_types::hex(&input.profile_hash), "seeds":input.scenario.seeds,"command":invocation.command,
+        "wall_pause":invocation.wall_pause, "limits":input.scenario.profile.limits,
+        "inputs":{
+            "profile":get("profile")?,"scenario":get("scenario")?,"contract":get("fs01_contract")?,
+            "independent_expectations":get("fs04_expectations")?,"input_schema":get("input_schema")?,
+            "evidence_schema":get("evidence_schema")?,"binaries":binaries,"toolchain":toolchain,"lockfile":get("lockfile")?,
+        }});
+        Ok(Self {
+            root,
+            output: output.to_owned(),
+            invocation,
+            trace,
+            manifest,
+            run_id: input.scenario.run_id.clone(),
+            first: None,
+            last: None,
+            source_seq: BTreeMap::new(),
+            sequence: 0,
+        })
+    }
+
+    pub fn record(
+        &mut self,
+        tick_us: u64,
+        source: &str,
+        recipient: &str,
+        kind: &str,
+        value: &Value,
+        outcome: TraceOutcome,
+    ) -> M1Result<DeliveredEvent> {
+        self.sequence += 1;
+        let seq = self.sequence;
+        let source_seq = self.source_seq.entry(source.into()).or_default();
+        *source_seq += 1;
+        let data = serde_json::to_vec(value)?;
+        let archive = self.output.join("trace-raw").join(format!("{seq:08}.json"));
+        durable_file(&archive, &data)?;
+        let row = DeliveredEvent {
+            seq,
+            run_id: self.run_id.clone(),
+            event_id: seq,
+            source: source.into(),
+            source_seq: *source_seq,
+            produced_us: tick_us,
+            delivered_us: tick_us,
+            recipient: recipient.into(),
+            kind: kind.into(),
+            raw_ref: from_path(&self.root, &archive)?,
+            outcome,
+        };
+        let mut line = serde_json::to_vec(&row)?;
+        line.push(b'\n');
+        self.trace.write_all(&line)?;
+        self.trace.sync_data()?;
+        let point = EventPoint {
+            seq,
+            tick_us,
+            event_sha256: poc_types::hex(&sha(&line)),
+        };
+        if self.first.is_none() {
+            self.first = Some(point.clone());
+        }
+        self.last = Some(point);
+        Ok(row)
+    }
+
+    pub fn paused_grant_us(&self) -> M1Result<Option<u64>> {
+        let Some(value) = self.invocation.wall_pause.as_ref() else {
+            return Ok(None);
+        };
+        check(
+            value["grant_boundary"] == "before-first-controlled-grant"
+                && value["duration_us"] == 650_000,
+            "unsupported Force named Grant pause",
+        )?;
+        Ok(Some(650_000))
+    }
+
+    pub fn seal(mut self, stopped: &str) -> M1Result<()> {
+        self.trace.sync_all()?;
+        self.manifest["start"] = serde_json::to_value(self.first)?;
+        self.manifest["last"] = serde_json::to_value(self.last)?;
+        self.manifest["stop_reason"] = json!(stopped);
+        let mut journals = Vec::new();
+        for pid in 0..15 {
+            let row = self.output.join(format!("worker-{pid}/root-step"));
+            if row.is_file() {
+                journals.push(from_path(&self.root, &row)?);
+            }
+        }
+        let index = |name: &str, rows| bundle_index(&self.root, &self.output, name, rows);
+        let access = |name: &str| from_path(&self.root, &self.output.join(name));
+        let public = files(&self.root, &self.output.join("espresso"))?;
+        let mut l1 = files(&self.root, &self.output.join("l1"))?;
+        l1.retain(|file| file.path.ends_with("-rpc.json") || file.path.ends_with("-command.json"));
+        let streams = json!({
+            "trace":access("controlled-trace.jsonl")?, "frames":access("frames.bin")?,
+            "fault_receipts":index("fault-index.json",files(&self.root,&self.output.join("fault-receipts"))?)?,
+            "identity_journals":index("identity-index.json",journals)?,
+            "probe_rounds":index("probe-index.json",files(&self.root,&self.output.join("probe-rounds"))?)?,
+            "public_bytes":index("public-index.json",public)?,
+            "l1_transactions_receipts":index("l1-index.json",l1)?,
+            "signer_decisions":null,"da_frames":null,"g_rows":null,"inbox_rows":null,"d_rows":null,
+        });
+        let bundle = json!({"version":"fs01-i-v1","provenance":"recorded","manifest":self.manifest,
+            "streams":streams,"snapshot":null,"frozen_prefix":null,"check_report":null});
+        durable_file(
+            &self.root.join("evidence-bundle.json"),
+            &serde_json::to_vec_pretty(&bundle)?,
+        )?;
+        Ok(())
+    }
+}
+
+fn files(root: &Path, directory: &Path) -> M1Result<Vec<FileRef>> {
+    let mut result = Vec::new();
+    if directory.is_dir() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                result.push(from_path(root, &entry.path())?);
+            }
+        }
+    }
+    result.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok(result)
+}
+
+fn bundle_index(
+    root: &Path,
+    output: &Path,
+    name: &str,
+    references: Vec<FileRef>,
+) -> M1Result<FileRef> {
+    let path = output.join(name);
+    durable_file(&path, &serde_json::to_vec(&references)?)?;
+    from_path(root, &path)
+}
+
+fn from_path(root: &Path, path: &Path) -> M1Result<FileRef> {
+    let name = path
+        .strip_prefix(root)?
+        .to_str()
+        .ok_or_else(|| problem("non-UTF8 Force evidence path"))?;
+    Ok(FileRef {
+        path: name.into(),
+        sha256: poc_types::hex(&sha(&fs::read(path)?)),
+    })
+}

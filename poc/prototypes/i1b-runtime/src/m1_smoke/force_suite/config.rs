@@ -65,7 +65,7 @@ pub(crate) struct Workload {
     initial_balance: u64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClockAndLinks {
     format: String,
