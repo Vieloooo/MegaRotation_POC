@@ -1165,7 +1165,7 @@ impl State {
                         .get(request_id)
                         .ok_or("MISSING_REQUEST")?;
                     if proposal.payload.intent.target_beta.checked_add(1) != Some(activation.branch)
-                        || activation.deadline_us <= at.key_us
+                        || activation.deadline_us < at.key_us
                     {
                         return Err("WRONG_APPLIED_DUTY");
                     }
