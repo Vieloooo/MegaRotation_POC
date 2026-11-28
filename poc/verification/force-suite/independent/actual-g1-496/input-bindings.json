@@ -1,0 +1,41 @@
+{
+  "version": "fs04-actual-g1-prefix-v1",
+  "producer_candidate": "496f09c542291e0e17b264ee293af71ea6d6976b",
+  "input_files": [
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-prefix-496f09c-1/evidence-bundle.json",
+      "sha256": "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6",
+      "bytes": 4106
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-prefix-496f09c-1/manifest.json",
+      "sha256": "90d09099e957fdcf2d7032c5718c380a451bbddc362a4ffe8d99d3b087a9d828",
+      "bytes": 10869
+    }
+  ],
+  "producer_codec_sources": [
+    {
+      "revision": "496f09c542291e0e17b264ee293af71ea6d6976b",
+      "path": "poc/proto/native.proto",
+      "sha256": "981ed3b55639aa7ead414bf7bb5059804323eecfd8f8f9541f2d7caf891d0cd2"
+    },
+    {
+      "revision": "496f09c542291e0e17b264ee293af71ea6d6976b",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/evidence.rs",
+      "sha256": "74c87019a4e03cedb45e73fb32f65fd8d31c8d677b638d2639e1d471696c0267"
+    },
+    {
+      "revision": "496f09c542291e0e17b264ee293af71ea6d6976b",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/probe.rs",
+      "sha256": "7643ca5912032b28d19f4bca525a46d527607bc7903471dda9ab4f28b6f6f0fa"
+    },
+    {
+      "revision": "496f09c542291e0e17b264ee293af71ea6d6976b",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/hub.rs",
+      "sha256": "2d84c9ba94dab82751e176f215cf75dd2679e4cae450bc31b90431471663255f"
+    }
+  ],
+  "preserve_p2": "8a4d18f76c72842ef8f422896682cbb72df85291",
+  "preserve_p3_raw_decoder": "d7d7faf9c04769082bc64ca54cd3c00b51df3947",
+  "scope": "READ_FAILED_PREFIX_NO_K4_PASS_NO_CONTROL_ABSENCE"
+}
