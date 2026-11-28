@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T00:09 巡检：G4 源码补口放行，50a 等待 release 回归
+
+先读state/dispatch；登记6ID/原cursor的紧凑wait_threads6秒超时后原生读取成功，原turn/cursor已更新。FS01、FS04仍两活跃，其余四个正常completed等待；保存Ultra本轮核实，default沿已有ACK，内部6.2角色及实际服务档接口限制保留。heartbeat PID实见，snapshot/wake exit0继续；没有创建新任务、修改未知聊天或恢复停止/HUMAN_REVIEW聊天。
+
+FS01依序提交a390b8be8e9e54fb59686e08b212c7850408be2b（仅Hub）和50a72e8b28fbb0d860163eec4f3ea43aa2b85f7b（仅测试results目录创建1行），当前clean。独立review-a390b8b.md确认f4生产来源绑定阻塞源码已关闭：完整ResultKey/公开merge_verified/原proof/实际q/已验祖先链交叉绑定行实体，h14实际parent与h17覆盖proof分开保留；新增真Publisher→GFR路径检查sibling/错CID/损坏Final拒绝。该review另发现测试未建results目录，50a只补此夹具，owner确认独立源码放行。没有把源码结论当运行PASS。
+
+Tester将对同一50a依次六项release回归、构建binary、预登记14s跨cut场景；保持重锁串行、原候选/中止日志/cache及官方K3原输入。新SUT binary/recipe与实际短场景尚待，不提前派FS05。子模块gitlink在a390仍691c，未见授权路径外扩。
+
+FS04 6e3562fafaf9c5f4f3c5ce36551ead4af1a9527b仍原turn独立复核，当前clean；尚无正式交付与同SHA Tester收口。Builder完整intake不是最终验收，原h14/r2覆盖FAIL和wholeF1 INCONCLUSIVE保留，FS06继续等可消费报告。当前2/5，未见明确off-track，无须HALT。工作未完，monitor.enabled=true。
+
 ## 2026-11-29T00:05 巡检：封存 K3 首完整 intake 候选进入独立复核
 
 先读state/dispatch，紧凑wait_threads按6登记ID/原cursor仍6s超时，原生delta读取成功；仍原FS01/FS04两turn活跃，其他四个completed等待，更新native cursor，无新建/恢复/HUMAN_REVIEW/停止聊天操作。lead保存6.1-sol/Ultra本轮核实；default沿明确ACK，内部6.2角色与实际tier接口限制不变。heartbeat PID实见、最近snapshot/wake exit0，监控继续。
