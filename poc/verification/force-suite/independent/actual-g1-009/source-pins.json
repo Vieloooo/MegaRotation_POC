@@ -1,0 +1,66 @@
+{
+  "version": "fs04-actual009-source-v1",
+  "role": "norms first; producer codecs only, no production algorithm oracle",
+  "sources": {
+    "8b308e6361f0d3f007b9995757e44ed4280d9730": [
+      {
+        "path": "poc/docs/milestones/Force\u4e13\u9879\u6d4b\u8bd5\u89c4\u8303.md",
+        "sha256": "7ea69c1ccce973a7e76d342a46a8250104663eb2458403f12f2dc9a823a72246"
+      },
+      {
+        "path": "poc/docs/milestones/\u591a\u7b7e\u59d4\u5458\u4f1a\u8f6e\u6362\u72b6\u6001\u673a\u89c4\u8303.md",
+        "sha256": "dcc4d9b4180df3aee21b4c43e3c05e085985fd6b258ed9395d37c48c692f9b77"
+      },
+      {
+        "path": "formalization_v10/09_finality_rules_zh_v0_1.md",
+        "sha256": "6922b77e1de0c8eaddde9f08d08d6734ae63844d406f0e6e32438e33ba0dabcc"
+      },
+      {
+        "path": "formalization_v10/poc_design_zh_v2.md",
+        "sha256": "95868b06d71b170dce84c9ec612beae83c161595520390191130feadd12d88ab"
+      },
+      {
+        "path": "poc/docs/commander/force-suite-20261128/interface-decisions.md",
+        "sha256": "12b688343e4ea45264c842d694aee0662851d954e3be7c4cf3eced6460b7c89e"
+      }
+    ],
+    "009dc2ff8c07ba3442190c181402690b7f7d1517": [
+      {
+        "path": "poc/crates/publication-bridge/src/result.rs",
+        "sha256": "3130facf4aeb9eb6b3aa6fdd941617d6f870abd9be9379d634128ee79fadf6f2"
+      },
+      {
+        "path": "poc/crates/viewer-gfr/src/codec.rs",
+        "sha256": "993c8bbe224372d34e9eb3c05f37365a492909444960ef47f828eddf3284baf1"
+      },
+      {
+        "path": "poc/crates/sim-espresso/src/wire.rs",
+        "sha256": "a6c82e2004810bec14bc728043221aa4750382a283725b62f2d930536e80d2fe"
+      },
+      {
+        "path": "poc/crates/types/src/domain/objects.rs",
+        "sha256": "1aab045217229074132d9fcd7c0e0aa8342e8b68206586747c105aef9abddd58"
+      },
+      {
+        "path": "poc/vendor/commonware-consensus/src/simplex/types.rs",
+        "sha256": "887fb8434a0850238ca6b05f79887a5733a9b98ccf80262f20bf89b08e54ad04"
+      },
+      {
+        "path": "poc/prototypes/i1b-runtime/src/m1_smoke/profile.rs",
+        "sha256": "ed8857335f98bbd15ed567c7d7869ed91a203ca56a63d969e2e4dbe7c137e505"
+      },
+      {
+        "path": "poc/crates/authorization/src/registry.rs",
+        "sha256": "b7bb6f5cd911294abe8a5a49544c046295667ec37c27703cd9184b58da40d847"
+      },
+      {
+        "path": "poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/events.rs",
+        "sha256": "495f9cb16ea0272c880687c7b887d998067dfe5a3ab85cd1e53ddb48bd2546e5"
+      },
+      {
+        "path": "poc/crates/viewer-gfr/src/frontier.rs",
+        "sha256": "135163e3c21996ad91418c3514f4336bb88f576dd5698bc6b12f66d5d1292c8d"
+      }
+    ]
+  }
+}
