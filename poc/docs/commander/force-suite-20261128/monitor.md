@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T00:18 巡检：G4 六项 release 回归通过，安排下一重任务窗口
+
+先读state/dispatch；登记6ID/原cursor的紧凑wait_threads仍6s超时，原生delta成功。原turn/cursor更新，FS01/FS04两活跃、其余completed等待，lead Ultra元数据已核，default及内部6.2模型政策/服务档接口限制沿记录保持。heartbeat进程实见、snapshot/wake exit0。无新建/未知/HUMAN_REVIEW/用户停止聊天恢复。
+
+FS01原50a release直接回归已实际6/6通过、0失败、28filtered：真实h17覆盖h14祖先及错误sibling/CID/证明拒绝，padding/DEP/根、Build跨槽/stop、Accept首收等待、稀疏Final/唯一交付。协调读核Tester stdout六项具体结果及wall：执行1.00s，含冷编译393.57s，maxRSS1465332KB；源码/工具链/环境原件仍在同candidate目录。当前构建同版release SUT，固定跨cut短场景尚未完成，无正式K3/F1 PASS。
+
+FS04事实checkpoint-6e-review.json SHA256 86ee7285293e80c3e5366f9a7412a74e45611aa2f5cf77d8723f7889e5620038协调复算一致，连带62,813,099B事实report及source review哈希均实算匹配。它明确6e事实可读、4项守卫修订b353待接受、H3/wave/完整G准入/governance等缺证。b353首次同SHA整包复核因同heavy锁占用退出75并保留，轻量复核继续；不是测试FAIL或off-track，不绕锁。
+
+协调向两个精确原turn发送锁交接排程并均ACK：不中断FS01当前SUT build+已登记14s场景，结束归档/释放heavy后下一窗口优先FS04 b353既定整包复核/有限Tester；其后才派FS05原输入正式K3。这样FS04可先交正式report/tool/hash/命令供FS06消费；没有新框架或额外case。交接ACK在数据盘latest-heavy-handoff.json及state.post_g4_lock_handoff。
+
+当前2/5，未见明确off-track，无HALT/用户介入项。F1未通过，monitor.enabled=true。
+
 ## 2026-11-29T00:14 巡检：K3 守卫修订 b353 待验，G4 冷编译持续
 
 先读state/dispatch；紧凑wait_threads用6登记ID/原cursor仍6s超时，原生delta读取成功，更新原turn cursor。FS01/FS04两活跃，其余四个正常completed等待。lead保存Ultra本轮已核；由本轮父聊天明确登记的活跃内部子任务再读元数据，FS01 Tester=6.2-sol/high、FS04 Verifier=6.2-sol/xhigh。default沿lead明确ACK/项目配置，子agent实际服务档接口限制如前，不尝试绕过。heartbeat进程实见，snapshot/wake exit0继续。
