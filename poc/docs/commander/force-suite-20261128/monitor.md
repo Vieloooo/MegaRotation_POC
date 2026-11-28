@@ -1,5 +1,19 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T23:15 巡检：首条真实K3与关键覆盖分歧
+
+G3 b431a1e815967582a464a2898a055995e93c708a独立窄复核接受、10pair/1reader fixture与构建通过。binary438f0748b8f9133f28287b869b626fa575d8f1f0f03cde51fb1faa99c8c45491、recipeJSON bdaa9b09…、19依赖211c94d7…协调直接复算，105f HEAD精确b431且clean。原FS05正常completed上下文续派实际K3，合同fs05-g3-live-k3.md，新turn01a2229c-cf15-71b3-81e3-37077d2620c7，数据fs05/live-b431a1e/k3-001；同一程序/原输入、无新case协议，105f仅只读SUT输入并持lease，重锁一次一SUT。
+
+真实前缀已见h1 actual11.074/public11.073，比参考晚1ms；原故障11.25照常执行。Gov释放14.531较参考晚250ms，后续按实际输入/守卫核，不改时刻。关键分歧：B五人24.0025–24.0145 Enter，停产前无Final/完整交付/发布；26.001 Force实际sourceB/targetC但anchorh1、β1r1，未命中规范h14/β1r2。27.200慢端补原b8并在同一公共位置与健康端实际h1/C/β1r1收敛。实际零贡献选择可能合法，覆盖与协议正确性分列；未将实际状态改写成expected。
+
+当前run继续封存G2冻结/双D/末端事实，不启动其他case。根fs01-k3-h14-triage.md冻结后续派原FS01只读查B Init/Enter/clock/view/slot/Build/Final/production gate；105f不写源码/HEAD/文档、不build/新SUT/改fault，诊断仅data盘。case24.250 production=false与F1“允许h14、扣h15及后继”的表达要源核，不预断原因，更不移动故障凑覆盖。新只读turn01a222b6-3c01-7e53-8de1-765d7f1eb2fc，协调最后复查caller仍b431/clean。正常失败/缺覆盖不HALT。
+
+FS04 009 h1 Final补口95989f224fb02d807ef23bfa77b048508110e61b已同SHA独立/Tester收口，docs688301a5f5f6e2695f64a4d55192b679c01dabf6仅封存。原正例+7负例、实际CLI、整包intake，root6份final report/Tester/ledgers/build-record hashes复算匹配。final009报告b0f9eb5b75d9d216d87366e54a1e71edd8763a7f3c558b8ace709754651d10a8，crypto h1 PASS，完整G准入/治理/F1仍INC。原FS04按fs04-g3-k3-prefix-handoff.md续派source-first与同一checker完整冻结prefix/多CID/慢读者准备，新turn01a222ae-c95a-7102-b1dd-582337346821，等sealed才验尾段。
+
+只读构建接点调查确认现用dev opt0，release opt3且保留overflowchecks，blst releaseCopt2；未发现显式协议cfg切换，未有同提交release/实测性能收益。仅记未来资源校准，不动当前case/source/binary。
+
+当前FS05实跑、FS04前缀检查准备、FS01只读诊断三活跃；其他正常等待。均原已登记chat/managed工作树、Ultra/default ACK，内部6.2角色effort；不恢复HUMAN_REVIEW或用户停止会话。紧凑wait_threads6s超时后原生queue/steer/cursor成功，heartbeat存在/持续180s日志，monitor.enabled=true。正式四case/矩阵/长跑与配对未通过。
+
 ## 2026-11-28T22:33 巡检：配对代码提交，009薄检查点交付
 
 FS01 G3本地合同86dfee5已冻，配对修复代码a172785b52e6c15596f15d3131d71083ca0d680e已提交，仅run.py与直接test_g3_pair.py。执行配对将核已执行baseline及原bundle，准备态API保留；慢读者计划从genesis持有独立L1/PELG/pc并补交暂扣b8，当前完整G3/实跑验收未到，不提前派正式四case。

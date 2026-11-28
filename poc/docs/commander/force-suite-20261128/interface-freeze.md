@@ -43,3 +43,7 @@
 ## G3必测接线与Final独立crypto补口（2026-11-28）
 
 G2代码642已获窄验收但无实跑。根g3-pair-reader-handoff.md将已执行baseline依赖binding不一致、K3 slow-gfr-control无真实reader两项必测缺口归原FS01 shared writer；只修现有runner/真实独立读者，不改case输入追覆盖，当前固定轨迹未触发的通用q恢复不在本轮扩修。原FS04获fs04-actual009-handoff.md追加的通用Final独立CLI切片，限actual_g1/自有helper及必要私有build文件，用固定Commonware公开证书codec/crypto；不改旧native-engine-fresh helper/root Cargo/lock/子模块，不跑生产GFR/D当oracle。正例+7拒绝样本实际验证前不得close crypto gap。两个feature仍各单writer、Ultra/default，内部6.2角色effort。
+
+## G3真实K3执行与前缀检查（2026-11-28）
+
+G3 codeb431/binary438已窄验收，原FS05按fs05-g3-live-k3.md只读使用105f caller执行首条实际K3，105f保持b431/clean source lease。FS04复用959已验helper，按fs04-g3-k3-prefix-handoff.md并行来源/完整prefix准备，原始新包未sealed不验尾段。实际发现未有B h14，Force沿用h1/r1，属于关键覆盖未命中、不能改实际状态或直接当错选区；原FS01仅按fs01-k3-h14-triage.md只读诊断，数据盘输出，不写caller源码/HEAD/文档、不编译/另起SUT，不改故障追覆盖。
