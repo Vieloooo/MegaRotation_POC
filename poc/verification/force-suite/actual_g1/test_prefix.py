@@ -42,6 +42,71 @@ def row_vector(parent, metadata, credits, transfers=()):
 
 
 class PrefixPreparation(unittest.TestCase):
+    def test_slow_wait_and_commit_require_original_ordering_watermark(self):
+        adapter = _local_decoder("frozen_delivery")
+        reader = "slow-gfr-control"
+        with tempfile.TemporaryDirectory(prefix="fs04-k3-ordering-fixture-") as tmp:
+            archive = Archive(Path(tmp))
+            events, indexed, records = [], {}, []
+            for q, theta in enumerate((24_000_000, 26_000_000)):
+                path = f"q{q}.bin"
+                (archive.root / path).write_bytes(bytes([q]))
+                blob = indexed[path] = archive.file(path)
+                records.append({"theta_us": theta, "finalized_us": theta + 1_000, "original": blob.loc()})
+                events.append({"row": {"kind": "SlowGfrOrderingDelivered", "seq": 1 + 2*q, "source": "ordering",
+                                       "recipient": reader, "outcome": "COMMITTED", "produced_us": theta + 1_000,
+                                       "delivered_us": theta + 5_000}, "loc": {"source_vector_q": q}, "raw": blob,
+                               "data": {"q": q, "theta_us": theta, "raw_ref": {"path": path, "sha256": blob.sha256}}})
+            wait = {"row": {"seq": 2}, "data": {"ordering_tip": [0, 24_000_000]}, "raw": events[0]["raw"]}
+
+            def check(deliveries):
+                return adapter._ordering_watermark(indexed, deliveries, [wait], reader, 4, 26_000_000, {"records": records})
+
+            self.assertEqual(check(events)["q"], 1)
+            with self.assertRaisesRegex(Rejected, "ordering watermark"):
+                check(events[:1])
+            wait["data"]["ordering_tip"] = [1, 26_000_000]
+            with self.assertRaisesRegex(Rejected, "WAIT ordering tip"):
+                check(events)
+
+    def test_projection_raw_ref_requires_named_original_commit_and_capture(self):
+        adapter = _local_decoder("frozen_delivery")
+        pos = position("L1", 26_000_000, {"block": 8, "tx": 0, "log": 0})
+        ref = {"path": "projection.json", "sha256": digest(b"source fixture")}
+        tagged = {"kind": "IndependentGfrCommitted", "source": "batcher", "recipient": "hub", "outcome": "COMMITTED",
+                  "raw_ref": ref, "delivered_us": 26_001_000}
+        event = {"row": tagged, "data": {"reader": "batcher", "projection": {"pc": pos}}, "raw": {"source_vector": 2}}
+        claim = {"reader": "batcher", "raw_ref": ref, "committed_us": tagged["delivered_us"]}
+
+        def check(events, claim):
+            return adapter._position_commit(events, claim, "healthy", "batcher", pos, {"source_vector": 3}, prefix)
+
+        self.assertIs(check([event], claim), event)
+        with self.assertRaisesRegex(Rejected, "healthy batcher commit"):
+            check([], claim)
+        with self.assertRaisesRegex(Rejected, "capture time"):
+            check([event], {**claim, "committed_us": pos["key_us"]})
+
+    def test_frozen_record_and_duty_ignore_post_cut_duplicate_position(self):
+        adapter = _local_decoder("frozen_delivery")
+        original = recording(0, 5, 7, (1, 20))
+        suffix = recording(1, 9, 7)
+        cut = prefix.first_covering([original, suffix], 20, first_source_seq=0)
+        pos = original["data"]["detail"]["position"]
+        old = (pos, {"source_vector": "selected"}, original)
+        late = (pos, {"source_vector": "suffix"}, suffix)
+        records, duties = adapter._through_freeze([original, suffix], [old, late], cut, prefix)
+        self.assertIs(records[cut.position], original)
+        self.assertEqual(duties, [old])
+
+    def test_matching_force_cannot_apply_one_tick_before_its_public_key(self):
+        adapter = _local_decoder("frozen_delivery")
+        pos = position("L1", 26_000_000, {"block": 8, "tx": 0, "log": 0})
+        control = {"act_us": pos["key_us"], "position": pos["index"]["L1"], "originals": {"receipt": {"source_vector": 1}}}
+        original = {"data": {"detail": {"position": pos}}, "row": {"delivered_us": pos["key_us"] - 1}, "raw": {"source_vector": 2}}
+        with self.assertRaisesRegex(Rejected, "original public Force application before activation"):
+            adapter._applied([control], [original], [], {}, 51_510_250, [], prefix, {})
+
     def test_future_authorized_force_cannot_be_reported_as_applied(self):
         adapter = _local_decoder("frozen_delivery")
         position = {"kind": "Force", "key_us": 54_000_000, "index": {"L1": {"block": 22, "tx": 0, "log": 0}}}

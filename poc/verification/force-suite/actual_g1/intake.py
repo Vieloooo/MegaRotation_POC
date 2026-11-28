@@ -66,7 +66,7 @@ EVENTS = {"Grant", "AckCommitted", "ProbeChallenge", "ProbeRoundClosed", "RunFai
           "Create", "Prepare", "Ready", "Enter", "L1Included", "L1Finalized", "AuthorityDeployed",
           "GovernanceActionReleased", "PublicHalt", "BatchPreparedAck", "BatchActionReleased", "DeliveryEvent",
           "DeliveryL1Visible", "DGenesisObserved", "FrozenPrefix", "GPadding", "SlowGfrL1Withheld",
-          "SlowGfrL1Delivered", "SlowGfrWait", "IndependentGfrCommitted", "SamePositionGfrComparison"} | GOVERNANCE_EVENTS
+          "SlowGfrL1Delivered", "SlowGfrWait", "SlowGfrOrderingDelivered", "IndependentGfrCommitted", "SamePositionGfrComparison"} | GOVERNANCE_EVENTS
 OBSERVATIONS = ("ProofObserved", "RegionalDelivered", "GAccepted", "Handoff")
 PELG_SOURCE = {"path": "poc/crates/sim-espresso/src/wire.rs",
                "sha256": "a6c82e2004810bec14bc728043221aa4750382a283725b62f2d930536e80d2fe"}

@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 
 from common import Missing, digest, hex_bytes, need, read
+from evidence import uint
 from intake import FROZEN_SOURCE_PINS, _local_decoder
 
 US = 1_000_000
@@ -112,12 +113,18 @@ def _run_final(archive, publication, raw, final, tool, tool_inputs):
     return {"verdict": "PASS" if checked["child"]["crypto_valid"] else "FAIL", "build_record": manifest.loc(), **checked}
 
 
+def _through_freeze(records, assignments, cut, prefix):
+    positions = {prefix.encode_position(_detail(event)["position"]): event for event in records if event["row"]["seq"] <= cut.trace_seq}
+    duties = [(position, descriptor, event) for position, descriptor, event in assignments if event["row"]["seq"] <= cut.trace_seq]
+    return positions, duties
+
+
 def _frozen_g(archive, indexes, rows, cut, records, assignments, initial, public, credits, views, espresso,
               genesis, genesis_blob, prefix, final, tool, tool_inputs, grace):
     wire = prefix.WIRE
     config = public["config"]
     available = _published(espresso, indexes["public_bytes"], wire)
-    records_by_pos = {prefix.encode_position(_detail(event)["position"]): event for event in records}
+    records_by_pos, assignments = _through_freeze(records, assignments, cut, prefix)
     results = {}
     parent, physical_parent = public["genesis"], genesis[0]["physical"]
     applied, sources = {}, []
@@ -137,7 +144,7 @@ def _frozen_g(archive, indexes, rows, cut, records, assignments, initial, public
         r.finish(None)
         plan = parsed["descriptor"]
         anchor = plan["anchor"]
-        choices = [d for pc, d, _ in assignments if prefix.compare_positions(pc, pos) < 0]
+        choices = [d for pc, d, assigned in assignments if assigned["row"]["seq"] < event["row"]["seq"] and prefix.compare_positions(pc, pos) < 0]
         if not choices:
             need(plan["cause"] == 0 and anchor_tag == 0 and initial["row"]["seq"] < event["row"]["seq"],
                  "no selected duty for physical Append", event["raw"])
@@ -335,6 +342,8 @@ def _applied(controls, records, assignments, frozen, terminal, events, prefix, c
         if not matching:
             continue
         rec, = matching
+        need(uint(rec["row"]["delivered_us"]) and rec["row"]["delivered_us"] >= pos["key_us"],
+             "original public Force application before activation", rec["raw"])
         before = [(pc, desc, event) for pc, desc, event in assignments if prefix.compare_positions(pc, pos) < 0]
         need(bool(before), "no observed predecessor duty for original Force", rec["raw"])
         old_pc, old, previous_event = before[-1]
@@ -362,6 +371,7 @@ def _applied(controls, records, assignments, frozen, terminal, events, prefix, c
              and all(new["plan"][k] == value for k, value in wanted.items()), "Force differs from rule on actual predecessor G and duty", rec["raw"])
         resolution = [e for e in _selected(events, "ForceResolution") if e["data"]["record_position"] == pos]
         need(len(resolution) == 1 and resolution[0]["data"]["events"] == _detail(rec)["events"]
+             and uint(resolution[0]["row"]["delivered_us"]) and resolution[0]["row"]["delivered_us"] >= pos["key_us"]
              and resolution[0]["data"]["applied"]["cid"] == new["cid"] and resolution[0]["row"]["delivered_us"] == rec["row"]["delivered_us"],
              "ForceResolution does not match actual public record and assigned context", rec["raw"])
         applied.append({"position": pos, "record": rec, "descriptor": new, "old_descriptor": old, "control": control,
@@ -370,7 +380,45 @@ def _applied(controls, records, assignments, frozen, terminal, events, prefix, c
     return applied
 
 
-def _slow(archive, indexes, events, active, headers, receipts, genesis, prefix):
+def _ordering_watermark(indexed, events, waits, reader, before, act, espresso):
+    delivery = _local_decoder("delivery")
+    received = []
+    for event in _selected(events, "SlowGfrOrderingDelivered"):
+        row = event["row"]
+        if row["seq"] >= before:
+            continue
+        data = _detail(event)
+        q = data["q"]
+        need(uint(q) and q == len(received) and q < len(espresso["records"]) and row["source"] == "ordering"
+             and row["recipient"] == reader and row["outcome"] == "COMMITTED", "slow ordering delivery role or contiguous q", event["raw"])
+        record = espresso["records"][q]
+        original = delivery._indexed(indexed, data["raw_ref"], event["raw"])
+        need(original.loc() == record["original"] and uint(data["theta_us"]) and data["theta_us"] == record["theta_us"]
+             and row["produced_us"] == record["finalized_us"] <= row["delivered_us"],
+             "slow ordering delivery differs from original PELG or finalization time", event["raw"])
+        received.append({"q": q, "theta_us": record["theta_us"], "event": event["loc"], "pelg": record["original"], "trace_seq": row["seq"]})
+    need(received and received[-1]["theta_us"] >= act, "original slow ordering watermark does not cover Force activation")
+    for wait in waits:
+        prior = [item for item in received if item["trace_seq"] < wait["row"]["seq"]]
+        tip = _detail(wait)["ordering_tip"]
+        need(bool(prior) and tip == [prior[-1]["q"], prior[-1]["theta_us"]] and all(map(uint, tip)),
+             "slow WAIT ordering tip differs from its earlier original deliveries", wait["raw"])
+    return received[-1]
+
+
+def _position_commit(events, claim, side, reader, pos, comparison, prefix):
+    original = [e for e in _selected(events, "IndependentGfrCommitted") if _detail(e)["reader"] == reader
+                and prefix.compare_positions(_detail(e)["projection"]["pc"], pos, e["raw"]) == 0]
+    need(len(original) == 1, f"{side} {reader} commit at full public position", comparison)
+    event, = original
+    row = event["row"]
+    need(claim["reader"] == reader and row["source"] == reader and row["recipient"] == "hub" and row["outcome"] == "COMMITTED"
+         and row["raw_ref"] == claim["raw_ref"] and uint(claim["committed_us"]) and row["delivered_us"] == claim["committed_us"],
+         f"{side} commit role/reference/capture time differs from original event", event["raw"])
+    return event
+
+
+def _slow(archive, indexes, events, active, headers, receipts, genesis, prefix, espresso):
     delivery = _local_decoder("delivery")
     reader = "slow-gfr-control"
     pos = active["position"]
@@ -418,11 +466,11 @@ def _slow(archive, indexes, events, active, headers, receipts, genesis, prefix):
     compare = _detail(matched)
     need(compare["position"] == pos and compare["gpos"] == prefix.encode_position(pos).hex(), "comparison does not select exact Force position", matched["raw"])
     healthy, slow = (archive.ref(compare[k]["raw_ref"]) for k in ("healthy", "slow"))
-    published = [e for e in _selected(events, "IndependentGfrCommitted")
-                 if _detail(e)["reader"] == reader and _detail(e)["projection"]["pc"] == pos]
-    slow_commit = delivery._one((event for event in published if event["row"]["raw_ref"] == compare["slow"]["raw_ref"]), "slow first Force transition")
-    need(len(published) == 1 and arrival["row"]["seq"] < slow_commit["row"]["seq"] < matched["row"]["seq"],
-         "slow reader did not commit one Force after original block restoration", slow)
+    healthy_commit = _position_commit(events, compare["healthy"], "healthy", "batcher", pos, matched["raw"], prefix)
+    slow_commit = _position_commit(events, compare["slow"], "slow", reader, pos, matched["raw"], prefix)
+    need(healthy_commit["row"]["seq"] < matched["row"]["seq"] and arrival["row"]["seq"] < slow_commit["row"]["seq"] < matched["row"]["seq"],
+         "comparison precedes a source commit or slow Force precedes original block restoration", slow)
+    watermark = _ordering_watermark(indexes["public_bytes"], events, waits, reader, slow_commit["row"]["seq"], pos["key_us"], espresso)
     hp, sp = healthy.json(), slow.json()
     need(hp["reader"] == compare["healthy"]["reader"] == "batcher" and sp["reader"] == compare["slow"]["reader"] == reader
          and hp["gpos"] == sp["gpos"] == compare["gpos"] and hp["projection"] == sp["projection"],
@@ -447,7 +495,10 @@ def _slow(archive, indexes, events, active, headers, receipts, genesis, prefix):
     return {"position": pos, "comparison": matched["loc"], "healthy": healthy.loc(), "slow": slow.loc(), "waits": [e["loc"] for e in waits],
             "withheld": [e["loc"] for e in withheld], "restore_tick_us": arrival["row"]["delivered_us"], "restore": arrival["loc"],
             "cached_read": reply_original.loc(), "cached_rpc": rpc_original.loc(), "upstream_header": upstream_loc,
-            "history": projection["history"], "assignment_event": control["position"]}
+            "history": projection["history"], "assignment_event": control["position"], "ordering_watermark": watermark,
+            "authority_activation_us": pos["key_us"], "actual_application_us": active["record"]["row"]["delivered_us"],
+            "healthy_capture_us": healthy_commit["row"]["delivered_us"], "healthy_commit_event": healthy_commit["loc"],
+            "slow_commit_us": slow_commit["row"]["delivered_us"], "slow_commit_event": slow_commit["loc"]}
 
 
 def check_case(archive, report, pins, files, bundle, scenario, indexes, events, trace_blob, originals, end, final_build):
@@ -547,7 +598,7 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
     failures = [row for row in assertions if row["verdict"] == "FAIL"]
     if failures:
         report.update(verdict="FAIL", first_difference=failures[0])
-    facts["slow_reader"] = _slow(archive, indexes, events, first, headers, receipts, public["genesis"], prefix)
+    facts["slow_reader"] = _slow(archive, indexes, events, first, headers, receipts, public["genesis"], prefix, facts["espresso"])
     assertions.append({"id": "SLOW_READER_ORIGINAL_RESTORE", "verdict": "PASS", "original": facts["slow_reader"]["comparison"],
                        "detail": "WAIT, cached original b8 restore and one matched full-position transition"})
 
