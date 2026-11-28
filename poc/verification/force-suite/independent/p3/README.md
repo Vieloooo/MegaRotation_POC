@@ -2,6 +2,8 @@
 
 Source contract/expectations were frozen at `f0159403d5f5fde878b46a8765126761203deca1` and `802764f01706aef7c9746502ab274c5e061bca72` before code. This slice adds only new `raw_evidence/` files and P3 records. Accepted P2 `8a4d18f76c72842ef8f422896682cbb72df85291` and its34 artifact bytes/reports stay unchanged. No FS01 production/shared interface or other-chat registration edit.
 
+The bounded adapter passed independent verification at `23e33f59dd77b47fc37579262fd9af279b8ee0c4`:7 local groups,13 semantic mutants,366 original byte spans checked. See [acceptance and limits](review-23e.md). This accepts the decoder slice,not F1. No unified G1 bundle or new FS02 port SHA has been supplied to this checkpoint.
+
 The CLI reads the explicitly pinned old FS01 and/or FS03 originals and creates a new report outside those archives:
 
 ```sh
