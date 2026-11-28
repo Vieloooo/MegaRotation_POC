@@ -3,9 +3,12 @@
 const byId = id => document.getElementById(id);
 const model = JSON.parse(byId("replay-data").textContent);
 const rows = model.rows;
+const actual = model.actualCompanion;
+const rowUnit = actual ? "events" : "attempts";
 const pageSize = 50;
 const positionKey = ref => ref.artifact + "\n" + ref.locator;
 const tracePositions = new Map(rows.map((row, index) => [positionKey(row.file), index]));
+const traceSequences = new Map(actual ? rows.map((row, index) => [row.seq, index]) : []);
 const reportLocations = new Map(model.refs.map(ref => [positionKey(ref), ref]));
 const streams = new Map(model.streams.map(stream => [stream.name, stream]));
 const filters = new Map();
@@ -54,7 +57,7 @@ function preview(artifact, parent) {
 function showRow(row) {
   selected.replaceChildren();
   if (!row) {
-    node("p", "No matching decoded attempts. See the stream references and FS04 evidence gaps.", selected);
+    node("p", "No matching decoded " + rowUnit + ". See the stream references and FS04 evidence gaps.", selected);
     return;
   }
   node("h3", "Trace seq " + row.seq, selected);
@@ -65,7 +68,7 @@ function showRow(row) {
     "Trace line SHA-256 (including LF)": row.lineSha256,
     "Raw frame": row.rawRef.path,
     "Raw frame SHA-256": row.rawRef.sha256,
-    "Frame codec": "Unknown in pinned FS04",
+    ...(!actual ? {"Frame codec": "Unknown in pinned FS04"} : {}),
   }, node("dl", null, selected));
   if (Object.keys(row.fixtureIds).length) {
     node("p", "Synthetic fixture identifiers", selected);
@@ -74,16 +77,20 @@ function showRow(row) {
   node("pre", row.raw, selected);
   const details = node("details", null, selected);
   node("summary", "Raw frame bytes", details);
-  preview(model.artifacts[row.rawRef.path], details);
+  const artifact = model.artifacts[row.rawRef.path];
+  if (actual && !artifact) node("p", "Original frame bytes are available in the archive.", details);
+  preview(artifact, details);
 }
 
 function inspect(ref) {
   pause();
-  const index = tracePositions.get(positionKey(ref));
+  const tracePosition = tracePositions.get(positionKey(ref));
+  const index = tracePosition ?? traceSequences.get(ref.trace_seq);
   if (index !== undefined) {
     clearFilters();
     move(index);
-  } else {
+  }
+  if (tracePosition === undefined) {
     const location = reportLocations.get(positionKey(ref));
     const artifact = model.artifacts[ref.artifact];
     selected.replaceChildren();
@@ -92,6 +99,8 @@ function inspect(ref) {
       "SHA-256": ref.sha256,
       "Locator": ref.locator || "Whole file",
       "Artifact bytes": artifact ? artifact.size : "Unknown",
+      ...(ref.trace_seq ? {"Original trace sequence": ref.trace_seq} : {}),
+      ...(ref.traceAssociation ? {"Trace association": ref.traceAssociation} : {}),
     }, node("dl", null, selected));
     if (ref.locator && !location) {
       node("p", "No preview for this exact locator.", selected);
@@ -103,7 +112,7 @@ function inspect(ref) {
 }
 
 function referenceButton(ref, parent) {
-  const label = ref.artifact + (ref.locator ? " · " + ref.locator : "");
+  const label = ref.artifact + (ref.locator ? " · " + ref.locator : "") + (ref.trace_seq ? " · seq " + ref.trace_seq : "");
   button(label, () => inspect(ref), parent).className = "reference";
 }
 
@@ -149,7 +158,7 @@ function draw() {
     node("td", current.rawRef.path, tr);
   }
   body.replaceChildren(fragment);
-  text("cursor", row ? "Seq " + row.seq + " · " + row.delivered_us + " virtual µs" : "No matching attempts");
+  text("cursor", row ? "Seq " + row.seq + " · " + row.delivered_us + " virtual µs" : "No matching " + rowUnit);
   text("page", visible.length ? (first + 1) + "–" + last + " of " + visible.length : "No rows");
   byId("back").disabled = cursor === 0;
   byId("forward").disabled = cursor >= visible.length - 1;
@@ -227,6 +236,35 @@ function showStreamMembers(items, parent, display) {
 }
 
 function showObservations() {
+  if (actual) {
+    const observations = byId("observations");
+    const groups = [
+      ["Runtime outcome", actual.runtime],
+      ["Recorded control evidence", actual.controls],
+      ["Producer observation counts", actual.producerObservations],
+    ];
+    for (const [label, values] of groups) {
+      if (!values || !Object.keys(values).length) continue;
+      const block = node("div", null, observations);
+      node("h3", label, block);
+      definitionList(values, node("dl", null, block));
+    }
+  } else {
+    showP2Observations();
+  }
+  model.streams.forEach(stream => {
+    const block = node("div", null, byId("streams"));
+    node("p", stream.name + " · " + stream.availability, block);
+    if (stream.ref) fileButton(stream.ref, block);
+    if (stream.members.length) {
+      const display = {count: 0, truncated: false};
+      showStreamMembers(stream.members, node("ol", null, block), display);
+      if (display.truncated) node("p", "First " + pageSize + " member references. See the original index for the full list.", block);
+    }
+  });
+}
+
+function showP2Observations() {
   const groups = [
     ["Physical fault diagnostics", ["fault_receipts"]],
     ["Signer knowledge and decisions", ["probe_rounds", "signer_decisions"]],
@@ -249,16 +287,6 @@ function showObservations() {
       if (stream.ref) fileButton(stream.ref, block);
     });
   });
-  model.streams.forEach(stream => {
-    const block = node("div", null, byId("streams"));
-    node("p", stream.name + " · " + stream.availability, block);
-    if (stream.ref) fileButton(stream.ref, block);
-    if (stream.members.length) {
-      const display = {count: 0, truncated: false};
-      showStreamMembers(stream.members, node("ol", null, block), display);
-      if (display.truncated) node("p", "First " + pageSize + " member references. See the original index for the full list.", block);
-    }
-  });
 }
 
 function showReport() {
@@ -269,7 +297,7 @@ function showReport() {
     node("pre", assertion.raw, details);
     const shown = new Set();
     assertion.refs.forEach(ref => {
-      const key = positionKey(ref);
+      const key = positionKey(ref) + "\n" + (ref.trace_seq ?? "");
       if (!shown.has(key)) referenceButton(ref, details);
       shown.add(key);
     });
@@ -277,9 +305,24 @@ function showReport() {
   model.gaps.forEach(gap => node("li", gap, byId("gaps")));
   model.missingIntervals.forEach(ref => referenceButton(ref, byId("missing-intervals")));
   text("difference", model.firstDifferenceValue);
-  text("report", model.report);
   text("summary", model.summary);
-  text("coverage", model.coverage);
+  if (actual) {
+    text("report-label", "Exact companion report text");
+    text("gaps-label", "Missing facts");
+    byId("coverage-panel").hidden = true;
+    const reportPanel = byId("report-panel");
+    reportPanel.addEventListener("toggle", () => {
+      if (reportPanel.open && !byId("report").firstChild) text("report", model.report);
+    });
+    if (actual.deadline) {
+      const comparison = byId("deadline-comparison");
+      definitionList(actual.deadline, comparison);
+      comparison.hidden = false;
+    }
+  } else {
+    text("report", model.report);
+    text("coverage", model.coverage);
+  }
 }
 
 function showProvenance() {
@@ -290,25 +333,37 @@ function showProvenance() {
   }
   text("run", model.case + " · " + model.binding["Archive backend"] + " · " + model.binding["Attempt ID"]);
   verdict(byId("verdict"), model.verdict);
-  text("sut-count", "SUT cases executed · " + model.sutCount);
-  const axes = {
-    correctness: "Correctness", service_commitments: "Service commitments", evidence: "Evidence", coverage: "Coverage",
-  };
-  Object.entries(model.axes).forEach(([axis, value]) => {
+  let statuses;
+  if (actual) {
+    text("result-label", "FS04 scoped verdict");
+    byId("axes").setAttribute("aria-label", "FS04 companion statuses");
+    statuses = {"Whole F1 suite": actual.suiteVerdict, "Evidence integrity": actual.evidenceIntegrity};
+    text("attribution", actual.codeAttribution);
+    byId("attribution-panel").hidden = false;
+    byId("scope-panel").hidden = true;
+    byId("notice-panel").hidden = !label.sample;
+    text("last", "Last event");
+  } else {
+    text("sut-count", "SUT cases executed · " + model.sutCount);
+    const axes = {
+      correctness: "Correctness", service_commitments: "Service commitments", evidence: "Evidence", coverage: "Coverage",
+    };
+    statuses = Object.fromEntries(Object.entries(model.axes).map(([axis, value]) => [axes[axis], value]));
+    text("scope", JSON.stringify(model.scope, null, 2));
+  }
+  Object.entries(statuses).forEach(([label, value]) => {
     const card = node("div", null, byId("axes"));
-    node("span", axes[axis], card);
+    node("span", label, card);
     verdict(node("strong", null, card), value);
   });
   definitionList({
     ...model.binding,
     "Archive provenance": model.provenance,
-    "FS04 provenance": model.scope.archive_provenance,
-    "F1 conformance": model.scope.f1_conformance,
-    "Fixture notice SHA-256": label.notice_sha256 ?? "Unknown",
+    ...(!actual ? {"FS04 provenance": model.scope.archive_provenance, "F1 conformance": model.scope.f1_conformance,
+      "Fixture notice SHA-256": label.notice_sha256 ?? "Unknown"} : {}),
   }, byId("binding"));
   text("notice", label.notice ?? "No fixture notice supplied.");
   text("report-binding", model.reportBinding);
-  text("scope", JSON.stringify(model.scope, null, 2));
   text("limits", model.limits);
   text("wall-pause", model.wallPause);
   text("archive", model.archive);
@@ -338,8 +393,8 @@ byId("first-difference").disabled = !model.firstDifference.length;
 byId("first-difference").addEventListener("click", () => inspect(model.firstDifference[0]));
 
 text("trace-range", rows.length
-  ? rows.length + " decoded attempts · seq " + rows[0].seq + "–" + rows[rows.length - 1].seq
-  : "No decoded attempts available");
+  ? rows.length + " decoded " + rowUnit + " · seq " + rows[0].seq + "–" + rows[rows.length - 1].seq
+  : "No decoded " + rowUnit + " available");
 if (model.cutConflict) {
   text("cut-conflict", "FS04 cut conflict · " + model.cutConflict);
   byId("cut-conflict").hidden = false;

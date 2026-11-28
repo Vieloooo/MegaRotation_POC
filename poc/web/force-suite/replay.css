@@ -33,6 +33,8 @@ p, dt, .seek, #cursor, .pages, .result span { color: var(--muted); }
 #axes > div { padding: .75rem .9rem; display: grid; gap: .3rem; }
 #axes span { color: var(--muted); }
 #axes strong { font: 650 .9rem var(--mono); }
+#axes[aria-label="FS04 companion statuses"] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+#observations dl { grid-template-columns: minmax(0, 1fr) auto; }
 [data-verdict="INCONCLUSIVE"] { color: #ffcf80; }
 [data-verdict="FAIL"] { color: #ff9b9b; }
 [data-verdict="PASS"] { color: #9de4b5; }

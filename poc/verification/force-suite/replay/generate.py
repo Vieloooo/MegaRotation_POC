@@ -11,6 +11,8 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
+import actual_companion
+
 
 CHECKER_SHA = "8a4d18f76c72842ef8f422896682cbb72df85291"
 CHECKER_PATH = "poc/verification/force-suite"
@@ -250,7 +252,7 @@ def check_intake(intake, bundle):
     raise intake.problem
 
 
-def project(bundle_path, report_path, checker_root, sample):
+def project_p2(bundle_path, report_path, checker_root, sample):
     evidence, validator = load_checker(checker_root)
     intake = evidence.Intake(bundle_path)
     if intake.bundle is None:
@@ -311,6 +313,21 @@ def project(bundle_path, report_path, checker_root, sample):
     }
 
 
+def project(bundle_path, report_path, checker_root, sample):
+    report_raw = report_path.read_bytes()
+    report = actual_companion.strict_json(report_raw)
+    version = report.get("report_version") if isinstance(report, dict) else None
+    if version == "fs04-report-v1":
+        return project_p2(bundle_path, report_path, checker_root, sample)
+    if version == actual_companion.VERSION:
+        bundle_path, bundle_raw = actual_companion.admit(bundle_path, report_path, report, report_raw, checker_root, git)
+        try:
+            return actual_companion.view(bundle_path, bundle_raw, report, report_raw, sample, pretty, compact)
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"malformed actual-G1 evidence: {error}") from error
+    raise ValueError(f"unsupported FS04 report_version: {version!r}")
+
+
 def render(data):
     sources = {name: (WEB / name).read_bytes() for name in ("template.html", "replay.css", "replay.js")}
     generator = Path(__file__).resolve()
@@ -318,9 +335,13 @@ def render(data):
         revision = git(generator.parent, "rev-parse", "--verify", "HEAD")
     except subprocess.CalledProcessError:
         revision = "Unknown"
+    generator_sources = {generator.name: digest(generator.read_bytes())}
+    if "actualCompanion" in data:
+        helper = Path(actual_companion.__file__)
+        generator_sources[helper.name] = digest(helper.read_bytes())
     data = {**data, "viewerSource": pretty({
         "checkout_head": revision,
-        "source_sha256": {generator.name: digest(generator.read_bytes()),
+        "source_sha256": {**generator_sources,
                           **{name: digest(raw) for name, raw in sources.items()}},
     })}
     values = {
@@ -373,7 +394,8 @@ def main():
         parser.exit(1, f"FS06 import rejected: cannot verify FS04 checkout ({error.stderr.strip()})\n")
     except (OSError, ValueError, ImportError, RecursionError) as error:
         parser.exit(1, f"FS06 import rejected: {error}\n")
-    print(f"{output / 'index.html'} ({len(data['rows'])} trace attempts, {len(page)} bytes, "
+    unit = "events" if "actualCompanion" in data else "attempts"
+    print(f"{output / 'index.html'} ({len(data['rows'])} trace {unit}, {len(page)} bytes, "
           f"FS04 {data['verdict']})")
 
 

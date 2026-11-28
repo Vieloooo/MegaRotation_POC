@@ -16,7 +16,7 @@
         <p id="run"></p>
       </div>
       <div class="result">
-        <span>FS04 summary</span>
+        <span id="result-label">FS04 summary</span>
         <strong id="verdict"></strong>
         <span id="sut-count"></span>
       </div>
@@ -75,15 +75,15 @@
         <div>
           <h3>Assertions</h3>
           <div id="assertions"></div>
-          <details><summary>Exact CheckReport text</summary><pre id="report"></pre></details>
+          <details id="report-panel"><summary id="report-label">Exact CheckReport text</summary><pre id="report"></pre></details>
         </div>
         <div>
-          <h3>Reason codes</h3>
+          <h3 id="gaps-label">Reason codes</h3>
           <ul id="gaps"></ul>
           <div id="missing-intervals"></div>
-          <details><summary>First checker difference</summary><pre id="difference"></pre></details>
+          <details><summary>First checker difference</summary><dl id="deadline-comparison" hidden></dl><pre id="difference"></pre></details>
           <details><summary>Summary, boundaries and limits</summary><pre id="summary"></pre></details>
-          <details><summary>Coverage and SUT counts</summary><pre id="coverage"></pre></details>
+          <details id="coverage-panel"><summary>Coverage and SUT counts</summary><pre id="coverage"></pre></details>
         </div>
       </div>
     </section>
@@ -91,9 +91,10 @@
     <section class="surface" aria-labelledby="provenance-heading">
       <h2 id="provenance-heading">Run and checker provenance</h2>
       <dl id="binding"></dl>
-      <details><summary>Original fixture notice</summary><pre id="notice"></pre></details>
+      <details id="notice-panel"><summary>Original fixture notice</summary><pre id="notice"></pre></details>
       <details><summary>FS04 binding</summary><pre id="report-binding"></pre></details>
-      <details><summary>FS04 scope</summary><pre id="scope"></pre></details>
+      <details id="scope-panel"><summary>FS04 scope</summary><pre id="scope"></pre></details>
+      <details id="attribution-panel" hidden><summary>Checker and producer source attribution</summary><pre id="attribution"></pre></details>
       <details><summary>Manifest resource limits</summary><pre id="limits"></pre></details>
       <details><summary>Wall pause diagnostics</summary><pre id="wall-pause"></pre></details>
       <details><summary>Original bundle values</summary><pre id="archive"></pre></details>
