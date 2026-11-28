@@ -18,43 +18,50 @@
     "future_chat_speed": "standard/default acknowledged via thread/settings/update for FS01/FS04; future launch explicitly default",
     "log_directory": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator",
     "heartbeat_pid": 2136912,
-    "last_check": "FS04 P2 component accepted and phase slot released; start FS06; F1 remains unexecuted",
+    "last_check": "FS06 active; FS03/FS05 bounded stage deliveries accepted; FS01 R2 complete and G1 authorized; FS02 replay limit closure active",
     "local_interval_seconds": 180,
-    "registered_feature_count": 5,
+    "registered_feature_count": 6,
     "automatic_resume_guard": "stop-on-coordinator-interrupted-or-failed; never resume HUMAN_REVIEW children",
     "historical_background_api_probe": "local-control-proxy-initialize-timeout; helper-removed; no-background-monitor-installed",
-    "last_check_at": "2026-11-28T18:23:03.642083+08:00",
-    "latest_scope_verdict": "no substantive off-track finding in bounded source-first read-only review"
+    "last_check_at": "2026-11-28T18:39:35.174444+08:00",
+    "latest_scope_verdict": "no substantive off-track finding in bounded source-first read-only review",
+    "active_job_count": 5
   },
   "jobs": {
     "FS01": {
       "thread_id": "01a22171-5933-70a3-a912-f927d0c9fc88",
       "title": "FS01 Force共用接口与运行基础",
       "worktree": "/home/jy/.codex/worktrees/105f/megaroation_poc",
-      "status": "active",
-      "phase": "R1-compiled-and-released; R2-minimal-worker",
+      "status": "starting",
+      "phase": "G1-contract-then-unified-wiring",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
       "model_verification": "saved native metadata: gpt-6.1-sol/ultra",
       "wait_cursor": "1fe633c5-1c31-4951-9955-f374581c92dc:9",
       "candidate_sha": null,
-      "status_evidence": "native current turn active; R1 exact commit compiled by owner and statically reviewed",
+      "status_evidence": "native R2 turn completed/idle; final independent namespace and persistence checks passed",
       "scope_review": "r2 narrowed snapshot prerequisite; coordinator component freeze accepted",
       "last_message_delivery": "native queue succeeded; new active turn observed",
       "service_tier": "default",
       "service_tier_verification": "thread/settings/update acknowledged; current in-flight turn not relabeled",
       "interface_sha": "a0ce12ba328a6a83c39b447d8e84b627b5088609",
       "approved_extra_paths": [
-        "poc/prototypes/i1b-runtime/src/driver.rs (minimal quiescent witness switch only)"
+        "poc/prototypes/i1b-runtime/src/driver.rs (minimal quiescent witness switch only)",
+        "poc/scenarios/force-suite/run.py (G1 thin real-CLI binding transferred from completed FS05-D)",
+        "poc/scenarios/force-suite/validate_inputs.py (G1 necessary material binding only; preserve independent source semantics)"
       ],
-      "r1_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946"
+      "r1_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
+      "r2_code_sha": "aac7c16760125c2c5e1484364f7fa682fd9d07a0",
+      "r2_delivery_sha": "a17c70a66aaa67babf687ee60f948645dc118128",
+      "r2_component_outcome": "PASS_BOUNDED_TWO_CID_WORKER",
+      "feature_complete": false
     },
     "FS02": {
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
       "title": "FS02 Force地区探测与自动治理",
       "worktree": "/home/jy/.codex/worktrees/force-fs02/megaroation_poc",
       "status": "active",
-      "phase": "component-contract-then-implementation",
+      "phase": "bounded-independent-replay-limit-closure",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
@@ -73,20 +80,24 @@
       },
       "approved_extra_paths": [
         "poc/prototypes/i1b-runtime/tests/fs02_component.rs (Builder harness only)"
-      ]
+      ],
+      "component_candidate_sha": "adf96aa687f737ba36135dd5aecf24de2c13fdc2",
+      "delivery_sha": "51510f5e78b4d2f2365151a9c1c053495b62c7ec",
+      "feature_complete": false,
+      "limits": "Independent static review accepted; previous independent Rust replay interrupted; close or retain precise limit before formal integration verdict"
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",
       "title": "FS03 Force连续批次与独立D",
       "worktree": "/home/jy/.codex/worktrees/force-fs03/megaroation_poc",
-      "status": "active",
-      "phase": "component-contract-then-implementation",
+      "status": "waiting-integration",
+      "phase": "FS03-C-bounded-component-delivered; healthy-service-and-F1-pending",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
       "service_tier": "default",
       "creation_mechanism": "native thread/start after managed-worktree creation",
-      "candidate_sha": null,
+      "candidate_sha": "a952925fd81caacbc26611cbe2243b381d353c97",
       "model_verification": "saved native metadata: gpt-6.1-sol/ultra",
       "service_tier_verification": "explicit thread/start and settings/update default acknowledged",
       "wait_cursor": "f9bdaef4-6bd6-4a92-ae2d-e437a6f1c7c3:2",
@@ -99,7 +110,12 @@
       },
       "approved_extra_paths": [
         "poc/prototypes/i1b-runtime/tests/fs03_component.rs (Builder harness only)"
-      ]
+      ],
+      "component_outcome": "PASS_BOUNDED_DELIVERY_COMPONENT",
+      "feature_complete": false,
+      "f1_status": "INCONCLUSIVE_NOT_EXECUTED",
+      "checkpoint_path": "/home/jy/.codex/worktrees/force-fs03/megaroation_poc/poc/docs/force-suite/fs03/delivery-checkpoint.md",
+      "limits": "Real Anvil with explicit G ChainView fixture; pressure vector exceeds healthy 40s; full K prefixes/service curve/long run pending"
     },
     "FS04": {
       "thread_id": "01a22171-748f-70e0-b3a9-f7ed0d554f1c",
@@ -131,14 +147,14 @@
       "thread_id": "01a2219b-2ad5-7191-8515-136464fe99aa",
       "title": "FS05 Force统一运行器与案例",
       "worktree": "/home/jy/.codex/worktrees/force-fs05/megaroation_poc",
-      "status": "active",
-      "phase": "component-contract-then-implementation",
+      "status": "waiting-integration",
+      "phase": "FS05-D-preparation-component-delivered; runtime-execution-pending",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
       "service_tier": "default",
       "creation_mechanism": "native thread/start after managed-worktree creation",
-      "candidate_sha": null,
+      "candidate_sha": "88478558e9783f400f01bcfb8208405ff5605f46",
       "model_verification": "saved native metadata: gpt-6.1-sol/ultra",
       "service_tier_verification": "explicit thread/start and settings/update default acknowledged",
       "wait_cursor": "44f89f7b-fb09-4f56-bd98-06ea6697a963:1",
@@ -148,11 +164,32 @@
         "steered": {
           "turnId": "01a2219b-2bcd-7ad0-92c3-6c17b6be94d1"
         }
-      }
+      },
+      "component_outcome": "PASS_PREPARATION_ONLY_55_OF_55",
+      "feature_complete": false,
+      "f1_status": "INCONCLUSIVE_NOT_RUN",
+      "checkpoint_path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/checkpoint-d/checkpoint.json",
+      "limits": "Byte-only synthetic binary not executed; real materials/CLI/BFT/EVM and all formal cases pending",
+      "writer_handoff": "run.py/validate_inputs.py thin G1 binding transferred to FS01; original FS05 writer remains waiting"
     },
     "FS06": {
-      "status": "queued",
-      "phase": "await-interface-and-free-job-slot"
+      "thread_id": "01a221b7-ef2d-7940-adba-94da973f2b0c",
+      "title": "FS06 Force证据可视化",
+      "status": "active",
+      "phase": "minimal-offline-replay-component",
+      "baseline_sha": "5b7ea5aa526c03e4a13d0b9539f1bfe63df69a21",
+      "requested_model": "gpt-6.1-sol",
+      "requested_effort": "ultra",
+      "service_tier": "default",
+      "creation_mechanism": "Codex exec --worktree setup; native queue continuation planned",
+      "setup_exec_session": 67079,
+      "candidate_sha": null,
+      "feature_complete": false,
+      "worktree": "/home/jy/.codex/worktrees/23bc/megaroation_poc",
+      "setup_completed": true,
+      "model_verification": "native saved metadata: gpt-6.1-sol/ultra",
+      "service_tier_verification": "explicit CLI default plus native resume/settings default ACK",
+      "checker_dependency_sha": "8a4d18f76c72842ef8f422896682cbb72df85291"
     }
   },
   "component_baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
@@ -161,5 +198,21 @@
     "contract_sha256": "8c2c2fad677a9a30299be489125bd5496d5264f6e5d52be087650acfda967e9b",
     "freeze_record": "poc/docs/commander/force-suite-20261128/interface-freeze.md",
     "status": "frozen-for-components; integrated-runtime-acceptance-pending"
+  },
+  "next_actions": [
+    "After FS01 R2 signature/persistence checks complete, use original FS01 lead/context for a named integration branch in its managed worktree; freeze small wiring contract first",
+    "Consume R1, FS02-C with replay limit, FS03-C, FS04-P2 and FS05-D; first unified development smoke K4/K2, formal four cases on one verified revision later",
+    "Resume FS04 on first real trace/codec mapping; never promote partial evidence consumer or fixtures to F1 PASS"
+  ],
+  "integration_plan": {
+    "lead": "FS01 existing context/worktree",
+    "status": "G1-authorized-after-R2-delivery",
+    "draft": "poc/docs/commander/force-suite-20261128/integration-next.md",
+    "new_branch": "codex/force-suite-g1-integration",
+    "first_development_smoke": "K4",
+    "formal_cases_not_run": true,
+    "integration_base_sha": "a17c70a66aaa67babf687ee60f948645dc118128",
+    "scope": "same FS01 managed worktree; new integration branch; one shared writer; first K4 development smoke",
+    "runtime_cases_not_run": true
   }
 }
