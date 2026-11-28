@@ -19,7 +19,7 @@ FS02 写入 `poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/{probe,governan
 
 ## 复核与运行结论
 
-Python 两项输入格式/导入隔离发现已修复并独立复验；Rust 四项来源边界发现已修复。[最终独立静态复核](../../../verification/force-suite/independent/fs02/recheck/candidate-adf96aa.md) 结论为 `static scope accepted, execution pending`。独立角色生成本地 Rust 复放时被宿主中断；未把未执行的复放写成通过。
+Python 两项输入格式/导入隔离发现已修复并独立复验；Rust 四项来源边界发现已修复。[最终独立静态复核](../../../verification/force-suite/independent/fs02/recheck/candidate-adf96aa.md) 结论为 `static scope accepted, execution pending`。首轮独立角色生成本地 Rust 复放时被宿主内容过滤中断。用户随后授权的一次最小独立角色复放已完成：五条现有组件向量 PASS，其余七条被精确过滤，详见[补记](independent-replay-once.md)。该结果不扩大完整 C2 §11 或 F1 的运行覆盖。
 
 Tester 在同一 clean 候选完成：组件 **12/12**、Python port **5/5**、历史 Plan **12/12**；真实 Authority **37 条收据**（门槛 2 为 28、门槛 1 为 9）；新 port 两请求实际各收录一次 Force、原 raw 重投保持 hash/无额外交易、重载两记录和 A/B finalized 一致。初次本地 socket 被沙箱 EPERM 拒绝，原证据保留；仅两项 localhost Anvil 获工具审批后重试通过，未重复已通过的构建/规则测试。详见 [Tester 报告](test-report.md)。这些已执行范围为 PASS；完整 F1 为 INCONCLUSIVE。
 

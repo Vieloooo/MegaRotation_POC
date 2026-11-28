@@ -1,5 +1,7 @@
 # FS02 Tester 验收记录
 
+本报告保留首轮正式运行结果；后续单次独立角色的五条 Rust 向量复放及宿主中断来源见[补记](independent-replay-once.md)。
+
 **组件及约定复用向量 PASS。完整 F1 集成仍为 INCONCLUSIVE。** 被测候选为 `adf96aa687f737ba36135dd5aecf24de2c13fdc2`，分支 `codex/fs02-force-governance`。各正式命令执行前后均核对完整 SHA 和 clean 工作树。Regional BFT gitlink 为 `691cfc14daaa53c1a08cbd87dd3fe0cd60a214e6`，运行时锁定 Commonware `2026.10.0`。
 
 [FS02-C v1](task-contract.md) SHA-256 为 `cbf84683634edf7329d6fa016a9cf32eec515e8e49b88c68e6b344fa6f3ee1e8`。它消费的 [FS01-I r2](../../contracts/force-suite-v1.md) SHA-256 为 `8c2c2fad677a9a30299be489125bd5496d5264f6e5d52be087650acfda967e9b`。[独立来源预期](../../../verification/force-suite/independent/fs02/source-expectations.md) 与 [向量](../../../verification/force-suite/independent/fs02/vectors.json) 由 `513d7de76de6dee2c8ddcb1c8469cc4a6738dcac` 冻结，SHA-256 分别为 `47028f49c29a82f2d128216d209e1384b40a3cd9f754d4810508687c3aaf6b91`、`bd829996226e2cdda87defab1c18119cb11fc8f9e8711039e3d36ed095039b54`。Verifier 对该候选的四个修复边界给出 `static scope accepted, execution pending`。Verifier 的独立 Rust 复放因宿主中断未执行。其静态报告封存在 `fs02/verifier-recheck/candidate-adf96aa.md`，SHA-256 `36e800afbb15d88b188f77440f8e993238599f69a1a3e3f42cbbf4386e388dbe`。
