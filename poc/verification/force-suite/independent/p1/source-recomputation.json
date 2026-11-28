@@ -1,0 +1,189 @@
+{
+  "base_region_round_observations": 196608,
+  "base_successful_identity_replies": 491520,
+  "calculator_sha256": "e7055988fcacb9da586075d51832fe2f93ca2e27ffae88e15546d24372105856",
+  "first_source_commit": "32c8ef5231d38d9e4295f13c69d94314130130b3",
+  "identity_labels": [
+    {
+      "classification": {
+        "B": 4992,
+        "C": 4056,
+        "NO_TARGET": 17576,
+        "PROGRESSING": 6144
+      },
+      "expected_rows_sha256": "c3e1757e5710f8b465740c521723e83c95f987c6b00ed54fe39b4db8d4156bd0",
+      "role_to_physical_region": [
+        0,
+        1,
+        2
+      ],
+      "rows": 32768,
+      "selected_candidate_masks": {
+        "2": 4056,
+        "4": 4056,
+        "6": 936
+      }
+    },
+    {
+      "classification": {
+        "B": 4992,
+        "C": 4056,
+        "NO_TARGET": 17576,
+        "PROGRESSING": 6144
+      },
+      "expected_rows_sha256": "13bd63dcf09792aa12d19208cd86e79d75addeb2afc7a414e661435b1ecb5841",
+      "role_to_physical_region": [
+        0,
+        2,
+        1
+      ],
+      "rows": 32768,
+      "selected_candidate_masks": {
+        "2": 4056,
+        "4": 4056,
+        "6": 936
+      }
+    },
+    {
+      "classification": {
+        "B": 4992,
+        "C": 4056,
+        "NO_TARGET": 17576,
+        "PROGRESSING": 6144
+      },
+      "expected_rows_sha256": "0e952882c4111cb8af1af62a6de59269ae58da472fa93ca12d84935b624d5a15",
+      "role_to_physical_region": [
+        1,
+        0,
+        2
+      ],
+      "rows": 32768,
+      "selected_candidate_masks": {
+        "1": 4056,
+        "4": 4056,
+        "5": 936
+      }
+    },
+    {
+      "classification": {
+        "B": 4992,
+        "C": 4056,
+        "NO_TARGET": 17576,
+        "PROGRESSING": 6144
+      },
+      "expected_rows_sha256": "a775b732cbd57cff681bb4e414612b98d65ff3e0690561f21c544a7f7b705304",
+      "role_to_physical_region": [
+        1,
+        2,
+        0
+      ],
+      "rows": 32768,
+      "selected_candidate_masks": {
+        "1": 4056,
+        "4": 4056,
+        "5": 936
+      }
+    },
+    {
+      "classification": {
+        "B": 4992,
+        "C": 4056,
+        "NO_TARGET": 17576,
+        "PROGRESSING": 6144
+      },
+      "expected_rows_sha256": "5227252635567cc457222060ac88a0bad81a039e452e7162a4abf9c1239858b7",
+      "role_to_physical_region": [
+        2,
+        0,
+        1
+      ],
+      "rows": 32768,
+      "selected_candidate_masks": {
+        "1": 4056,
+        "2": 4056,
+        "3": 936
+      }
+    },
+    {
+      "classification": {
+        "B": 4992,
+        "C": 4056,
+        "NO_TARGET": 17576,
+        "PROGRESSING": 6144
+      },
+      "expected_rows_sha256": "9f8edf63a0e00f3fa0633b5d510733a2db9a6be1e2fe04abfdd739ddb75ca530",
+      "role_to_physical_region": [
+        2,
+        1,
+        0
+      ],
+      "rows": 32768,
+      "selected_candidate_masks": {
+        "1": 4056,
+        "2": 4056,
+        "3": 936
+      }
+    }
+  ],
+  "identity_row_fields": [
+    "role_u",
+    "physical_masks",
+    "role_counts",
+    "role_round1_states",
+    "role_round2_states",
+    "role_round2_failure_counts",
+    "physical_diagnostic_candidate_mask",
+    "physical_selected_or_null",
+    "role_outcome"
+  ],
+  "limits": [
+    "No authenticated probe, production step, Authority, signatures, receipt or runtime execution.",
+    "Expected-row hashes are fingerprints of source arithmetic, not checker or protocol outputs.",
+    "Schedule re-generation verifies fixed input bytes, not injected fault receipts."
+  ],
+  "production_imports": [],
+  "schedule": {
+    "episodes": 24,
+    "events": 60,
+    "faults": 30,
+    "first_event": {
+      "episode": 0,
+      "online_mask": 0,
+      "region": 0,
+      "tick_us": 11533517,
+      "type": "fault"
+    },
+    "generator_matches": true,
+    "last_recovery_us": 1629389804,
+    "records": 61,
+    "recoveries": 30,
+    "sha256": "952aef95d287132936cba7c02bfbe1cc099f1afe722d43eae6f143a985a4d7c2"
+  },
+  "source_manifest_sha256": "151edefe84d8eb22d71f6c077a3b4e91b3202bb5a489dc4faa2a6e079b9918e5",
+  "status": "SOURCE_ARITHMETIC_ONLY",
+  "sut_cases_executed": 0,
+  "transitions": {
+    "atomic_paths": 64,
+    "context_path_labels": 1632,
+    "full_contexts": 7,
+    "ordered_by_distance": {
+      "0": 8,
+      "1": 24,
+      "2": 48,
+      "3": 48
+    },
+    "ordered_changed_steps": 264,
+    "ordered_paths": 128,
+    "pairs_by_distance": {
+      "0": 8,
+      "1": 24,
+      "2": 24,
+      "3": 8
+    },
+    "pending_targeted_vectors": 20,
+    "pre_release_atomic": 48,
+    "pre_release_contexts": 2,
+    "pre_release_ordered": 96
+  },
+  "version": "fs04-source-recomputation-v1"
+}

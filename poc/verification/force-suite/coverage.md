@@ -64,7 +64,7 @@ All entry names below denote required semantic ports, **not discovered API spell
 | F05 | K2 plus(B,C)=(4,5) | GOV-02: mask6 targetB; later mask5 fromB targetC | step/Plan |
 | F06 | K2 onlyB then recoveredA/new B stall | REQ-02,GOV-02: mask2→mask1, no recovery-only tx | Same continuous runtime |
 | F07 | A/B deficient, C4 | GOV-02: mask4, skipB→C | step/Plan |
-| F08 | K4 all deficient, no target | GOV-01/02: NO_TARGET zero tx; public HALT | step/GFR |
+| F08 | Static all deficient→NO_TARGET; persistent-deficiency arm→HALT; K4 initial no-target phase | GOV-01/02: NO_TARGET zero tx; persistent arm has zero total controls, K4 later has exactly one | step/GFR |
 | F09 | 0..5,4→3→3→4; duplicate/cross-round/bad auth; fourth reply300ms/+1us | OBS-01: identity/domain/deadline/continuity | Real authenticated probe/step |
 | F10 | Service failure/missing challenge/report/unsafe clock; TTL2.300s/+1us; interrupted continuity; restart/log failure | OBS-02: UNKNOWN; no inferred region failure; log bounds | probe/step/persistence |
 | F11 | All pings ONLINE yet production stalls; deficient probes but G continues | OBS-03,GOV-01: evidence domains independent | step/public G acceptance |
@@ -85,7 +85,7 @@ Additional required overlays (F1 §2, C2 §§2–8, FS04 §3C):
 | HISTORY | Both real masks F03/F04; order preserving(4,5)/(3,4); pending activation/floor vs Ref; administrative revoked/re-authorized and temporary exclusion history; missing reason WAIT. |
 | REQUEST | Unknown send/reload original bytes/hash; finalized revert vs pending receipt; removed unfinalized inclusion recomputes act; finalized contradiction halts automatic control, history preserved. |
 | AUTHORITY | Real 1/3 vs2/3, repeated/same-content different valid sets, conflicts, old sequence, bad domain/nonmember/low-s/v/order and cache-hit bad sig. Record pre/post storage/seq/policy/logs to prove revert atomicity. Shared encoding gets hand bytes/domain/tamper vectors. |
-| GFR | Public/material missing WAIT atomic pc/effects; publicly incomplete result; actual anchor/floor; same-key competing controls and timers; no cid veto; preserve G; every expanded padding expiry strict. |
+| GFR | Public/material missing WAIT atomic pc/effects; publicly incomplete proof→late body/ancestor→new true q_avail and reassessed G eligibility; already-public but locally missing body WAIT then same pc; actual anchor/floor; same-key competing controls and timers; no cid veto; preserve G; every expanded padding expiry strict. |
 | LIFECYCLE | Close of Preparing/Running/Paused; journal restart; NotBefore−1us/equal; Ready and staggered Enter;4 same cid vs3/2; no terminal new signature or unauthorized output. |
 | DELIVERY | N64 parent e+63/e+64/e+65; batch's own origin and tx order; late reader vs actual inclusion; accepted missing DA WAIT; actual ordinary transfer/root/DEP; every G/D intermediate height. |
 | RECOVERY | APPLIED≠RECOVERED; probes through WAIT_FIRST_G; only selected physical G marks recovered; deadline/priority reason separate from occupied request slot. K4 zero new RESUME. |
