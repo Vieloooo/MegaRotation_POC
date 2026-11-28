@@ -9,7 +9,7 @@ import re
 import sys
 from types import SimpleNamespace
 
-from common import hex_bytes, need, read
+from common import digest as sha256, hex_bytes, json_value, need, read
 from evidence import HASH, uint
 
 SUITE = Path(__file__).resolve().parent.parent
@@ -90,7 +90,7 @@ def _create(sender, nonce, codec):
     return codec.keccak256(encoded)[-20:]
 
 
-def _on_chain(originals, artifact, by_kind, helpers):
+def _on_chain(originals, artifact, by_kind, helpers, delivery):
     codec, vectors, abi, authority, _ = helpers
     headers, receipts, sends = originals
     records = {}
@@ -113,10 +113,13 @@ def _on_chain(originals, artifact, by_kind, helpers):
             need(log["blockHash"] == header["hash"] and log["transactionHash"] == tx["hash"]
                  and _number(log["blockNumber"]) == block and _number(log["transactionIndex"]) == tx_index
                  and log["removed"] is False, "original receipt log block/transaction identity", proof["receipt"])
-        kind = "creation" if tx["to"] is None else "call"
+        call = abi.decode_call(tx) if tx["to"] is not None else None
+        need(tx["to"] is None or call is not None, "unrecognized included L1 transaction role", proof["receipt"])
+        kind = "creation" if tx["to"] is None else call[0]
         need(kind not in records, f"multiple recorded {kind} transactions in bounded case", proof["receipt"])
         records[kind] = tx, receipt, proof, raw, send_loc, sender, chain
-    need(set(records) == {"creation", "call"}, "completed K4 archive must close bootstrap and control receipts")
+    expected = {"creation", "submitForce"} | ({"submitBatch"} if delivery else set())
+    need(set(records) == expected, "completed K4 archive must close all transaction roles")
     birth, receipt, proof, _, send_loc, caller, chain = records["creation"]
     addr = _create(caller, 0, codec)
     inbox = _create(addr, 1, codec)
@@ -149,9 +152,12 @@ def _on_chain(originals, artifact, by_kind, helpers):
                  "committee": cfg["committee"], "threshold": threshold, "announcement_seconds": notice, "config_ref": cfg["configRef"],
                  "position": [*proof["block_tx"], 0], "rpc_log_index": _number(logs[0]["logIndex"]),
                  "originals": {"artifact": artifact.loc(), "rpc_send": send_loc, "receipt": loc, "trace": _loc(boot)}}
-    tx, receipt, proof, raw, send_loc, sender, tx_chain = records["call"]
+    tx, receipt, proof, raw, send_loc, sender, tx_chain = records["submitForce"]
     loc = proof["receipt"]
-    need(tx["to"] == cfg["authority"] and sender == caller and tx_chain == chain and _number(tx["nonce"]) == 1,
+    nonce = _number(tx["nonce"])
+    prior_sender = [record for record in records.values() if record[2]["block_tx"] < proof["block_tx"] and record[5] == caller]
+    need(tx["to"] == cfg["authority"] and sender == caller and tx_chain == chain
+         and sorted(_number(row[0]["nonce"]) for row in prior_sender) == list(range(nonce)),
          "Force caller/nonce/chain differs from configured archive transaction", loc)
     block, tx_index = proof["block_tx"]
     timestamp = _number(headers[block][0]["timestamp"])
@@ -180,11 +186,11 @@ def _on_chain(originals, artifact, by_kind, helpers):
     need(mark["ForceIncluded"]["tick_us"] < mark["ForceFinalized"]["tick_us"], "Force finalized observation must follow inclusion", loc)
     claim = dict(request_id=int.from_bytes(rid, "big"), control_seq=seq, target_beta=target, enabled_mask=policy[0], order=policy[1:4], signed_floor=policy[4])
     cfg_inputs = {"authority": cfg["authority"], "caller": codec.hx(caller), "chain_id": chain, "config_ref": cfg["configRef"]}
-    verified = {"position": position, "rpc_log_index": _number(logs[0]["logIndex"]), "payload": claim, "nonce": 1,
+    verified = {"position": position, "rpc_log_index": _number(logs[0]["logIndex"]), "payload": claim, "nonce": nonce,
                 "caller": cfg_inputs["caller"], "tx_hash": tx["hash"], "raw_bytes": len(raw), "digest": digest.hex(),
                 "signers": [codec.hx(signer) for signer in signers], "block_timestamp_seconds": timestamp,
                 "act_us": (timestamp + notice) * US, "observed": mark, "originals": {"receipt": loc, "rpc_send": send_loc}}
-    return bootstrap, verified, (cfg_inputs, raw, digest, packed, signers, [members.index(s) for s in signers])
+    return bootstrap, verified, (cfg_inputs, raw, digest, packed, signers, [members.index(s) for s in signers]), records.get("submitBatch"), cfg
 
 
 def _pending_action(archive, pending, kind, step, digest, recipient, release_refs, loc):
@@ -226,22 +232,52 @@ def _pending_action(archive, pending, kind, step, digest, recipient, release_ref
             "originals": {role: blob.loc() for role, blob in material.items()}}
 
 
-def _governance(index, archive, events, kinds, authorized, authority_bytes):
+def _state_prefix(binding):
+    return b"[" + json.dumps(binding, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode() + b","
+
+
+def _state_head(binding, raw, journal, source, scene, loc):
+    need(sha256(raw) == binding["state_sha256"], "release State original bytes differ from bound State SHA", loc)
+    envelope = _state_prefix(binding) + raw + b"]"
+    need(sha256(envelope) == journal["state_head_sha256"], "release State original envelope differs from committed head", loc)
+    state = json_value(raw, loc)
+    need((state["log_seq"], state["last_trace_seq"], state["ticks_us"], state["requests"]) == (
+        binding["sequence"], source["seq"], source["delivered_us"], journal["requests"])
+         and hex_bytes(state["run_id"], 32).hex() == scene["run_id"]
+         and state["config_hash"] == list(hex_bytes(scene["profile_hash"], 32)), "release State scope/request/log binding", loc)
+    seen = state["seen"].get(source["recipient"], {}).get(str(source["event_id"]))
+    need(seen is not None and seen["output"] == journal["step"]
+         and all(seen[key] == source[key] for key in ("source", "source_seq", "produced_us", "kind", "raw_ref")),
+         "release State seen/output differs from original source and decision", loc)
+
+
+def _governance(index, archive, events, kinds, authorized, authority_bytes, committee, codec, scene):
     cfg, raw, digest, packed, signers, signer_ids = authority_bytes
     lookups = {e["row"]["seq"]: e for e in events if e["row"]["kind"] in kinds}
-    roles = {}
+    roles, release_files = {}, set()
     for path, blob in index.items():
         match = re.fullmatch(r"runtime/governance/([0-9]{8})-(ack|decision)\.json", path)
-        need(match is not None, "unsupported governance index role", blob)
-        roles.setdefault(int(match[1]), {})[match[2]] = path, blob
+        if match is not None:
+            roles.setdefault(int(match[1]), {})[match[2]] = path, blob
+        elif scene is not None:
+            if re.fullmatch(r"runtime/governance/[0-9]{8}-release-state\.json", path):
+                release_files.add(path)
+            else:
+                need(path == "runtime/governance/state-current.json"
+                     or re.fullmatch(r"runtime/governance/observation-[012]-[0-9]{8}\.json", path),
+                     "unsupported governance index role", blob)
+        else:
+            need(False, "unsupported governance index role", blob)
     need(sorted(roles) == list(range(1, len(roles) + 1)), "governance index has a serial gap")
     counts, logs, actions, signed, pending_rows = Counter(), [], {}, {}, {}
+    previous, state_checks = "0" * 64, []
     for serial, pair in sorted(roles.items()):
         need(set(pair) == {"ack", "decision"}, f"incomplete indexed governance pair {serial}")
         _, ack_file = pair["ack"]
         decision_path, decision_file = pair["decision"]
         ack, journal = ack_file.json(), decision_file.json()
-        state, step, source = journal["state_sha256"], journal["step"], ack["event"]
+        state = journal["state_binding"]["state_sha256"] if scene is not None else journal["state_sha256"]
+        step, source = journal["step"], ack["event"]
         event = lookups.pop(source["seq"], None)
         need(event is not None and source == event["row"] == step["event"] and source["seq"] == ack["release_seq"]
              and ack["outcome"] == source["outcome"] == "COMMITTED" and step["tick_us"] == source["delivered_us"]
@@ -253,6 +289,22 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
         pending = journal.get("pending_actions")
         need(isinstance(pending, list) and isinstance(step["actions"], list) and len(pending) == len(step["actions"]),
              "pending action count differs from indexed Step", loc)
+        if scene is not None:
+            binding, head = journal["state_binding"], journal["state_head_sha256"]
+            need(binding == {"codec": "fs02-governance-state-json-v1", "sequence": serial, "source_event_id": source["event_id"],
+                             "trace_seq": source["seq"], "event_raw_ref": source["raw_ref"], "previous_head_sha256": previous,
+                             "state_sha256": state} and isinstance(head, str) and HASH.fullmatch(head) and head != "0" * 64
+                 and head == ack["state_head_sha256"], "governance previous-head/State binding/Ack chain", loc)
+            release_state = journal["release_state"]
+            need(ack["release_state"] == release_state and bool(release_state) == bool(pending), "governance release State presence/Ack bind", loc)
+            if release_state:
+                path = release_state["path"]
+                need(path in release_files and release_state["sha256"] == index[path].sha256, "release State original index bind", loc)
+                release_files.remove(path)
+                release_blob = index[path]
+                _state_head(binding, release_blob.raw, journal, source, scene, release_blob)
+                state_checks.append({"sequence": serial, "head": head, "original": release_blob.loc(), "decision": loc})
+            previous = head
         for item in step["decisions"]:
             for key in ("observation", "budget_ref"):
                 if item[key] is not None:
@@ -266,12 +318,14 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
             if kind == "Sign":
                 proof = value["proof"]
                 signer = proof["signer"]
-                need(signer in signer_ids and signer not in signed, "missing, duplicate or foreign indexed Force signer", loc)
-                offset = signer_ids.index(signer) * 65
-                need(hex_bytes(proof["bytes"], 65) == packed[offset:offset + 65] and hex_bytes(proof["digest"], 32) == digest
-                     and hex_bytes(proof["address"], 20) == signers[offset // 65],
+                need(uint(signer) and signer < len(committee) and signer not in signed, "missing, duplicate or foreign indexed Force signer", loc)
+                signature = hex_bytes(proof["bytes"], 65)
+                recovered = codec.recover_address(signature, digest)
+                offset = signer_ids.index(signer) * 65 if signer in signer_ids else None
+                need(hex_bytes(proof["digest"], 32) == digest and hex_bytes(proof["address"], 20) == committee[signer] == recovered
+                     and (offset is None or signature == packed[offset:offset + 65]),
                      "indexed signer proof does not bind included signature pack/digest", {**loc, "action_index": ordinal})
-                signed[signer] = {"address": "0x" + signers[offset // 65].hex(), "original": {**loc, "action_index": ordinal}}
+                signed[signer] = {"address": "0x" + recovered.hex(), "included": offset is not None, "original": {**loc, "action_index": ordinal}}
             elif kind in ("Submit", "Reconcile"):
                 tx = value["tx"]
                 need(hex_bytes(tx["raw"]) == raw and hex_bytes(tx["hash"], 32) == hex_bytes(authorized["tx_hash"], 32)
@@ -283,9 +337,18 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
             pending_rows[seq] = pending[ordinal], source["recipient"], {**loc, "action_index": ordinal}
         logs.append({"seq": source["seq"], "tick_us": step["tick_us"], "step": step, "ack": ack_file.loc(trace_seq=source["seq"]),
                      "decision": loc, "trace": event["loc"], "state_label": state})
-    need(not lookups and set(signed) == set(signer_ids), "governance index doesn't close original trace events or signed pack")
-    need(counts["Propose"] == counts["Submit"] == 1 and counts["Sign"] == len(signer_ids), "unexpected extra or missing Force proposal/signature/submit")
+    current = None
+    if scene is not None:
+        need(not release_files and bool(logs), "unjoined indexed release States")
+        state_file = index["runtime/governance/state-current.json"]
+        prefix = _state_prefix(binding)
+        need(state_file.raw.startswith(prefix) and state_file.raw.endswith(b"]"), "final State-current original envelope binding", state_file)
+        _state_head(binding, state_file.raw[len(prefix):-1], journal, source, scene, state_file)
+        current = {"sequence": binding["sequence"], "head": previous, "original": state_file.loc()}
+    need(not lookups and set(signer_ids) <= signed.keys(), "governance index doesn't close original trace events or signed pack")
+    need(counts["Propose"] == counts["Submit"] == 1, "unexpected extra or missing Force proposal/submit")
     releases, released = [], {}
+    queue_seq = None
     for event in (e for e in events if e["row"]["kind"] == "GovernanceActionReleased"):
         detail, loc = event["data"]["detail"], _loc(event)
         tx, receipt = detail["tx"], detail["receipt"]
@@ -298,8 +361,10 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
              "released or reconciled Force payload differs from original included calldata", payload_file)
         need(raw_file.raw == raw and tx["lane"] == "governance" and tx["action_id"] == f"gov/{authorized['payload']['request_id']}/submit"
              and tx["nonce"] == authorized["nonce"] and hex_bytes(tx["tx_hash"], 32) == hex_bytes(authorized["tx_hash"], 32)
-             and receipt["tx_hash"] == tx["tx_hash"] and receipt["queue_seq"] == 1,
+             and receipt["tx_hash"] == tx["tx_hash"] and uint(receipt["queue_seq"]) and receipt["queue_seq"] > 0
+             and queue_seq in (None, receipt["queue_seq"]),
              "retry changed Force raw bytes/hash/nonce/action/queue identity", loc)
+        queue_seq = receipt["queue_seq"]
         released[seq] = tx["request_or_job_ref"], tx["raw_tx_ref"]
         releases.append({"action": action[0], "queue_seq": receipt["queue_seq"], "trace_seq": event["row"]["seq"],
                          "original": loc, "payload": payload_file.loc(), "raw_transaction": raw_file.loc(), "decision": action[2]})
@@ -308,7 +373,8 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
     joined = [_pending_action(archive, pending, actions[seq][0], actions[seq][1], digest, recipient, released.get(seq), loc)
               for seq, (pending, recipient, loc) in pending_rows.items()]
     return logs, actions, {"pairs": len(logs), "action_counts": dict(counts), "signatures": list(signed.values()), "releases": releases,
-                           "pending_action_joins": joined, "full_state_snapshot_and_replay_verified": False}
+                           "pending_action_joins": joined, "queue_seq": queue_seq, "release_state_joins": state_checks,
+                           "final_state": current, "full_state_snapshot_and_replay_verified": False}
 
 
 def _budget(archive, log, projected, signer, expected_target, expected_height, expected_begin, rules, *, event_observation=False):
@@ -365,7 +431,7 @@ def _probe_delivery(round_report, delivered, signer, decision, tick, loc):
     return result
 
 
-def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs):
+def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs, frontier):
     force = _event(events, "ForceResolution")
     accepted = _event(events, "GAccepted")
     resolution, g = force["data"], accepted["data"]["detail"]
@@ -399,10 +465,15 @@ def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs):
     session_end = (10 + h_max + 1) * US + grace
     deadline = min(expire, session_end)
     recorded = resolution["applied"]["deadline_us"]
-    assertion = {"id": "C2_WAIT_FIRST_G_PUBLIC_DEADLINE", "verdict": "PASS" if recorded == deadline else "FAIL",
+    keys = {"deadline_us": deadline, "earliest_missing_expiry_us": expire, "session_end_us": session_end,
+            "next_missing_height": height + 1, "frontier_sha256": frontier} if frontier is not None else None
+    observed_keys = resolution.get("public_recovery_keys")
+    assertion = {"id": "C2_WAIT_FIRST_G_PUBLIC_DEADLINE", "verdict": "PASS" if recorded == deadline and observed_keys == keys else "FAIL",
                  "detail": "WAIT_FIRST_G deadline is the earlier of public SessionEnd and next missing-height Expire",
                  "expected": deadline, "observed": recorded, "original": _loc(force), "public_session_end_us": session_end,
                  "earliest_missing_expiry_us": expire, "scope": "conditional on the recorded G height and applied assignment"}
+    if keys is not None:
+        assertion.update(expected_recovery_keys=keys, observed_recovery_keys=observed_keys)
     halt = _event(events, "PublicHalt")
     expire_pos = {"kind": "Expire", "key_us": expire, "index": {"Height": height + 1}}
     expiry, = [e for e in public if e["data"]["detail"]["position"] == expire_pos]
@@ -415,7 +486,7 @@ def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs):
          "PublicHalt does not bind original Expire replay record", _loc(halt))
     halt_seq = halt["row"]["seq"]
     no_more = {"GAccepted", "GovernanceActionReleased", "ForceResolution", "ForceIncluded", "ForceFinalized", "Handoff",
-               "Create", "Prepare", "Ready", "Enter", "ProofObserved", "RegionalDelivered"}
+               "Create", "Prepare", "Ready", "Enter", "ProofObserved", "RegionalDelivered", "BatchActionReleased", "DeliveryEvent"}
     tail_events = [e for e in events if e["row"]["seq"] > halt_seq]
     for event in tail_events:
         kind = event["row"]["kind"]
@@ -427,7 +498,8 @@ def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs):
     tail_frames = [frame for frame in espresso["records"] if frame["finalized_us"] >= halt["row"]["delivered_us"]]
     need(bool(tail_frames) and all(not frame["messages"] for frame in tail_frames)
          and (stop_detail["branch"], stop_detail["height"], stop_detail["hard_end_us"]) == (branch + 1, height, stop["row"]["delivered_us"])
-         and stop_detail["independent_delivery_wired"] is False and stop_detail["replay_pc"] == public[-1]["data"]["detail"]["position"],
+         and stop_detail["independent_delivery_wired"] is (frontier is not None)
+         and stop_detail["replay_pc"] == public[-1]["data"]["detail"]["position"],
          "recorded public/runtime suffix no longer binds completed halted prefix", _loc(stop))
     latest = []
     for kind in ("L1Included", "L1Finalized"):
@@ -449,12 +521,18 @@ def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs):
             "earliest_missing_expire_us": expire, "reported_progress_us": g["position"]["key_us"]}, assertion
 
 
-def check_controls(archive, pins, files, index, events, originals, facts, scenario, governance_kinds):
+def check_controls(archive, pins, files, index, events, originals, facts, scenario, governance_kinds, delivery, indexes, frontier=None):
     helpers, shared = _helpers(pins)
     artifact = archive.ref(files["binary_committee_authority"])
-    bootstrap, authority, domain = _on_chain(originals, artifact, events, helpers)
-    logs, actions, governance = _governance(index, archive, events, governance_kinds, authority, domain)
-    public, monitor = _public(events, authority, bootstrap, scenario["grace_us"], facts["probes"], facts["espresso"], facts["l1"], logs)
+    bootstrap, authority, domain, batch, config = _on_chain(originals, artifact, events, helpers, delivery)
+    committee = tuple(hex_bytes(member, 20) for member in bootstrap["committee"])
+    scene = {"run_id": scenario["run_id"], "profile_hash": files["profile"]["sha256"]} if delivery else None
+    logs, actions, governance = _governance(index, archive, events, governance_kinds, authority, domain, committee, helpers[0], scene)
+    public, monitor = _public(events, authority, bootstrap, scenario["grace_us"], facts["probes"], facts["espresso"], facts["l1"], logs, frontier)
+    checked_delivery = {}
+    if delivery:
+        checked_delivery = delivery.check_delivery(archive, pins, files, indexes, events, facts["espresso"], originals[0], batch, config, helpers)
+        need(governance["queue_seq"] == checked_delivery["batch"]["queue_seq"] + 1, "Force queue does not follow the actual batch queue")
     rules = helpers[-1]
     submit = next(log for log in logs if log["seq"] in actions and actions[log["seq"]][0] == "Submit")
     before_propose = [log["decision"] for log in logs if log["seq"] < min(actions)
@@ -497,4 +575,5 @@ def check_controls(archive, pins, files, index, events, originals, facts, scenar
             "producer_force_resolutions": 1, "governance": governance, "first_force_budget": first, "first_authenticated_round": initial_round,
             "initial_no_target_original": before_propose[0], "later_window_budget": list(blocked.values()), "public": public,
             "recorded_authority_control_count_complete": True, "independent_gfr_effective_controls_verified": False,
-            "shared_primitives": shared, "secp256k1_primitive": f"coincurve {version('coincurve')}"}}
+            "shared_primitives": shared, "secp256k1_primitive": f"coincurve {version('coincurve')}",
+            **({"delivery": checked_delivery, "authorized_inbox_batches": 1} if delivery else {})}}

@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from intake import Archive, CONTROL_PINS, PINS_PATH, Rejected, _local_decoder, check_prefix, digest
+from intake import Archive, CONTROL_PINS, DELIVERY_PINS, PINS_PATH, Rejected, _local_decoder, check_prefix, digest
 
 
 def compact(value):
@@ -130,6 +130,25 @@ class CompletedControl(unittest.TestCase):
         self.assertEqual((monitor["expected"], monitor["observed"], monitor["original"]["trace_seq"]), (42000000, 32750000, 11869))
         self.assertEqual(result["independently_verified_controls"], 1)
         self.assertIsNone(result["effective_control_total"])
+
+
+class Delivery009Helpers(unittest.TestCase):
+    def test_009_release_state_uses_original_bytes(self):
+        pins = json.loads(DELIVERY_PINS.read_bytes())
+        root = Path(pins["input_files"][0]["path"]).parent
+        if not root.is_dir():
+            self.skipTest("sealed 009 archive unavailable")
+        archive = Archive(root)
+        bundle = archive.file("evidence-bundle.json").json()
+        index = archive.index(archive.ref(bundle["streams"]["signer_decisions"]))
+        journal = index["runtime/governance/00000840-decision.json"].json()
+        state = archive.ref(journal["release_state"])
+        arguments = (journal, journal["step"]["event"],
+                     {"run_id": bundle["manifest"]["run_id"], "profile_hash": bundle["manifest"]["config_hash"]}, state.loc())
+        checker = _local_decoder("controls")._state_head
+        checker(journal["state_binding"], state.raw, *arguments)
+        with self.assertRaisesRegex(Rejected, "original bytes differ"):
+            checker(journal["state_binding"], state.raw + b" ", *arguments)
 
 
 class ActualPrefix(unittest.TestCase):

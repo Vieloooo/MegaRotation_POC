@@ -17,10 +17,14 @@ REPO = SUITE.parents[2]
 PINS_PATH = SUITE / "independent/actual-g1-496/input-bindings.json"
 PINS_SHA = "3300929c70524725c1cff48fdf75c1ffdd6250cbf7d1ba78703a2ec33a3a638c"
 CONTROL_PINS = SUITE / "independent/actual-g1-630/input-bindings.json"
+DELIVERY_PINS = SUITE / "independent/actual-g1-009/input-bindings.json"
+DELIVERY_SOURCE_PINS = SUITE / "independent/actual-g1-009/source-pins.json"
 APPROVED = {
     "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6": (PINS_PATH, PINS_SHA),
     "b417f6d072aa8f1eaf4de92018019728a19fba371127b82875f2671e638e3f14": (
         CONTROL_PINS, "0e61446e69b4b68d9a21eb1ed7b6b26fc2d04cd9439d234a8c17b51e387c337b"),
+    "996602404c7f16ec7ff9ab3ce36ce4f3ddfe463358126f275c4b10c87c4519ce": (
+        DELIVERY_PINS, "60a83c906741cc348f89e7d8de5bdbcdafc8f0bf898c36e67e1110b5e3c52425"),
 }
 SHARED = {
     SUITE / "evidence.py": "29bb6223138485df32f5cfaa534a5f3a0a54fcadf48e6d517e070d0cecb0d637",
@@ -56,7 +60,8 @@ GOVERNANCE_EVENTS = {"SignerObservation", "Poll", "ProbeRoundDelivered", "SignDu
 EVENTS = {"Grant", "AckCommitted", "ProbeChallenge", "ProbeRoundClosed", "RunFailed", "FaultBatchCommitted",
           "ProofObserved", "RegionalDelivered", "GAccepted", "Handoff", "ForceRuntimeStopped", "GfrReplayRecord",
           "Create", "Prepare", "Ready", "Enter", "L1Included", "L1Finalized", "AuthorityDeployed",
-          "GovernanceActionReleased", "PublicHalt"} | GOVERNANCE_EVENTS
+          "GovernanceActionReleased", "PublicHalt", "BatchPreparedAck", "BatchActionReleased", "DeliveryEvent",
+          "DeliveryL1Visible"} | GOVERNANCE_EVENTS
 OBSERVATIONS = ("ProofObserved", "RegionalDelivered", "GAccepted", "Handoff")
 PELG_SOURCE = {"path": "poc/crates/sim-espresso/src/wire.rs",
                "sha256": "a6c82e2004810bec14bc728043221aa4750382a283725b62f2d930536e80d2fe"}
@@ -127,6 +132,29 @@ def _git(*args):
     return subprocess.check_output(["git", "-C", str(REPO), *args])
 
 
+def _sources(candidate, pins, source):
+    declared = pins.get("producer_codec_sources") or [
+        {"revision": candidate, "path": path, "sha256": checksum} for path, checksum in CONTROL_CODECS.items()
+    ]
+    if "shared_delivery_helpers" in pins:
+        ledger = read(DELIVERY_SOURCE_PINS)
+        need(ledger.sha256 == "c115aa163ba8c30794ecdb3349f9cdf6aa901298dbc6a05fb117954c7b38e322", "unapproved 009 source ledger", ledger)
+        groups = ledger.json()["sources"]
+        override = {"poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/evidence.rs": "bbd382d1da349493c554fbf5952f4b6dd1956914ae2716c6d8bad92a538d9c7c",
+                    "poc/prototypes/i1b-runtime/src/m1_smoke/hub.rs": "8e282ea1cd8fce1b03bb9595db77de15c0eb6683bfed64fd792f8cf573fdce89"}
+        declared = [{**item, "sha256": override.get(item["path"], item["sha256"])} for item in declared]
+        declared.extend({**item, "revision": revision} for revision, items in groups.items() for item in items)
+    else:
+        ledger = None
+        declared.append({"revision": candidate, **PELG_SOURCE})
+    for item in declared:
+        path = Path(item["path"])
+        need(not path.is_absolute() and ".." not in path.parts and str(path) == item["path"], "invalid producer source pin path", source)
+        data = _git("show", f"{item['revision']}:{item['path']}")
+        need(digest(data) == item["sha256"], "bound source git blob hash mismatch", source)
+    return declared, ledger.loc() if ledger else None
+
+
 def _binding(archive, result):
     original_bundle = archive.file("evidence-bundle.json", original=True)
     need(original_bundle.sha256 in APPROVED, "unapproved original G1 bundle", original_bundle)
@@ -164,21 +192,13 @@ def _binding(archive, result):
     result["runtime"] = {"status": outer["execution"], "exit_code": outer["runtime_exit_code"], "execution_started": True,
                          "backend": manifest["backend_kind"], "outer_manifest": outer_file.loc()}
     result["runtime_attempts_observed"] = 1
-    codecs = []
-    declared = pins.get("producer_codec_sources") or [
-        {"revision": candidate, "path": path, "sha256": checksum} for path, checksum in CONTROL_CODECS.items()
-    ]
-    for item in (*declared, {"revision": candidate, **PELG_SOURCE}):
-        need(item["revision"] == candidate and PATH.fullmatch(item["path"]), "invalid producer source pin", source)
-        data = _git("show", f"{candidate}:{item['path']}")
-        need(digest(data) == item["sha256"], "producer codec git blob hash mismatch", source)
-        codecs.append(item)
+    codecs, ledger = _sources(candidate, pins, source)
     native_proto = read(REPO / "poc/proto/native.proto")
     need(native_proto.sha256 == codecs[0]["sha256"], "local native.proto differs from pinned producer", native_proto)
     result["binding"] = {"pins": source.loc(), "producer_candidate": candidate, "official_bundle": official["evidence-bundle.json"].loc(),
                          "bundle": bundle_file.loc(), "outer_manifest": outer_file.loc(), "manifest_sidecar": sidecar.loc(),
                          "archive_profile_hash": manifest["config_hash"], "run_id": manifest["run_id"], "attempt_id": manifest["attempt_id"],
-                         "producer_codec_sources": codecs, "native_proto": native_proto.loc()}
+                         "producer_codec_sources": codecs, "native_proto": native_proto.loc(), "delivery_source_pins": ledger}
     archived = {role: archive.ref(ref, contents=False) for role, ref in files.items()}
     for role, checksum in outer["binding"]["inputs"].items():
         need(role in archived and archived[role]["sha256"] == checksum, f"outer input binding digest for {role}", outer_file)
@@ -463,9 +483,17 @@ def _consume(archive, result):
     if completed:
         if "signer_decisions" not in indexes:
             raise Missing("completed governance decision index")
+        delivery = _local_decoder("delivery") if "shared_delivery_helpers" in pins else None
+        frontier = next((ref["sha256"] for ref in result["binding"]["producer_codec_sources"]
+                         if ref["path"].endswith("viewer-gfr/src/frontier.rs")), None)
         spend = _local_decoder("controls").check_controls(archive, pins, input_refs, indexes["signer_decisions"], events,
-                                                          originals, facts, scenario, GOVERNANCE_EVENTS)
+                                                          originals, facts, scenario, GOVERNANCE_EVENTS, delivery, indexes, frontier)
         facts["controls"] = spend["facts"]
+        if delivery:
+            result["missing_facts"].append("original Final and registry are present; independent native BLS verification and G admissibility remain unverified")
+            result["missing_facts"].append("independent D execution is checked through h1; entire G/Inbox/DA/D prefix and F1 replay remain unverified")
+        else:
+            result["missing_facts"].append("independent Final/body/ancestry authentication and G/Inbox/DA/D prefix proof")
         result["independently_verified_controls"] = spend["facts"]["authorized_authority_records"]
         result["protocol_assertions"] = spend["assertions"]
         failures = [assertion for assertion in spend["assertions"] if assertion["verdict"] == "FAIL"]
@@ -475,7 +503,7 @@ def _consume(archive, result):
 
 
 def _checker():
-    names = ("intake.py", "native.py", "probes.py", "controls.py")
+    names = ("intake.py", "native.py", "probes.py", "controls.py", "delivery.py")
     status = _git("status", "--porcelain", "--", *(str(HERE / name) for name in names))
     return {"revision": _git("rev-parse", "--verify", "HEAD").decode().strip(), "dirty": bool(status),
             "code": {name: digest((HERE / name).read_bytes()) for name in names},
@@ -490,7 +518,6 @@ def check_prefix(root, *, fixture_overrides=None):
               "runtime_attempts_observed": 0, "completed_f1_cases": 0, "passed_f1_cases": 0,
               "independently_verified_controls": 0, "effective_control_total": None, "control_completeness": False,
               "missing_facts": ["independent Hub released-output proof at native persistence boundaries",
-                                "independent Final/body/ancestry authentication and G/Inbox/DA/D prefix proof",
                                 "governance replay and whole-K4/F1 conformance"], "first_difference": None}
     try:
         _consume(Archive(root, fixture_overrides), result)
