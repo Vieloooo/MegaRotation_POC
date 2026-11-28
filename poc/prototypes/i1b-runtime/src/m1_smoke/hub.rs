@@ -3406,6 +3406,7 @@ mod g4_tests {
             }
         }
         let _cleanup = Cleanup(root.clone());
+        fs::create_dir(root.join("results")).unwrap();
         // Real Publisher and authoritative GFR, with deterministic fixture
         // L1 and four Commonware fixture signatures per certificate.
         let mut public = Public::new(&root, true, true).unwrap();
