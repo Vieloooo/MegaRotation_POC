@@ -1,0 +1,42 @@
+{
+  "version": "fs04-actual-g1-630-v1",
+  "producer_candidate": "630b5ef4f8b596b94597adf740eecc3820c89544",
+  "input_files": [
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-control-630b5ef-1/evidence-bundle.json",
+      "sha256": "b417f6d072aa8f1eaf4de92018019728a19fba371127b82875f2671e638e3f14",
+      "bytes": 4247
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-control-630b5ef-1/manifest.json",
+      "sha256": "6402bf3164e0bbf2fa93c41c20abb4ce1fc68db310f20c624318aef7f165ee78",
+      "bytes": 10867
+    }
+  ],
+  "runtime_execution": "COMPLETED",
+  "runtime_exit_code": 0,
+  "terminal_kind": "ForceRuntimeStopped",
+  "last_seq": 31907,
+  "hard_end_us": 46000000,
+  "known_adapter_failure": "WAIT_FIRST_G deadline32.75 vsrequired42; preserve original",
+  "shared_crypto_codec": [
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/independent_codec.py",
+      "sha256": "fe230c5a95a8ba726e36af795e672c326cadaf8e1f8d4d9b12ca6a830e0bab4d"
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/receipt_checker.py",
+      "sha256": "d0c74823fa55a766a77c15a2e9b1a999d4388c7357704fad36412ab58f8afacf"
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/golden_vectors.py",
+      "sha256": "aff8b4fd74b324e4109e7a7162fef08c126553b9a7d9c788b7416bf1954e9ce8"
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/m3-auto-force/authority.py",
+      "sha256": "cf75835315e1c5cf84051afbf80f41071c609ae7056f258c8f262f2d9fb36ef3"
+    }
+  ],
+  "old496_binding": "independent/actual-g1-496/input-bindings.json remains byte-unchanged",
+  "whole_f1_verdict": "INCONCLUSIVE"
+}
