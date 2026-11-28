@@ -1,0 +1,139 @@
+"""Small source vectors; no K3 runtime artifact is admitted here."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from intake import Archive, Missing, Rejected, _local_decoder, digest
+
+prefix = _local_decoder("prefix")
+
+
+def position(tag, key, value):
+    kind = {"L1": "Force", "Height": "Expire", "Session": "SessionEnd", "Espresso": "Espresso"}[tag]
+    return {"kind": kind, "key_us": key, "index": {tag: value}}
+
+
+def recording(seq, trace, q, *intervals):
+    return {"row": {"kind": "GfrReplayRecord", "seq": trace, "outcome": "COMMITTED", "delivered_us": 30_200_000},
+            "data": {"causal_event_id": 700 + seq, "detail": {"id": [seq + 1] * 32, "source_seq": seq,
+                     "position": position("Espresso", 30_100_000, q),
+                     "append": [{"first": first, "last": last, "cid": [7] * 32, "physical_id": [q] * 32}
+                                for first, last in intervals]}}, "loc": {"source_vector_trace": trace}}
+
+
+def row_vector(parent, metadata, credits, transfers=()):
+    former = parent["state"]
+    old = [former["metadata"][k] for k in ("height", "timestamp_us", "origin")]
+    current = [metadata[k] for k in ("height", "timestamp_us", "origin")]
+    result = prefix.EXECUTION.execute(old, former["accounts"], bytes(parent["native_hash"]).hex(), current, credits, transfers)
+    as_array = lambda item: list(bytes.fromhex(item))
+    dep = [as_array(item) for item in result["dep"]]
+    root = as_array(result["pre_state_root"])
+    txs = [list(struct.pack(">BBBQQ", 1, *item)) for item in transfers]
+    return {"height": metadata["height"], "physical_digest": None,
+            "native_hash": as_array(result["native_hash"]), "state": {"metadata": metadata, "accounts": result["accounts"]},
+            "virtual_block": {"metadata": metadata, "pre_state_root": root, "dep": dep, "transactions": txs},
+            "native_block": {"metadata": metadata, "parent": parent["native_hash"], "dep": dep,
+                             "post_state_root": as_array(result["post_state_root"]), "kept": [as_array(item) for item in result["kept"]]}}
+
+
+class PrefixPreparation(unittest.TestCase):
+    def test_full_positions_and_cross_key_receipt_conflict(self):
+        force = position("L1", 100, {"block": 1, "tx": 2, "log": 3})
+        resume = {**position("L1", 102, {"block": 1, "tx": 2, "log": 3}), "kind": "Resume"}
+        expiry = position("Height", 100, 9)
+        end = position("Session", 100, {"beta": 2, "r": 3})
+        espresso = position("Espresso", 100, 7)
+        for value, expected in ((force, "0001000000000000006400000000000000000100000000000000020000000000000003"),
+                                (resume, "0001000000000000006601000000000000000100000000000000020000000000000003"),
+                                (expiry, "00010000000000000064020000000000000009"),
+                                (end, "000100000000000000640300000000000000020000000000000003"),
+                                (espresso, "00010000000000000064040000000000000007")):
+            self.assertEqual(prefix.encode_position(value).hex(), expected)
+            self.assertEqual(prefix.decode_position(expected), value)
+        self.assertLess(prefix.position_key(force), prefix.position_key(expiry))
+        self.assertLess(prefix.compare_positions(expiry, end), 0)
+        self.assertLess(prefix.compare_positions(end, espresso), 0)
+        with self.assertRaisesRegex(Rejected, "receipt-local"):
+            prefix.compare_positions(force, resume)
+        with self.assertRaises(Rejected):
+            prefix.decode_position(prefix.encode_position(espresso) + b"\0")
+
+    def test_entire_append_and_original_marker_index(self):
+        first = recording(0, 5, 7, (1, 18))
+        # Diagnostics can run earlier in the same handler, including after the future cut.
+        diagnostic = {"row": {"kind": "GAccepted", "seq": 6}, "data": {"detail": {"height": 24}}}
+        covering = recording(1, 7, 8, (19, 20), (21, 23))
+        later = recording(2, 9, 9, (24, 24))
+        cut = prefix.first_covering([first, diagnostic, covering, later], 20, first_source_seq=0)
+        self.assertEqual((cut.previous_height, cut.height, cut.source_seq, cut.trace_seq), (18, 23, 1, 7))
+        with tempfile.TemporaryDirectory(prefix="fs04-g3-source-fixture-") as tmp:
+            archive = Archive(Path(tmp))
+
+            def save(name, value):
+                raw = value if isinstance(value, bytes) else json.dumps(value, separators=(",", ":")).encode()
+                (archive.root / name).write_bytes(raw)
+                return {"path": name, "sha256": digest(raw)}
+
+            genesis = save("genesis.bin", b"fixture genesis"); refs = [genesis]
+            for item in cut.appends:
+                for h in range(item.first, item.last + 1):
+                    refs.append(save(f"h{h}.json", {"height": h, "entry_gpos": item.position.hex(), "position": prefix.decode_position(item.position),
+                                                  "source": {"cid": item.cid, "block_hash": item.target}}))
+            boundary = {"trigger": "first_g_covering", "target": 20, "previous_height": 18, "replay_record_sequence": 1,
+                        "record_id": [2] * 32, "causal_event_id": 701, "wave": 3}
+
+            def compare(refs):
+                frozen = {"gpos": cut.position.hex(), "height": 23, "rows": save("index.json", refs)}
+                marker = {"row": {"kind": "FrozenPrefix", "seq": 8, "outcome": "COMMITTED", "delivered_us": cut.tick_us,
+                                  "raw_ref": save("marker.json", {**frozen, "boundary": boundary})}, "loc": {"source_vector": 8}}
+                line = json.dumps(marker["row"], separators=(",", ":")).encode() + b"\n"
+                frozen["through"] = {"seq": 8, "tick_us": cut.tick_us, "event_sha256": digest(line)}
+                return prefix.verify_frozen_index(archive, cut, marker, line, frozen, genesis)
+
+            report = compare(refs)
+            self.assertEqual((report["height"], len(report["original_rows"])), (23, 24))
+            self.assertFalse(report["wave_verified"])
+            self.assertEqual(report["declared_wave"], 3)
+            with self.assertRaisesRegex(Rejected, r"exactly the complete H\*"):
+                compare(refs[:21])
+
+    def test_anchor_relative_schedule_requires_original_coverage(self):
+        anchor = {"block": {"height": 1, "origin": 3}, "timestamp_us": 11_000_000}
+        headers = [{"block": n, "timestamp_seconds": n * 2} for n in range(6)]
+        budget = {"l2_slot_us": 1_000_000, "t_dep_us": 5_000_000, "t_drift_us": 15_000_000}
+        metadata = prefix.padding_metadata(anchor, 4, headers, **budget)
+        self.assertEqual(metadata, {"height": 4, "timestamp_us": 14_000_000, "origin": 4, "scheduled_origin": 4})
+        with self.assertRaisesRegex(Missing, "does not cover"):
+            prefix.padding_metadata(anchor, 4, headers[:-1], **budget)
+        with self.assertRaisesRegex(Missing, "height 4"):
+            prefix.padding_metadata(anchor, 4, headers[:4] + headers[5:], **budget)
+
+    def test_padding_and_physical_rows_use_independent_native_parent(self):
+        parent = {"native_hash": [0x42] * 32, "state": {"metadata": {"height": 0, "timestamp_us": 10_000_000, "origin": 3},
+                                                                    "accounts": {"1": {"nonce": 0, "balance": 10}}}}
+        meta = {"height": 1, "timestamp_us": 11_000_000, "origin": 3}
+        padding = row_vector(parent, meta, [(2, 1)])
+        result = prefix.check_native_row(padding, meta, parent, [(2, 1)], physical_body=None)
+        self.assertEqual((result["kind"], result["kept_indices"], result["state"]["accounts"]["2"]["balance"]), ("PADDING", [], 1))
+        later = {"height": 2, "timestamp_us": 12_000_000, "origin": 3}
+        next_row = row_vector(result, later, [], [(1, 2, 0, 2)])
+        previous_physical = b"\x21" * 32
+        tx = bytes(next_row["virtual_block"]["transactions"][0])
+        body = b"\0\1" + previous_physical + struct.pack(">QQQ", 2, 12_000_000, 3) + bytes(next_row["virtual_block"]["pre_state_root"])
+        body += struct.pack(">II", 1, len(tx)) + tx
+        next_row["physical_digest"] = list(bytes.fromhex(prefix.WIRE.domain_hash("PoC/PhysicalBlock/v1", body)))
+        ran = prefix.check_native_row(next_row, later, result, [], physical_body=body, physical_parent=previous_physical)
+        self.assertEqual((ran["kind"], ran["kept_indices"], ran["state"]["accounts"]["2"]["balance"]), ("PHYSICAL", [0], 3))
+        changed = deepcopy(next_row)
+        changed["native_block"]["parent"] = list(previous_physical)
+        with self.assertRaisesRegex(Rejected, "native_block"):
+            prefix.check_native_row(changed, later, result, [], physical_body=body, physical_parent=previous_physical)
+        with self.assertRaisesRegex(Rejected, "falsely claims"):
+            prefix.check_native_row(next_row, later, result, [], physical_body=None)
+        with self.assertRaises(Missing):
+            prefix.check_native_row(padding, meta, parent, None, physical_body=None)
