@@ -413,14 +413,16 @@ fn route_decision(
         return Ok(RouteDecision::Drop("participation_fault"));
     }
     let Some(source_config) = src.config.filter(|cfg| {
-        cfg.cid == envelope.cid
+        cfg.cid.as_slice() == envelope.cid.as_slice()
             && native_network::validate_envelope(cfg, envelope).is_ok()
             && cfg.public_pid(envelope.src_member_id) == source
             && cfg.public_pid(envelope.dst_member_id) == dest
     }) else {
         return Ok(RouteDecision::Drop("source_instance_mismatch"));
     };
-    let destination_config = dst.config.filter(|cfg| cfg.cid == envelope.cid);
+    let destination_config = dst
+        .config
+        .filter(|cfg| cfg.cid.as_slice() == envelope.cid.as_slice());
     if destination_config.is_some_and(|cfg| {
         native_network::validate_envelope(cfg, envelope).is_err()
             || cfg.public_pid(envelope.dst_member_id) != dest

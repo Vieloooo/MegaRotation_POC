@@ -1149,6 +1149,7 @@ mod g4_tests {
             parent_view: 1,
             ..matching
         };
+        let parent = block.parent.into_bytes();
         let mut receivers = Vec::new();
         let mut queue = |archive: &mut Archive, digest, parent_view| {
             let (send, receive) = oneshot::channel();
@@ -1158,7 +1159,7 @@ mod g4_tests {
                 round(2),
                 Target::Verify {
                     digest,
-                    parent: block.parent.into_bytes(),
+                    parent,
                     view: parent_view,
                 },
                 send,
