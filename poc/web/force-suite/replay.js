@@ -111,9 +111,8 @@ function inspect(ref) {
   byId("inspection").scrollIntoView({block: "start"});
 }
 
-function referenceButton(ref, parent) {
-  const label = ref.artifact + (ref.locator ? " · " + ref.locator : "") + (ref.trace_seq ? " · seq " + ref.trace_seq : "");
-  button(label, () => inspect(ref), parent).className = "reference";
+function referenceButton(ref, parent, label = ref.artifact + (ref.locator ? " · " + ref.locator : "")) {
+  button(label + (ref.trace_seq ? " · seq " + ref.trace_seq : ""), () => inspect(ref), parent).className = "reference";
 }
 
 function fileButton(ref, parent) {
@@ -235,6 +234,28 @@ function showStreamMembers(items, parent, display) {
   }
 }
 
+function showBoundedFacts(groups) {
+  const target = byId("bounded-facts");
+  target.hidden = !groups.length;
+  function showEntry(entry, parent, heading) {
+    node(heading, entry.label, parent);
+    if (Object.keys(entry.facts).length) definitionList(entry.facts, node("dl", null, parent));
+    for (const [label, ref] of Object.entries(entry.refs)) referenceButton(ref, parent, label);
+  }
+  for (const group of groups) {
+    const section = node("section", null, target);
+    showEntry(group, section, "h3");
+    if (!group.details) continue;
+    const details = node("details", null, section);
+    node("summary", group.detailsLabel, details);
+    const entries = node("ol", null, details);
+    details.addEventListener("toggle", () => {
+      entries.replaceChildren();
+      if (details.open) group.details.forEach(entry => showEntry(entry, node("li", null, entries), "h4"));
+    });
+  }
+}
+
 function showObservations() {
   if (actual) {
     const observations = byId("observations");
@@ -249,6 +270,7 @@ function showObservations() {
       node("h3", label, block);
       definitionList(values, node("dl", null, block));
     }
+    showBoundedFacts(actual.boundedFacts);
   } else {
     showP2Observations();
   }
@@ -311,9 +333,20 @@ function showReport() {
     text("gaps-label", "Missing facts");
     byId("coverage-panel").hidden = true;
     const reportPanel = byId("report-panel");
-    reportPanel.addEventListener("toggle", () => {
-      if (reportPanel.open && !byId("report").firstChild) text("report", model.report);
-    });
+    if (actual.reportFiles) {
+      reportPanel.hidden = true;
+      const files = byId("report-files");
+      files.hidden = false;
+      for (const [label, path] of Object.entries(actual.reportFiles)) {
+        const link = node("a", label, node("li", null, files));
+        link.href = path;
+        link.download = path;
+      }
+    } else {
+      reportPanel.addEventListener("toggle", () => {
+        if (reportPanel.open && !byId("report").firstChild) text("report", model.report);
+      });
+    }
     if (actual.deadline) {
       const comparison = byId("deadline-comparison");
       definitionList(actual.deadline, comparison);

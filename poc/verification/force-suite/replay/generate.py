@@ -313,15 +313,31 @@ def project_p2(bundle_path, report_path, checker_root, sample):
     }
 
 
-def project(bundle_path, report_path, checker_root, sample):
+def project(bundle_path, report_path, checker_root, sample, final_build=None, *, sidecars=None):
     report_raw = report_path.read_bytes()
     report = actual_companion.strict_json(report_raw)
     version = report.get("report_version") if isinstance(report, dict) else None
     if version == "fs04-report-v1":
+        actual_companion.need(final_build is None, "Final build parameters require the pinned actual-G1 Final bindings")
         return project_p2(bundle_path, report_path, checker_root, sample)
     if version == actual_companion.VERSION:
-        bundle_path, bundle_raw = actual_companion.admit(bundle_path, report_path, report, report_raw, checker_root, git)
         try:
+            pin = actual_companion.select_pin(bundle_path, report_path)
+            if pin.final_build is not None:
+                bundle_raw, checked, audit, attribution = actual_companion.admit_k3(
+                    pin, report, report_raw, checker_root, final_build, git,
+                )
+                data = actual_companion.view(pin.bundle_path, bundle_raw, report, report_raw, sample, pretty, compact,
+                                             audit=audit, attribution=attribution)
+                if sidecars is not None:
+                    sidecars.update({
+                        audit["official_report"]["path"]: report_raw,
+                        audit["raw_recomputed_report"]["path"]: checked,
+                        "intake-audit.json": (pretty(audit) + "\n").encode("utf-8"),
+                    })
+                return data
+            actual_companion.need(final_build is None, "Final build parameters require the pinned actual-G1 Final bindings")
+            bundle_path, bundle_raw = actual_companion.admit(bundle_path, report_path, report, report_raw, checker_root, git)
             return actual_companion.view(bundle_path, bundle_raw, report, report_raw, sample, pretty, compact)
         except (KeyError, TypeError) as error:
             raise ValueError(f"malformed actual-G1 evidence: {error}") from error
@@ -355,11 +371,17 @@ def render(data):
     return re.sub(r"@@(STYLE|DATA|SCRIPT)@@", lambda match: values[match[1]], template).encode("utf-8")
 
 
-def publish(output, page):
-    # Reserve the new directory atomically. Publish the completed page with one rename.
+def publish(output, page, sidecars=None):
+    # Reserve a new directory atomically. Make the completed page visible last.
     output.mkdir()
+    written = []
     temp_path = None
     try:
+        for name, raw in (sidecars or {}).items():
+            path = output / name
+            with path.open("xb") as handle:
+                written.append(path)
+                handle.write(raw)
         with NamedTemporaryFile(dir=output, prefix=".replay-", delete=False) as handle:
             temp_path = Path(handle.name)
             handle.write(page)
@@ -367,6 +389,8 @@ def publish(output, page):
     except BaseException:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
+        for path in written:
+            path.unlink(missing_ok=True)
         if not any(output.iterdir()):
             output.rmdir()
         raise
@@ -379,7 +403,12 @@ def main():
     parser.add_argument("--fs04-root", type=Path, required=True, help="read-only, clean pinned FS04 checkout")
     parser.add_argument("--output", type=Path, required=True, help="new export directory")
     parser.add_argument("--sample", action="store_true", help="label this export as a component fixture")
+    parser.add_argument("--final-build-record", type=Path, help="pinned external Final build record")
+    parser.add_argument("--final-build-record-sha256", help="externally trusted SHA-256 of that record")
     args = parser.parse_args()
+    if (args.final_build_record is None) != (args.final_build_record_sha256 is None):
+        parser.error("--final-build-record and --final-build-record-sha256 must be supplied together")
+    final_build = None if args.final_build_record is None else (args.final_build_record.absolute(), args.final_build_record_sha256)
     try:
         root = args.fs04_root.resolve(strict=True)
         output = args.output.parent.resolve(strict=True) / args.output.name
@@ -387,9 +416,10 @@ def main():
             raise ValueError(f"output directory already exists: {output}")
         if output.is_relative_to(args.bundle.parent.resolve()) or output.is_relative_to(root):
             raise ValueError("output must be outside the input archive and the pinned checker checkout")
-        data = project(args.bundle, args.report, root, args.sample)
+        sidecars = {}
+        data = project(args.bundle, args.report, root, args.sample, final_build, sidecars=sidecars)
         page = render(data)
-        publish(output, page)
+        publish(output, page, sidecars)
     except subprocess.CalledProcessError as error:
         parser.exit(1, f"FS06 import rejected: cannot verify FS04 checkout ({error.stderr.strip()})\n")
     except (OSError, ValueError, ImportError, RecursionError) as error:
