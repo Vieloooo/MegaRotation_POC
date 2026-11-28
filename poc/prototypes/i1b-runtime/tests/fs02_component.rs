@@ -19,10 +19,10 @@ use fs02_fixture::{
     identity_keys, params, probe_requests, reference, registry,
 };
 use governance::{
-    ActionRefs, AuthorityCodec, Config, Delivery, Duty, Effect, Event, Input, Observed,
-    ProbeReport, State,
+    ActionRefs, Activation, AuthorityCodec, Config, Delivery, Duty, Effect, Event, Input, Observed,
+    ProbeReport, RecoveryState, State,
 };
-use poc_types::domain::{L1Position, RegionId, ReplayIndex, ReplayKind, ReplayPosition};
+use poc_types::domain::{Cid, L1Position, RegionId, ReplayIndex, ReplayKind, ReplayPosition};
 use probe::{Reachability, ReplyResult};
 use request::{Inclusion, Payload, PreparedTx, Stage};
 use sha2::{Digest, Sha256};
@@ -206,16 +206,12 @@ fn authentic_rounds_obey_inclusive_cutoff_and_reachability() {
     assert_eq!(expired.probe_log[0].state, Reachability::Unknown);
 }
 
-#[test]
-fn prepared_transaction_is_stable_across_unknown_and_reorg() {
-    let public = config();
-    let cfg = params(&public);
-    let mut state = State::new(RUN, PROFILE);
-    let payload = eligible(&mut state, &cfg);
+fn submit_force(state: &mut State, cfg: &Config<'_>) -> (PreparedTx, governance::Step) {
+    let payload = eligible(state, cfg);
     for (seq, signer) in [(11, 0), (12, 1)] {
         let row = step(
-            &mut state,
-            &cfg,
+            state,
+            cfg,
             seq,
             14_010_000,
             Some(signer),
@@ -234,8 +230,8 @@ fn prepared_transaction_is_stable_across_unknown_and_reorg() {
         signers: [0, 1],
     };
     let sent = step(
-        &mut state,
-        &cfg,
+        state,
+        cfg,
         13,
         14_020_000,
         None,
@@ -245,6 +241,15 @@ fn prepared_transaction_is_stable_across_unknown_and_reorg() {
         },
     );
     assert!(matches!(&sent.actions[..], [Effect::Submit { tx: prepared, .. }] if prepared == &tx));
+    (tx, sent)
+}
+
+#[test]
+fn prepared_transaction_is_stable_across_unknown_and_reorg() {
+    let public = config();
+    let cfg = params(&public);
+    let mut state = State::new(RUN, PROFILE);
+    let (tx, sent) = submit_force(&mut state, &cfg);
     let unknown = step(
         &mut state,
         &cfg,
@@ -333,6 +338,180 @@ fn prepared_transaction_is_stable_across_unknown_and_reorg() {
         },
     );
     assert!(state.requests.stopped);
+}
+
+#[test]
+fn finalized_force_resolution_at_expire_boundary() {
+    let public = config();
+    let l1 = L1Position {
+        block: 16,
+        tx: 0,
+        log: 1,
+    };
+    // The finalized receipt determines activation, even when inclusion was later
+    // than the prediction used by the original submission budget.
+    let inclusion = Inclusion {
+        hash: HEAD,
+        block_hash: RUN,
+        block: l1.block,
+        tx: l1.tx,
+        timestamp_s: 32,
+        succeeded: true,
+        control: Some(l1),
+    };
+    let force = ReplayPosition {
+        key_us: 42 * SECOND,
+        kind: ReplayKind::Force,
+        index: ReplayIndex::L1(l1),
+    };
+    let cid = Cid::new(HEAD);
+    let next = Duty::Next {
+        cid,
+        region: RegionId::new(1).unwrap(),
+        h_min: 36,
+        h_max: 45,
+        assignment_key_us: force.key_us,
+    };
+    for expiry_us in [30 * SECOND + 1, 30 * SECOND, 30 * SECOND - 1] {
+        let cfg = Config {
+            expiry_us,
+            ..params(&public)
+        };
+        let expire = ReplayPosition {
+            key_us: 12 * SECOND + expiry_us,
+            kind: ReplayKind::Expire,
+            index: ReplayIndex::Height(2),
+        };
+        let mut state = State::new(RUN, PROFILE);
+        submit_force(&mut state, &cfg);
+        let payload = state.requests.active().unwrap().payload;
+        let id = payload.request_id;
+        let finalized = step(
+            &mut state,
+            &cfg,
+            14,
+            33 * SECOND,
+            None,
+            Input::Receipt {
+                request_id: id,
+                inclusion,
+                finalized: true,
+            },
+        );
+        assert_eq!(finalized.reason, None);
+        assert_eq!(
+            state.requests.history[&id].stage,
+            Stage::Finalized(inclusion)
+        );
+
+        // These are public-reader fixture cuts. They carry the same G head and
+        // no G append. The governance reducer consumes the supplied duty and pc.
+        let tick = 44 * SECOND;
+        let observe = |state: &mut State, seq, branch, at: &ReplayPosition, duty| {
+            let (mut shared, mut resolved) =
+                observation_parts(seq, tick, 0, 10, force.key_us + 2, tick + SECOND);
+            shared.l1_verified.as_mut().unwrap().block.height = l1.block + 1;
+            shared.l1_advertised = shared.l1_verified.clone();
+            shared.replay_pc = Some(at.clone());
+            shared.branch = branch;
+            shared.cid = match duty {
+                Duty::Next { cid, .. } => Some(cid),
+                _ => None,
+            };
+            shared.g_head_ref = reference("unchanged-g-head", HEAD.as_bytes());
+            resolved.duty = duty;
+            resolved.on_chain_request = id;
+            resolved.on_chain_seq = payload.control_seq;
+            let row = state
+                .step(
+                    &cfg,
+                    &FixtureAuthority,
+                    Event::observation(shared, resolved).unwrap(),
+                )
+                .unwrap();
+            assert_eq!(row.reason, None);
+            let monitor = state.recovery.get(&id);
+            println!(
+                "cut={at:?} branch={branch} duty={duty:?} fixture_g={HEAD:?} monitor={monitor:?}"
+            );
+            assert!(!matches!(monitor, Some(RecoveryState::Recovered(_))));
+        };
+        let resolution = |applied| Input::Resolution {
+            request_id: id,
+            at: force.clone(),
+            applied,
+        };
+        let activation = Activation {
+            branch: 1,
+            cid: Some(cid),
+            deadline_us: expire.key_us,
+        };
+        if expire.key_us < force.key_us {
+            observe(&mut state, 15, 0, &expire, Duty::Halt);
+            let forged = step(
+                &mut state,
+                &cfg,
+                16,
+                tick,
+                None,
+                resolution(Some(activation)),
+            );
+            assert_eq!(forged.reason.as_deref(), Some("WRONG_APPLIED_DUTY"));
+            assert_eq!(state.requests.active, Some(id));
+            assert_eq!(
+                state.requests.history[&id].stage,
+                Stage::Finalized(inclusion)
+            );
+            let noop = step(&mut state, &cfg, 17, tick, None, resolution(None));
+            assert_eq!(noop.reason, None);
+            assert_eq!(
+                state.requests.history[&id].stage,
+                Stage::Noop(force.clone())
+            );
+            assert!(state.recovery.get(&id).is_none());
+            println!(
+                "d={} at={force:?} stage={:?} active={:?} forged={:?}",
+                expire.key_us,
+                state.requests.history[&id].stage,
+                state.requests.active,
+                forged.reason
+            );
+        } else {
+            let activated = step(
+                &mut state,
+                &cfg,
+                15,
+                tick,
+                None,
+                resolution(Some(activation)),
+            );
+            assert_eq!(activated.reason, None, "at={force:?} expire={expire:?}");
+            assert_eq!(
+                state.requests.history[&id].stage,
+                Stage::Applied(force.clone())
+            );
+            assert_eq!(
+                state.recovery.get(&id),
+                Some(&RecoveryState::Waiting {
+                    branch: 1,
+                    cid,
+                    deadline_us: expire.key_us
+                })
+            );
+            println!(
+                "d={} at={force:?} stage={:?} active={:?} monitor={:?}",
+                expire.key_us,
+                state.requests.history[&id].stage,
+                state.requests.active,
+                state.recovery.get(&id)
+            );
+            observe(&mut state, 16, 1, &force, next);
+            if expire.key_us == force.key_us {
+                observe(&mut state, 17, 1, &expire, Duty::Halt);
+            }
+        }
+        assert!(state.requests.active().is_none());
+    }
 }
 
 #[test]
