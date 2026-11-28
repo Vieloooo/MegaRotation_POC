@@ -117,6 +117,10 @@ impl G1Delivery {
         }
     }
 
+    pub(crate) fn reserved_terms(&self) -> Option<LegacyTerms> {
+        self.delivery.reserved_terms()
+    }
+
     pub(crate) fn prepare(
         &mut self,
         event_seq: u64,
