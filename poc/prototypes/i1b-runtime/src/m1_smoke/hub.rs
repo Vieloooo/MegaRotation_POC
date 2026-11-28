@@ -52,6 +52,57 @@ struct Regional {
     bodies: BTreeMap<u64, PhysicalBlock>,
 }
 
+impl Regional {
+    fn finalized_chain(
+        &self,
+        selected: &Descriptor,
+        minimum: u64,
+    ) -> M1Result<Option<(Vec<PhysicalBlock>, &p::ProofObserved)>> {
+        let window = &selected.plan.window;
+        if minimum > window.h_max {
+            return Ok(None);
+        }
+        let bodies_by_digest = self
+            .bodies
+            .values()
+            .map(|body| Ok((body.digest()?, body)))
+            .collect::<M1Result<BTreeMap<_, _>>>()?;
+        let anchor = selected.anchor.block.block_id;
+        'tip: for (&height, body) in self.bodies.range(minimum..=window.h_max) {
+            let Some(proof) = self.proofs.get(body.digest()?.as_bytes()) else {
+                continue;
+            };
+            let mut cursor = body;
+            let mut chain = Vec::new();
+            check(
+                body.metadata.height == height,
+                "inconsistent regional height index",
+            )?;
+            loop {
+                check(
+                    (window.h_min..=window.h_max).contains(&cursor.metadata.height),
+                    "regional body outside selected window",
+                )?;
+                chain.push(cursor.clone());
+                if cursor.parent == anchor {
+                    break;
+                }
+                let Some(parent) = bodies_by_digest.get(&cursor.parent) else {
+                    continue 'tip;
+                };
+                check(
+                    parent.metadata.height < cursor.metadata.height,
+                    "regional ancestry must strictly increase in height",
+                )?;
+                cursor = parent;
+            }
+            chain.reverse();
+            return Ok(Some((chain, proof)));
+        }
+        Ok(None)
+    }
+}
+
 struct Worker {
     pid: Pid,
     os_pid: u32,
@@ -1256,36 +1307,26 @@ impl Hub {
             _ if self.scenario.is_some() || self.resume || self.suite.is_some() => return Ok(()),
             _ => return Err(problem("M1 expected an assigned session")),
         };
-        let height = (self.public.replay.public_state().entries.len() as u64 + 1)
+        let minimum = (self.public.replay.public_state().entries.len() as u64 + 1)
             .max(selected.plan.window.h_min);
         let worker = &self.workers[node as usize];
-        let Some(body) = worker.regional.bodies.get(&height) else {
+        let Some(cfg) = &worker.config else {
             return Ok(());
         };
-        let digest = body.digest()?;
-        let Some(proof) = worker.regional.proofs.get(digest.as_bytes()) else {
-            return Ok(());
-        };
-        let cfg = self.cfg(node)?;
         if selected.cid.as_bytes() != &cfg.cid {
             return Ok(());
         }
+        let Some((chain, proof)) = worker.regional.finalized_chain(&selected, minimum)? else {
+            return Ok(());
+        };
+        let body = chain.last().expect("finalized regional tip");
+        let height = body.metadata.height;
         check(
             self.public
                 .finality
                 .check(&selected, body, &proof.finalization_bytes),
             "real Final failed historical context verification",
         )?;
-        let chain = (selected.plan.window.h_min..=height)
-            .map(|height| {
-                worker
-                    .regional
-                    .bodies
-                    .get(&height)
-                    .cloned()
-                    .ok_or_else(|| problem("missing complete regional chain"))
-            })
-            .collect::<M1Result<Vec<_>>>()?;
         let result = self
             .public
             .result(selected, chain, proof.finalization_bytes.clone())?;
@@ -3265,4 +3306,48 @@ fn require_lifecycle(ack: &p::Ack, cid: Cid, event: &str) -> M1Result<()> {
     check(ack.effects.iter().filter(|effect| matches!(&effect.kind,
         Some(effect::Kind::Lifecycle(value)) if value.cid == cid.as_bytes() && value.event == event
     )).count() == 1, format!("missing committed {event} lifecycle effect"))
+}
+
+#[cfg(test)]
+mod g4_tests {
+    use super::*;
+    use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
+    use commonware_codec::Encode;
+
+    #[test]
+    fn g4_publication_selects_actual_finalized_tip_and_sparse_digest_path() {
+        let (inputs, config, mut material) = late_material();
+        material.refresh(28 * SECOND).unwrap();
+        let first = build_at(&material, &[], 14);
+        let second = build_at(&material, std::slice::from_ref(&first), 17);
+        let selected = &material.descriptor;
+        let proof = |body: &PhysicalBlock, view| p::ProofObserved {
+            cid: config.cid.to_vec(),
+            epoch: 1,
+            view,
+            payload_digest: body.digest().unwrap().into_bytes().to_vec(),
+            finalization_bytes: final_for(&config, body, view).encode().to_vec(),
+        };
+        let mut regional = Regional::default();
+        let second_digest = second.digest().unwrap().into_bytes();
+        regional.proofs.insert(second_digest, proof(&second, 2));
+        regional.bodies.insert(17, second.clone());
+        assert!(regional.finalized_chain(selected, 11).unwrap().is_none());
+        regional.bodies.insert(14, first.clone());
+        let (chain, proof_second) = regional.finalized_chain(selected, 11).unwrap().unwrap();
+        assert_eq!(chain, vec![first.clone(), second.clone()]);
+        assert!(NativeFinality(inputs.plans().unwrap()).check(
+            selected,
+            &second,
+            &proof_second.finalization_bytes
+        ));
+
+        let first_digest = first.digest().unwrap().into_bytes();
+        regional.proofs.insert(first_digest, proof(&first, 1));
+        let (chain, _) = regional.finalized_chain(selected, 11).unwrap().unwrap();
+        assert_eq!(chain, vec![first.clone()]);
+        let (chain, _) = regional.finalized_chain(selected, 15).unwrap().unwrap();
+        assert_eq!(chain, vec![first, second]);
+        assert!(regional.finalized_chain(selected, 21).unwrap().is_none());
+    }
 }

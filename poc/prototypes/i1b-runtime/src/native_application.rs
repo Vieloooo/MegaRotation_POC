@@ -186,6 +186,7 @@ struct Pending {
     target: Target,
     complete: oneshot::Sender<Option<Block>>,
     due: Option<u64>,
+    frozen_build: Option<Block>,
     recovery_claim: Option<(
         Arc<dyn recovery_hooks::RecoveryStore>,
         recovery_hooks::RecordToken,
@@ -202,6 +203,11 @@ enum Availability {
     Pending(Id),
     Invalid,
     Ready(Block),
+}
+
+enum AncestryIssue {
+    Missing(Id),
+    Invalid,
 }
 
 pub(crate) struct Archive {
@@ -223,7 +229,6 @@ pub(crate) struct Archive {
     normal: Option<ReadyMaterial>,
     local_now: Option<i64>,
     first_received: BTreeMap<(u64, Id), i64>,
-    start_height: u64,
 }
 
 impl Archive {
@@ -247,14 +252,10 @@ impl Archive {
             normal: None,
             local_now: None,
             first_received: BTreeMap::new(),
-            start_height: 1,
         }
     }
     pub fn prepare_normal(&mut self, material: ReadyMaterial) {
-        self.start_height = material.descriptor.plan.window.h_min;
-        // The delivery cursor covers physical proposals in this window. The
-        // digest cursor remains the real anchor until the first physical Final.
-        self.height = self.start_height - 1;
+        self.height = material.execution.anchor.block.height;
         self.normal = Some(material);
     }
 
@@ -282,20 +283,71 @@ impl Archive {
         }
     }
 
-    fn physical_ancestry(&self, mut digest: Id) -> Result<Vec<PhysicalBlock>> {
+    fn physical_ancestry(
+        &self,
+        normal: &ReadyMaterial,
+        mut digest: Id,
+    ) -> std::result::Result<Vec<PhysicalBlock>, AncestryIssue> {
         let mut chain = Vec::new();
+        let window = &normal.descriptor.plan.window;
+        let mut child_height = None;
         while digest != self.config.genesis {
             let block = self
                 .blocks
                 .get(&digest)
-                .ok_or(Error("M1 ancestry body unavailable"))?;
-            chain.push(
-                PhysicalBlock::decode(&block.bytes).map_err(crate::m1_smoke::profile::domain)?,
-            );
+                .ok_or(AncestryIssue::Missing(digest))?;
+            if block.digest != digest
+                || !(window.h_min..=window.h_max).contains(&block.height)
+                || child_height.is_some_and(|height| height <= block.height)
+                || (block.height == window.h_min && block.parent != self.config.genesis)
+            {
+                return Err(AncestryIssue::Invalid);
+            }
+            chain.push(PhysicalBlock::decode(&block.bytes).map_err(|_| AncestryIssue::Invalid)?);
+            child_height = Some(block.height);
             digest = block.parent;
         }
         chain.reverse();
         Ok(chain)
+    }
+
+    fn normal_build(&self, normal: &ReadyMaterial, parent: Id) -> Availability {
+        let Some(now) = self.local_now else {
+            return Availability::Wait;
+        };
+        if !self.active || now >= self.config.base.stop {
+            return Availability::Invalid;
+        }
+        let window = &normal.descriptor.plan.window;
+        let Some(height) = normal.slot(now) else {
+            return Availability::Wait;
+        };
+        if height > window.h_max {
+            return Availability::Invalid;
+        }
+        let ancestry = match self.physical_ancestry(normal, parent) {
+            Ok(chain) => chain,
+            Err(AncestryIssue::Missing(missing)) => return Availability::Pending(missing),
+            Err(AncestryIssue::Invalid) => return Availability::Invalid,
+        };
+        let parent_height = ancestry
+            .last()
+            .map_or(normal.execution.anchor.block.height, |block| {
+                block.metadata.height
+            });
+        if parent_height >= window.h_max {
+            return Availability::Invalid;
+        }
+        if height < window.h_min.max(parent_height + 1) {
+            return Availability::Wait;
+        }
+        match normal.build(&ancestry, Hash32::new(parent), height) {
+            InputStatus::Ready(physical) => {
+                Availability::Ready(Block::from_physical(&physical).expect("canonical M1 build"))
+            }
+            InputStatus::Wait(_) => Availability::Wait,
+            InputStatus::Reject(_) => Availability::Invalid,
+        }
     }
 
     fn decision(&self, pending: &Pending) -> Availability {
@@ -364,8 +416,11 @@ impl Archive {
     fn availability(&self, target: &Target) -> Availability {
         match target {
             Target::Build { parent, .. } => {
+                if let Some(normal) = &self.normal {
+                    return self.normal_build(normal, *parent);
+                }
                 let parent_height = if *parent == self.config.genesis {
-                    self.start_height - 1
+                    0
                 } else {
                     match self.ancestry(*parent) {
                         Availability::Ready(b) => b.height,
@@ -375,37 +430,22 @@ impl Archive {
                 if parent_height >= self.config.base.height_limit {
                     return Availability::Invalid;
                 }
-                if let Some(normal) = &self.normal {
-                    let height = parent_height + 1;
-                    let timestamp = normal.timestamp(height).expect("M1 bounded height") as i64;
-                    let Some(now) = self.local_now else {
-                        return Availability::Wait;
-                    };
-                    if now < timestamp {
-                        return Availability::Wait;
-                    }
-                    if now >= self.config.base.stop
-                        || now >= normal.timestamp(height + 1).expect("M1 bounded height") as i64
-                    {
-                        return Availability::Invalid;
-                    }
-                    let ancestry = self
-                        .physical_ancestry(*parent)
-                        .expect("available M1 parent chain");
-                    return match normal.build(&ancestry, Hash32::new(*parent), height) {
-                        InputStatus::Ready(physical) => Availability::Ready(
-                            Block::from_physical(&physical).expect("canonical M1 build"),
-                        ),
-                        InputStatus::Wait(_) => Availability::Wait,
-                        InputStatus::Reject(_) => Availability::Invalid,
-                    };
-                }
                 Availability::Ready(Block::new(self.config.cid, parent_height + 1, *parent))
             }
-            Target::Verify { digest, parent, .. } => match self.ancestry(*digest) {
-                Availability::Ready(block) if block.parent != *parent => Availability::Invalid,
-                other => other,
-            },
+            Target::Verify { digest, parent, .. } => {
+                if self.normal.is_some()
+                    && self
+                        .blocks
+                        .get(digest)
+                        .is_some_and(|block| block.parent != *parent)
+                {
+                    return Availability::Invalid;
+                }
+                match self.ancestry(*digest) {
+                    Availability::Ready(block) if block.parent != *parent => Availability::Invalid,
+                    other => other,
+                }
+            }
             Target::Certify { digest } => self.ancestry(*digest),
         }
     }
@@ -413,21 +453,23 @@ impl Archive {
         let Some(tip) = self.blocks.get(&digest) else {
             return Availability::Pending(digest);
         };
+        if let Some(normal) = &self.normal {
+            let chain = match self.physical_ancestry(normal, digest) {
+                Ok(chain) => chain,
+                Err(AncestryIssue::Missing(missing)) => return Availability::Pending(missing),
+                Err(AncestryIssue::Invalid) => return Availability::Invalid,
+            };
+            return match normal.execution(&chain) {
+                InputStatus::Ready(_) => Availability::Ready(tip.clone()),
+                InputStatus::Wait(_) => Availability::Wait,
+                InputStatus::Reject(_) => Availability::Invalid,
+            };
+        }
         let mut cursor = tip;
         loop {
-            if cursor.height == self.start_height {
+            if cursor.height == 1 {
                 if cursor.parent != self.config.genesis {
                     return Availability::Invalid;
-                }
-                if let Some(normal) = &self.normal {
-                    let chain = self
-                        .physical_ancestry(digest)
-                        .expect("connected M1 ancestry");
-                    return match normal.execution(&chain) {
-                        InputStatus::Ready(_) => Availability::Ready(tip.clone()),
-                        InputStatus::Wait(_) => Availability::Wait,
-                        InputStatus::Reject(_) => Availability::Invalid,
-                    };
                 }
                 return Availability::Ready(tip.clone());
             }
@@ -495,6 +537,7 @@ impl Archive {
                         target,
                         complete,
                         due: None,
+                        frozen_build: None,
                         recovery_claim: None,
                     }
                 )
@@ -523,12 +566,17 @@ impl Archive {
                 let p = self.pending.remove(&id).unwrap();
                 self.discarded(p, "abandoned_consumer");
             } else if p.due.is_none() {
-                let (body_digest, body_parent) = match self.decision(p) {
+                let body = match self.decision(p) {
                     Availability::Pending(_) | Availability::Wait => continue,
-                    Availability::Ready(block) => (Some(block.digest), Some(block.parent)),
-                    Availability::Invalid => (None, None),
+                    Availability::Ready(block) => Some(block),
+                    Availability::Invalid => None,
                 };
+                let body_digest = body.as_ref().map(|block| block.digest);
+                let body_parent = body.as_ref().map(|block| block.parent);
                 let p = self.pending.get_mut(&id).unwrap();
+                if self.normal.is_some() && matches!(p.target, Target::Build { .. }) {
+                    p.frozen_build = body;
+                }
                 let due = self
                     .tick
                     .checked_add(self.config.base.work_us)
@@ -590,11 +638,24 @@ impl Archive {
             self.discarded(p, "inactive_or_abandoned");
             return Ok(());
         }
-        let value = match self.decision(&p) {
-            Availability::Ready(block) => Some(block),
-            Availability::Invalid => None,
-            Availability::Pending(_) | Availability::Wait => {
-                return Err(Error("ready work lost required input"));
+        let value = if self.normal.is_some() && matches!(p.target, Target::Build { .. }) {
+            // The body belongs to the slot at WorkStarted. Clock safety and
+            // stop still apply at completion, even when the slot has changed.
+            if self
+                .local_now
+                .is_some_and(|now| now < self.config.base.stop)
+            {
+                p.frozen_build
+            } else {
+                None
+            }
+        } else {
+            match self.decision(&p) {
+                Availability::Ready(block) => Some(block),
+                Availability::Invalid => None,
+                Availability::Pending(_) | Availability::Wait => {
+                    return Err(Error("ready work lost required input"));
+                }
             }
         };
         let native_parent_view = value.as_ref().and_then(|body| {
@@ -673,9 +734,9 @@ impl Archive {
         self.deliver_ready();
     }
     fn deliver_ready(&mut self) {
-        // A verified finalization proves its contiguous validated ancestry.
+        // A verified finalization releases only its actual validated bodies.
         let proofs: Vec<_> = self.proof.keys().copied().collect();
-        for tip in proofs {
+        'proof: for tip in proofs {
             let Availability::Ready(mut current) = self.ancestry(tip) else {
                 continue;
             };
@@ -683,15 +744,18 @@ impl Archive {
                 continue;
             }
             let mut chain = vec![];
-            while current.height > self.height {
+            loop {
                 chain.push(current.clone());
-                if current.height == self.height + 1 {
+                if current.parent == self.delivered {
                     break;
                 }
-                current = self.blocks[&current.parent].clone();
-            }
-            if current.parent != self.delivered {
-                continue;
+                let Some(parent) = self.blocks.get(&current.parent) else {
+                    continue 'proof;
+                };
+                if parent.height <= self.height {
+                    continue 'proof;
+                }
+                current = parent.clone();
             }
             for block in chain.into_iter().rev() {
                 self.height = block.height;
@@ -719,6 +783,10 @@ impl Archive {
     pub fn body_requests(&mut self, tick: u64) -> Vec<(Id, u64, Vec<u8>)> {
         let mut needed = BTreeSet::new();
         for p in self.pending.values() {
+            if self.normal.is_some() && p.due.is_some() && matches!(p.target, Target::Build { .. })
+            {
+                continue;
+            }
             if let Availability::Pending(d) = self.availability(&p.target) {
                 needed.insert(d);
             }
@@ -753,6 +821,223 @@ impl Archive {
                 (digest, id, request.encode_to_vec())
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod g4_tests {
+    use super::*;
+    use crate::m1_smoke::profile::{
+        NativeFinality,
+        g4_test_support::{build_at, final_for, late_material},
+    };
+    use commonware_consensus::types::{Epoch, View};
+    use poc_types::domain::{FinalVerifier, InputError};
+
+    fn round(view: u64) -> Round {
+        Round::new(Epoch::new(1), View::new(view))
+    }
+
+    #[test]
+    fn g4_build_freezes_work_started_body_across_slots_and_checks_clock_stop() {
+        let (_, config, material) = late_material();
+        let anchor = config.genesis;
+        let expected = Block::from_physical(&build_at(&material, &[], 14)).unwrap();
+        let mut archive = Archive::new(Arc::new(config));
+        archive.prepare_normal(material);
+        archive.active = true;
+        archive.tick = 24_995_500;
+        archive.normal_clock(Some(24_999_000)).unwrap();
+        let (send, mut receive) = oneshot::channel();
+        let binding = archive.queue(
+            0,
+            WorkKind::Propose,
+            round(1),
+            Target::Build {
+                parent: anchor,
+                view: 0,
+            },
+            send,
+        );
+        assert!(archive.events.iter().any(|event| matches!(
+            event, AppAudit::WorkStarted { binding: started, body_digest: Some(digest), body_parent: Some(parent), .. }
+            if started.work == binding.work && *digest == expected.digest && *parent == anchor
+        )));
+        archive.tick += binding.work.duration_us;
+        archive.normal_clock(Some(25_004_000)).unwrap();
+        archive.complete(&binding.work).unwrap();
+        let completed = receive.try_recv().unwrap().unwrap();
+        assert_eq!(completed.height, 14);
+        assert_eq!(completed.bytes, expected.bytes);
+        assert_eq!(completed.digest, expected.digest);
+
+        for (view, start, finish) in [
+            (2, 27_000_000, None),
+            (
+                3,
+                archive.config.base.stop - 2_000,
+                Some(archive.config.base.stop),
+            ),
+        ] {
+            archive.tick = start as u64;
+            archive.normal_clock(Some(start)).unwrap();
+            let (send, mut receive) = oneshot::channel();
+            let binding = archive.queue(
+                0,
+                WorkKind::Propose,
+                round(view),
+                Target::Build {
+                    parent: anchor,
+                    view: 0,
+                },
+                send,
+            );
+            assert!(
+                archive.pending[&binding.identity(archive.config.cid)]
+                    .frozen_build
+                    .is_some()
+            );
+            archive.tick += binding.work.duration_us;
+            archive.normal_clock(finish).unwrap();
+            archive.complete(&binding.work).unwrap();
+            assert!(receive.try_recv().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn g4_accept_reuses_first_received_and_waits_for_not_before() {
+        let (_, config, material) = late_material();
+        let physical = build_at(&material, &[], 14);
+        let mut archive = Archive::new(Arc::new(config));
+        archive.prepare_normal(material);
+        archive.active = true;
+        archive.tick = 24_000_000;
+        let candidate = archive
+            .accept_block(&physical.encode_checked().unwrap())
+            .unwrap();
+
+        archive.normal_clock(Some(23_997_999)).unwrap();
+        archive.note_proposal(2, candidate);
+        archive.normal_clock(Some(23_998_000)).unwrap();
+        archive.note_proposal(3, candidate);
+        let verify = |archive: &mut Archive, view| {
+            let (send, receive) = oneshot::channel();
+            let binding = archive.queue(
+                0,
+                WorkKind::Verify,
+                round(view),
+                Target::Verify {
+                    digest: candidate,
+                    parent: physical.parent.into_bytes(),
+                    view: 0,
+                },
+                send,
+            );
+            (binding, receive)
+        };
+        let (early, mut rejected) = verify(&mut archive, 2);
+        let (valid, mut received) = verify(&mut archive, 3);
+        assert!(
+            archive.pending[&valid.identity(archive.config.cid)]
+                .due
+                .is_none()
+        );
+        archive.normal_clock(Some(24_000_000)).unwrap();
+        archive.note_proposal(2, candidate);
+        archive.start_ready();
+        assert_eq!(archive.first_received[&(2, candidate)], 23_997_999);
+        assert_eq!(archive.first_received[&(3, candidate)], 23_998_000);
+        archive.tick += early.work.duration_us;
+        archive.complete(&early.work).unwrap();
+        archive.complete(&valid.work).unwrap();
+        assert!(rejected.try_recv().unwrap().is_none());
+        assert_eq!(received.try_recv().unwrap().unwrap().digest, candidate);
+
+        archive.normal_clock(Some(24_500_000)).unwrap();
+        assert!(matches!(
+            archive.availability(&Target::Build {
+                parent: candidate,
+                view: 3
+            }),
+            Availability::Wait
+        ));
+
+        archive.tick = 25_200_000;
+        archive.normal_clock(Some(25_200_000)).unwrap();
+        archive.note_proposal(4, candidate);
+        let (late, mut rejected) = verify(&mut archive, 4);
+        archive.tick += late.work.duration_us;
+        archive.complete(&late.work).unwrap();
+        assert!(rejected.try_recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn g4_final_waits_for_actual_sparse_parent_and_delivers_once() {
+        let (inputs, config, mut material) = late_material();
+        material.refresh(28_000_000).unwrap();
+        let first = build_at(&material, &[], 14);
+        let second = build_at(&material, std::slice::from_ref(&first), 17);
+        let tip = second.digest().unwrap().into_bytes();
+        let parent = first.digest().unwrap().into_bytes();
+        let finalization = final_for(&config, &second, 2);
+        assert!(NativeFinality(inputs.plans().unwrap()).check(
+            &material.descriptor,
+            &second,
+            finalization.encode().as_ref(),
+        ));
+        let mut archive = Archive::new(Arc::new(config));
+        archive.prepare_normal(material);
+        archive.proof(RawCertificate::Finalization(finalization.clone()));
+        assert!(archive.proof.contains_key(&tip));
+        archive
+            .accept_block(&second.encode_checked().unwrap())
+            .unwrap();
+        assert!(matches!(archive.ancestry(tip), Availability::Pending(id) if id == parent));
+        assert!(matches!(
+            archive.availability(&Target::Verify {
+                digest: tip,
+                parent: [4; 32],
+                view: 0
+            }),
+            Availability::Invalid
+        ));
+        let delivered = |archive: &Archive| {
+            archive
+                .effects
+                .iter()
+                .filter_map(|effect| match &effect.kind {
+                    Some(effect::Kind::Delivered(body)) => Some(body.height),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(delivered(&archive).is_empty());
+        let mut wrong = first.clone();
+        wrong.pre_state_root = Hash32::new([8; 32]);
+        let wrong_parent = archive
+            .accept_block(&wrong.encode_checked().unwrap())
+            .unwrap();
+        assert!(matches!(
+            archive.ancestry(wrong_parent),
+            Availability::Invalid
+        ));
+        assert!(delivered(&archive).is_empty());
+        archive
+            .accept_block(&first.encode_checked().unwrap())
+            .unwrap();
+        assert_eq!(delivered(&archive), vec![14, 17]);
+        assert_eq!(archive.delivered, tip);
+        archive
+            .accept_block(&second.encode_checked().unwrap())
+            .unwrap();
+        archive.proof(RawCertificate::Finalization(finalization));
+        assert_eq!(delivered(&archive), vec![14, 17]);
+
+        let material = archive.normal.as_ref().unwrap();
+        assert!(matches!(
+            material.build(&[first, second], Hash32::new(tip), 16),
+            InputStatus::Reject(InputError::Conflict)
+        ));
     }
 }
 
@@ -1198,6 +1483,7 @@ impl recovery_hooks::RecoveryReconnector<Digest, PublicKey> for App {
                     target,
                     complete,
                     due: None,
+                    frozen_build: None,
                     recovery_claim: Some(recovery.clone()),
                 },
             );

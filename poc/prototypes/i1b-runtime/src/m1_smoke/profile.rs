@@ -15,8 +15,9 @@ use commonware_cryptography::{
 use commonware_parallel::Sequential;
 use poc_authorization::{HistoricalPlan, POP_NAMESPACE, PlanOutcome, StaticScheduleProvider, ValidatedRegistry};
 use poc_core::{
+    execution::{ExecutionError, apply_with_byte_limit},
     fixture::{DepProvider, CheckedSetup, check_setup, reg_a_l1_fixture},
-    merge::{initial_padding, merge},
+    merge::merge,
     metadata::{MetadataProvider as _, RegionalMetadata, l2_timestamp_us},
 };
 use poc_types::domain::*;
@@ -453,6 +454,18 @@ impl ReadyMaterial {
         l2_timestamp_us(&self.inputs.config, height).map_err(domain)
     }
 
+    pub fn slot(&self, local_us: i64) -> Option<u64> {
+        let config = &self.inputs.config;
+        let elapsed = u64::try_from(local_us)
+            .ok()?
+            .checked_sub(config.genesis.timestamp_us)?;
+        config
+            .genesis
+            .block
+            .height
+            .checked_add(elapsed.checked_div(config.l2_slot_us)?)
+    }
+
     pub fn execution(&self, chain: &[PhysicalBlock]) -> InputStatus<ExecutionState> {
         let metadata = RegionalMetadata::new(&self.inputs.config, &self.l1)
             .expect("checked M1 metadata configuration");
@@ -481,38 +494,75 @@ impl ReadyMaterial {
         parent: Hash32,
         height: u64,
     ) -> InputStatus<PhysicalBlock> {
-        let metadata = RegionalMetadata::new(&self.inputs.config, &self.l1)
-            .expect("checked M1 metadata configuration");
-        let next_state = if chain.is_empty()
-            && self.descriptor.plan.window.h_min > self.execution.anchor.block.height + 1
+        let window = &self.descriptor.plan.window;
+        let anchor = &self.execution.anchor;
+        if !(window.h_min..=window.h_max).contains(&height)
+            || height
+                .checked_sub(anchor.block.height)
+                .is_none_or(|span| span == 0 || span > MAX_FIXTURE_ROWS as u64)
         {
-            match initial_padding(
-                &self.execution,
-                &self.descriptor.plan.window,
-                &metadata,
-                self.setup.dep(),
-                &self.inputs.config,
-            ) {
-                InputStatus::Ready(output) => InputStatus::Ready(
-                    output.blocks.last().expect("nonempty initial padding").state.clone()
-                ),
-                InputStatus::Wait(wait) => InputStatus::Wait(wait),
-                InputStatus::Reject(error) => InputStatus::Reject(error),
-            }
-        } else {
-            self.execution(chain)
+            return InputStatus::Reject(InputError::Conflict);
+        }
+        let expected_parent = match chain.last().map(PhysicalBlock::digest).transpose() {
+            Ok(Some(digest)) => digest,
+            Ok(None) => anchor.block.block_id,
+            Err(error) => return InputStatus::Reject(InputError::Malformed(error)),
         };
-        let state = match next_state {
+        if parent != expected_parent {
+            return InputStatus::Reject(InputError::Conflict);
+        }
+        let mut state = match self.execution(chain) {
             InputStatus::Ready(state) => state,
             InputStatus::Wait(wait) => return InputStatus::Wait(wait),
             InputStatus::Reject(error) => return InputStatus::Reject(error),
         };
-        let metadata = match metadata.at(&self.execution.anchor, height) {
-            InputStatus::Ready(value) => value,
-            InputStatus::Wait(wait) => return InputStatus::Wait(wait),
-            InputStatus::Reject(error) => return InputStatus::Reject(error),
+        if state.metadata.height >= height {
+            return InputStatus::Reject(InputError::Conflict);
+        }
+        let config = &self.inputs.config;
+        let metadata =
+            RegionalMetadata::new(config, &self.l1).expect("checked M1 metadata configuration");
+        // Execute the gap locally using the descriptor's anchor for every
+        // metadata lookup. Only the final physical body leaves the builder.
+        let mut next = state.metadata.height + 1;
+        let (metadata, after_dep) = loop {
+            let actual = match metadata.at(anchor, next) {
+                InputStatus::Ready(value) => value,
+                InputStatus::Wait(wait) => return InputStatus::Wait(wait),
+                InputStatus::Reject(error) => return InputStatus::Reject(error),
+            };
+            if actual.height != next
+                || self.timestamp(next) != Ok(actual.timestamp_us)
+                || !actual
+                    .origin
+                    .checked_sub(state.metadata.origin)
+                    .is_some_and(|delta| delta <= 1)
+            {
+                return InputStatus::Reject(InputError::Conflict);
+            }
+            let dep = match self.setup.dep().at(&actual) {
+                InputStatus::Ready(value) => value,
+                InputStatus::Wait(wait) => return InputStatus::Wait(wait),
+                InputStatus::Reject(error) => return InputStatus::Reject(error),
+            };
+            let applied =
+                match apply_with_byte_limit(&state, &actual, &dep, &[], config.byte_limit as usize)
+                {
+                    Ok(value) => value,
+                    Err(ExecutionError::Malformed(error)) => {
+                        return InputStatus::Reject(InputError::Malformed(error));
+                    }
+                    Err(ExecutionError::CreditOverflow { .. }) => {
+                        return InputStatus::Reject(InputError::Malformed(DomainError::Overflow));
+                    }
+                };
+            if next == height {
+                break (actual, applied.state);
+            }
+            state = applied.state;
+            next += 1;
         };
-        let Some(sender) = state.accounts.get(&1) else {
+        let Some(sender) = after_dep.accounts.get(&1) else {
             return InputStatus::Reject(InputError::InvalidSource);
         };
         let amount = 1 + (SEED + height) % 3;
@@ -540,6 +590,253 @@ impl PublicReferenceView for Reference<'_> {
         } else {
             InputStatus::Reject(InputError::InvalidSource)
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod g4_test_support {
+    use super::*;
+    use crate::native_config::Resolved;
+    use commonware_consensus::{
+        simplex::types::{Finalize, Proposal},
+        types::{Epoch, Round, View},
+    };
+    use commonware_utils::iter::NonEmpty;
+
+    pub(crate) fn final_for(
+        config: &Resolved,
+        block: &PhysicalBlock,
+        view: u64,
+    ) -> Finalization<NativeScheme, Digest> {
+        // Real certificate encoding and four fixture keys. The caller controls
+        // arrival order in the component test.
+        let proposal = Proposal::new(
+            Round::new(Epoch::new(1), View::new(view)),
+            View::new(view - 1),
+            Digest(block.digest().unwrap().into_bytes()),
+        );
+        let region = config.m1_region.unwrap();
+        let mut signers = (0..4).map(|member| {
+            let pid = Pid::new(region * 5 + member).unwrap();
+            config.signer(u32::from(member), fixture_key(pid)).unwrap()
+        });
+        let first = signers.next().unwrap();
+        let votes = NonEmpty::new(
+            Finalize::sign(&first, proposal.clone()).unwrap(),
+            signers.map(|signer| Finalize::sign(&signer, proposal.clone()).unwrap()),
+        );
+        Finalization::from_owned_finalizes(&first, votes, &Sequential).unwrap()
+    }
+
+    pub(crate) fn late_material() -> (PublicInputs, Resolved, ReadyMaterial) {
+        let inputs = PublicInputs::fixture().unwrap();
+        let plans = inputs.plans().unwrap();
+        let genesis = &inputs.genesis.anchor;
+        let descriptor = |cause, r, source_region, window, anchor: &Anchor| {
+            let PlanOutcome::Ready(plan) = plans.resolve(
+                &PlanInput {
+                    cause,
+                    session: SessionId { beta: 0, r },
+                    source_region,
+                    window,
+                    reference_block: genesis.block.clone(),
+                },
+                &Reference(genesis),
+            ) else {
+                panic!("fixture plan is not ready");
+            };
+            plans.descriptor(&plan, anchor).unwrap()
+        };
+        let a = descriptor(
+            BoundaryCause::Genesis,
+            0,
+            None,
+            Window {
+                h_min: 1,
+                h_max: 10,
+            },
+            genesis,
+        );
+        let first = ReadyMaterial::prepare(
+            inputs.clone(),
+            &Install {
+                descriptor: a.clone(),
+                execution: inputs.genesis.clone(),
+                history: vec![],
+                prepared_at_us: 13 * SECOND,
+                projected_l1_lag_us: None,
+                plan_basis: None,
+                resume_cut: None,
+                resume_cut_digest: None,
+            },
+            Pid::new(0).unwrap(),
+        )
+        .unwrap();
+        let h1 = build_at(&first, &[], 1);
+        let metadata = RegionalMetadata::new(&inputs.config, &first.l1).unwrap();
+        let InputStatus::Ready(expansion) = merge(
+            &inputs.genesis,
+            std::slice::from_ref(&h1),
+            &a.plan.window,
+            &metadata,
+            first.setup.dep(),
+            &inputs.config,
+        ) else {
+            panic!("fixture h1 did not execute");
+        };
+        let final_proof = final_for(&Resolved::normal(&plans, &a).unwrap(), &h1, 1)
+            .encode()
+            .to_vec();
+        let anchor = Anchor {
+            block: BlockRef {
+                block_id: h1.digest().unwrap(),
+                height: 1,
+                origin: h1.metadata.origin,
+            },
+            timestamp_us: h1.metadata.timestamp_us,
+        };
+        let b = descriptor(
+            BoundaryCause::Handoff,
+            1,
+            Some(a.plan.region),
+            Window {
+                h_min: 11,
+                h_max: 20,
+            },
+            &anchor,
+        );
+        let config = Resolved::normal(&plans, &b).unwrap();
+        let material = ReadyMaterial::prepare_with_history(
+            inputs.clone(),
+            &Install {
+                descriptor: b,
+                execution: ExecutionAnchor {
+                    anchor,
+                    native_hash: expansion.blocks[0].native_hash,
+                    state: expansion.blocks[0].state.clone(),
+                },
+                history: vec![AnchorStep {
+                    descriptor: a,
+                    chain: vec![h1],
+                    final_proof,
+                    plan_basis: None,
+                }],
+                prepared_at_us: 24 * SECOND,
+                projected_l1_lag_us: None,
+                plan_basis: None,
+                resume_cut: None,
+                resume_cut_digest: None,
+            },
+            Pid::new(5).unwrap(),
+            true,
+        )
+        .unwrap();
+        (inputs, config, material)
+    }
+
+    pub(crate) fn build_at(
+        material: &ReadyMaterial,
+        chain: &[PhysicalBlock],
+        height: u64,
+    ) -> PhysicalBlock {
+        let parent = chain
+            .last()
+            .map_or(material.execution.anchor.block.block_id, |block| {
+                block.digest().unwrap()
+            });
+        match material.build(chain, parent, height) {
+            InputStatus::Ready(body) => body,
+            other => panic!("fixture block {height} is not ready: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn g4_sparse_build_executes_ordered_dep_and_validates_roots() {
+        let (inputs, _, mut material) = late_material();
+        material.refresh(28 * SECOND).unwrap();
+        assert_eq!(material.slot(24_500_000), Some(14));
+        let first = build_at(&material, &[], 14);
+        let second = build_at(&material, std::slice::from_ref(&first), 17);
+        assert_eq!(first.parent, material.execution.anchor.block.block_id);
+        assert_eq!(second.parent, first.digest().unwrap());
+        let chain = [first, second];
+        let metadata = RegionalMetadata::new(&inputs.config, &material.l1).unwrap();
+        let InputStatus::Ready(expansion) = merge(
+            &material.execution,
+            &chain,
+            &material.descriptor.plan.window,
+            &metadata,
+            material.setup.dep(),
+            &inputs.config,
+        ) else {
+            panic!("sparse chain failed independent Merge");
+        };
+        let mut state = material.execution.state.clone();
+        let mut native_parent = material.execution.native_hash;
+        for (height, row) in (2..=17).zip(&expansion.blocks) {
+            let InputStatus::Ready(actual) = metadata.at(&material.execution.anchor, height) else {
+                panic!("fixture metadata missing");
+            };
+            let dep = vec![
+                Attributes {
+                    metadata: actual.clone(),
+                }
+                .encode_raw(),
+                Credit {
+                    to: 2,
+                    amount: height,
+                }
+                .encode_raw(),
+            ];
+            let body = chain.iter().find(|body| body.metadata.height == height);
+            let ordinary = body.map_or(&[][..], |body| body.transactions.as_slice());
+            let pre_root = state.root().unwrap();
+            if let Some(body) = body {
+                assert_eq!(body.pre_state_root, pre_root);
+            }
+            let applied = apply_with_byte_limit(
+                &state,
+                &actual,
+                &dep,
+                ordinary,
+                inputs.config.byte_limit as usize,
+            )
+            .unwrap();
+            let expected = NativeBlock {
+                parent: native_parent,
+                metadata: actual,
+                dep,
+                kept: applied.kept,
+                post_state_root: applied.state.root().unwrap(),
+            };
+            assert_eq!(row.virtual_block.pre_state_root, pre_root);
+            assert_eq!(row.native_block, expected);
+            assert_eq!(row.state, applied.state);
+            assert_eq!(row.physical_digest, body.map(|body| body.digest().unwrap()));
+            assert_eq!(row.native_hash, expected.digest().unwrap());
+            state = applied.state;
+            native_parent = row.native_hash;
+        }
+        assert_eq!(expansion.blocks.len(), 16);
+        assert!(matches!(
+            material.build(&chain[..1], Hash32::new([7; 32]), 17),
+            InputStatus::Reject(InputError::Conflict)
+        ));
+
+        let mut wrong = chain.clone();
+        wrong[1].pre_state_root = Hash32::new([8; 32]);
+        assert!(matches!(material.execution(&wrong), InputStatus::Reject(_)));
+
+        // Alter one pinned deposit input while reusing the first physical
+        // subject. Setup refuses the wrong corpus; the subject must also
+        // fail execution even in a separately bound corpus.
+        let mut other = inputs;
+        other.dep.rows[14][0].amount += 1;
+        assert!(other.setup().is_err());
+        other.config.dep_fixture_hash = other.dep.digest().unwrap();
+        material.setup = other.setup().unwrap();
+        material.inputs = other;
+        assert!(matches!(material.execution(&chain), InputStatus::Reject(_)));
     }
 }
 
