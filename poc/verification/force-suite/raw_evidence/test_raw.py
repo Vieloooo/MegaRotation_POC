@@ -68,15 +68,22 @@ class P3Raw(unittest.TestCase):
     def test_native_lengths_digests_and_identity_head(self):
         with tempfile.TemporaryDirectory(prefix="fs04-p3-native-fixture-") as tmp:
             root = self.mutated("native", Path(tmp) / "archive")
-            for path, offset, error in (("root-step", 15, "length/complement"), ("root-step", 4293, "framed SHA-256"),
-                                        ("root-step.head", 87, "identity-bound head")):
+            for path, offset, error, length in (("root-step", 0, "first committed frame length", 16),
+                                                ("root-step", 15, "length/complement", 16),
+                                                ("root-step", 4293, "framed SHA-256", 4325),
+                                                ("root-step.head", 87, "identity-bound head", 88)):
                 key = f"t1-close/worker/{path}"
                 raw = (root / key).read_bytes()
                 changed = bytearray(raw)
                 changed[offset] ^= 1
                 replace(root, key, changed)
-                with self.subTest(path=path, offset=offset), self.assertRaisesRegex(Rejected, error):
-                    check_native(self.open_fixture(root, "native"))
+                with self.subTest(path=path, offset=offset):
+                    with self.assertRaisesRegex(Rejected, error) as caught:
+                        check_native(self.open_fixture(root, "native"))
+                    location = caught.exception.locator
+                    self.assertEqual((location["absolute_original_path"], location["sha256"],
+                                      location["byte_offset"], location["byte_length"]),
+                                     (str(root / key), digest(changed), 0, length))
                 replace(root, key, raw)
 
     def test_native_cid_and_replay_resealed_mutations(self):
@@ -130,6 +137,24 @@ class P3Raw(unittest.TestCase):
         for value in (raw[:10] + b"\xff" + raw[11:], raw[:10] + b"\0" + raw[11:], raw + b"\0", raw[:-1]):
             with self.assertRaises(Rejected):
                 gpos(value)
+
+    def test_snapshot_mismatch_locates_changed_fixture_g_row(self):
+        with tempfile.TemporaryDirectory(prefix="fs04-p3-inbox-fixture-") as tmp:
+            root = self.mutated("inbox", Path(tmp) / "archive")
+            stages_key = "run/stages.json"
+            stages = json.loads((root / stages_key).read_bytes())
+            stage = next(x for x in stages if x["stage"] == "G_COMMITTED" and x["first"] == 2)
+            key = "run/" + stage["raw_ref"]["path"]
+            body = json.loads((root / key).read_bytes())
+            body["gpos"] = body["entry_gpos"]
+            changed = encoded(body)
+            replace(root, key, changed)
+            stage["raw_ref"]["sha256"] = digest(changed)
+            replace(root, stages_key, encoded(stages))
+            with self.assertRaisesRegex(Rejected, "signed batch snapshot gpos") as caught:
+                check_inbox(self.open_fixture(root, "inbox"))
+            self.assertEqual(caught.exception.locator, {"absolute_original_path": str(root / key), "sha256": digest(changed),
+                                                        "byte_offset": 0, "byte_length": len(changed), "height": 2})
 
     def test_receipt_stage_and_da_resealed_mutations(self):
         with tempfile.TemporaryDirectory(prefix="fs04-p3-inbox-fixture-") as tmp:

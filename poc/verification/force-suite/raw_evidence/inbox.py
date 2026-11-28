@@ -393,7 +393,8 @@ def check_inbox(archive):
             need(height in fixture_g, "signed DA frame has no bound fixture G source row", blob)
             known, fixture_row = fixture_g[height]
             need(known["gpos"] == report["snapshot_gpos_hex"] and item["transactions"] == known["native_block"]["kept"]
-                 and item["epoch_num"] == known["origin"], "signed batch snapshot gpos or fixture G/DA row mismatch", blob)
+                 and item["epoch_num"] == known["origin"], "signed batch snapshot gpos or fixture G/DA row mismatch",
+                 fixture_row["originals"]["fixture_g_row"])
         accepted[pos] = report, decoded, batch, raw_row, da
     need(bool(accepted), "missing accepted Inbox transactions")
     finalized, visible, da_reads = _delivery(stages, archive, cfg, accepted)

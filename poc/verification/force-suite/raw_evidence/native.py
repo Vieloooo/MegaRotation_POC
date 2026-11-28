@@ -124,7 +124,9 @@ def _track(archive, track, wire, proto):
     need(hex_bytes(second.json()["descriptor"]["cid"], 32) == b, "second installation descriptor cid", second)
     body, head = file("worker/root-step"), file("worker/root-step.head")
     first_size = int.from_bytes(body.raw[:8], "big")
-    need(0 < first_size <= MAX_RECORD and 16 + first_size + 32 <= len(body.raw), "root first committed frame length", head)
+    if not (0 < first_size <= MAX_RECORD and 16 + first_size + 32 <= len(body.raw)):
+        header = body.loc(0, min(16, len(body.raw)), root_seq=1) if body.raw else None
+        raise Rejected("root first committed frame length", header)
     first = json_value(body.raw[16:16 + first_size], body)
     binding = first["grant"]["binding"]
     identity = _binding(first["grant"])
