@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-29T00:02 巡检：独立复核拦住祖先来源缺口，原范围修订
+
+先读state/dispatch。登记6ID/cursor的紧凑wait_threads仍6s超时，原生delta成功，仍FS01/FS04两活跃、原turn持续，其他正常completed等待。heartbeat进程实见，持续snapshot/wake exit0。lead保存Ultra本轮核实，default沿明确ACK，内部6.2角色及服务档接口限制保留；无新/未知/HUMAN_REVIEW/用户停止聊天恢复。
+
+FS01 f4c791044f191e312a247656ea8ee13c69761672初次静态暂未阻塞后，独立Verifier在真实同批多physical路径找到阻塞并正式更正。源报告review-f4c7910.md（SHA256 1727672753c1e95c1b9161a0c9a1aff1fb0271b7a3c164d0ae05eb6113e64d50）确认：GFR以末端h17 ResultKey给整段新行标GlobalSource，h14行仍保存真实h14 digest；Hub要求行digest等于h17 key而拒绝合法稀疏链。原单元只到链组装、没走G接纳/归档，不能据此通过。现有Hub可按source覆盖result找已验证实体祖先，保留h14实体parent与h17 proof的不同来源；共享GFR/core不用改。
+
+FS01报告Tester正有序停冷release编译、保留cache，停妥后才修当前Hub/新具名候选。协调只见hub.rs修改，同授权范围；精确turn01a222d3-67b9-7223-bf59-32fc80c48f2e的turn/steer已ACK：不能只删等值门，要保留endpoint/result/proof→验证祖先path绑定，同直接回归覆盖h17携h14及外来sibling/错CID拒绝，保留构建/锁/旧证据。未interrupt聊天、未将正常修复HALT；无SUT启动，原FS05继续等已验新binary/recipe。
+
+FS04首实际intake定位消费者旧单CID witness假设，正在同actual_g1按真实CID/index ledger、各D第一执行parent起点、同公共位置观察角色作必要适配；修改仍自有checker/最少测试内，旧Final工具源码与binary保持原pin。不是新case协议，也不把原失败coverage抹掉；待具名同SHA正式报告，FS06暂不补位。
+
+当前2/5活跃，原K3缺h14/r2及F1 INCONCLUSIVE不变。此轮是有来源证据的有界修复，不是扩大设计；未见明确off-track，无HALT/需用户介入事项。工作未完，monitor.enabled=true。
+
 ## 2026-11-28T23:59 巡检：G4 首候选待窄验，封存 K3 适配继续
 
 已先读state/dispatch；紧凑wait_threads使用登记6ID/原cursor仍6s超时，原生delta读取成功，更新原turn cursor。FS01/FS04仍同前两turn活跃，其他四个正常completed等待；没有重复建任务、恢复HUMAN_REVIEW或用户停止聊天。lead6.1-sol/Ultra元数据本轮核实，default沿前轮显式ACK；内部6.2角色核验及服务档接口限制保留，不重试受限子agent写入。
