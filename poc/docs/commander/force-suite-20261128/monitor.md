@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T20:39 巡检：顺序端口交付，原FS03具体接口补位
+
+FS02已正常completed：代码305661738c4c079f01cf5d7f09fe92b4e0095b89，文档ddd613e88b2a5583693891b24b69b9760536009a。独立与Tester通过7顺序case/63step/164认证计入/7proposal，两份默认回归保持旧输出字节，10负例拒绝；实际签名/广播/EVM/有效控制均0，未跑全矩阵。协调复算binary046eae9925fb8f1cea984abfdbb3089108d5ef98e073d3249f47b6e7bae4a86d、Tester manifest c42b31f196480514fb17e70b0937ee80f4fbd8528ec32b592e8bc5767f1e5829，已给FS04最终pin与API。原FS02转等待，不为填槽重启。
+
+FS01交出独立接线合同4ee5bc8256931133ca3ad565ad11fa21b8f14f1d。协调冻结g1_delivery.rs唯一owner为原FS03，已在同一已正常完成线程载入/设置Ultra/default并原生queue续派，未创建重复任务；新turn为01a22229-9366-72d1-b760-85261e389e30。原工作树保留旧分支，从4ee5建具名新分支，只改leaf/inline tests及必要原harness，原组件算法不改。FS01已ACK继续独占共享mod/Hub/GFR/唯一Gateway/nonce/role投递/Ack释放，不写leaf。先可编译接口checkpoint，再少量组件验收，真实Inbox/双D由FS01同binary集成。
+
+G1最新具名修复36d980632e7df2db2a8b3b5462587f558ac73cd1正在小范围验证。只读范围Verifier核对五个已分配路径，增量为现有状态持久/真实公共截止、共用探针和测试；子模块pin仍691cfc14，未见全系统快照框架、越权改FS02生产模块、逐case协议、抹terminal/signed历史或把630 smoke升级F1。630 manifest为COMPLETED/INCONCLUSIVE，关键G/Inbox/DA/D与快照仍缺。FS01另有不影响当前K4的同键边界待最小事实，尚未派新修复或放开owner。
+
+当前FS01/FS03/FS04三项活跃，FS02/FS05/FS06等待，未超五job。紧凑wait_threads6s未返回，原生快照成功、所有lead保存Ultra；FS03此次default显式ACK。心跳进程核实存在并持续快照/wake，monitor.enabled=true，工作未完成不关闭。
+
 ## 2026-11-28 20:32 补位：首条真实K4控制smoke封存
 
 630真实开发smoke已封存到46s/seq31907，manifest stop_reason=END_CONDITION，owner报告退出0。协调直接复算 evidence-bundle.json SHA-256 `b417f6d072aa8f1eaf4de92018019728a19fba371127b82875f2671e638e3f14`、manifest `6402bf3164e0bbf2fa93c41c20abb4ce1fc68db310f20c624318aef7f165ee78`，均来自原目录k4-control-630b5ef-1。owner报告公共Expire42s、PublicHalt42.001s，43.8恢复后round44三区各5回包，至46无新G/唤醒；独立对照尚待FS04。公共deadline错误/治理持久性仍待新候选，Inbox/D等关键流和snapshot仍null，不能提升为正式K4/F1通过。

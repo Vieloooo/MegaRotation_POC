@@ -20,3 +20,9 @@
 保持五个活跃job上限。FS06在第一个组件job释放槽后接入。所有功能chat为Ultra/default，内部6.2角色effort不变。重build/仿真取唯一heavy lock。先打通共用程序的规定测试，不增加生产系统、通用框架或完整原生恢复工程前置。
 
 协调基线仅汇入精确的接口/schema/独立来源与协调记录提交；原运行逻辑不变。FS01/04原始提交ID保留可追溯，后续组件/正式验收必须使用命名的新集成SHA，不改绑旧报告。
+
+## G1 delivery leaf 转交（2026-11-28）
+
+协调接受FS01交接提交 `4ee5bc8256931133ca3ad565ad11fa21b8f14f1d` 的 `poc/docs/force-suite/fs01/g1-delivery-handoff.md`，从代码基线273e6f7后的同一提交在原FS03 managed工作树建立具名新分支。FS03唯一新增源码owner为 `poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/g1_delivery.rs`（含inline tests），必要时用原批准fs03_component测试harness。FS01明确不写leaf，仍独占mod登记、Hub/GFR停点/原件、唯一Gateway、nonce、各role投递、Grant/Ack释放与全局证据。原受验delivery/delivery_source算法不在本次改动范围。
+
+接口只是原组件薄转发：真实精确G pc与原件、sealed L1前缀/cursor、DA由外部按角色投递；PreparedBatch不直接入队；两个D不接G或case。私有seal使用既有真实Anvil harness，不造JSON。先可编译接口/最少必要验证，实际h1 Inbox/双D由FS01同binary集成。已验组件和开发smoke不能升级F1结论。任务派回原正常completed聊天，不恢复人工停止聊天；最大五活跃上限不变。
