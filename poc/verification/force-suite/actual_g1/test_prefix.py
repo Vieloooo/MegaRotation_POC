@@ -87,12 +87,12 @@ class PrefixPreparation(unittest.TestCase):
             boundary = {"trigger": "first_g_covering", "target": 20, "previous_height": 18, "replay_record_sequence": 1,
                         "record_id": [2] * 32, "causal_event_id": 701, "wave": 3}
 
-            def compare(refs):
+            def compare(refs, *, claimed_boundary=boundary, point_seq=8):
                 frozen = {"gpos": cut.position.hex(), "height": 23, "rows": save("index.json", refs)}
                 marker = {"row": {"kind": "FrozenPrefix", "seq": 8, "outcome": "COMMITTED", "delivered_us": cut.tick_us,
-                                  "raw_ref": save("marker.json", {**frozen, "boundary": boundary})}, "loc": {"source_vector": 8}}
+                                  "raw_ref": save("marker.json", {**frozen, "boundary": claimed_boundary})}, "loc": {"source_vector": 8}}
                 line = json.dumps(marker["row"], separators=(",", ":")).encode() + b"\n"
-                frozen["through"] = {"seq": 8, "tick_us": cut.tick_us, "event_sha256": digest(line)}
+                frozen["through"] = {"seq": point_seq, "tick_us": cut.tick_us, "event_sha256": digest(line)}
                 return prefix.verify_frozen_index(archive, cut, marker, line, frozen, genesis)
 
             report = compare(refs)
@@ -101,6 +101,21 @@ class PrefixPreparation(unittest.TestCase):
             self.assertEqual(report["declared_wave"], 3)
             with self.assertRaisesRegex(Rejected, r"exactly the complete H\*"):
                 compare(refs[:21])
+            with self.assertRaisesRegex(Rejected, "whole-Append boundary"):
+                compare(refs, claimed_boundary={**boundary, "replay_record_sequence": True})
+            with self.assertRaisesRegex(Rejected, "EventPoint differs"):
+                compare(refs, point_seq=8.0)
+
+    def test_later_resume_only_bounds_the_marker(self):
+        first = recording(0, 5, 7, (1, 18))
+        covering = recording(1, 7, 8, (19, 20), (21, 23))
+        later = recording(2, 9, 9)
+        resume = {**position("L1", 31_000_000, {"block": 9, "tx": 0, "log": 0}), "kind": "Resume"}
+        later["data"]["detail"].update(position=resume, resume={"position": resume})
+        initial = prefix.first_covering([first, covering], 20, first_source_seq=0)
+        cut = prefix.first_covering([first, covering, later], 20, first_source_seq=0)
+        self.assertEqual((cut.height, cut.position, cut.appends), (23, initial.position, initial.appends))
+        self.assertEqual(cut.next_record_trace_seq, later["row"]["seq"])
 
     def test_anchor_relative_schedule_requires_original_coverage(self):
         anchor = {"block": {"height": 1, "origin": 3}, "timestamp_us": 11_000_000}

@@ -118,7 +118,7 @@ class FrozenCut:
 
 
 def first_covering(events, target, *, genesis_height=0, first_source_seq):
-    """Scan authoritative append-only records; trace diagnostics do not advance the cut.
+    """Scan through the first covering record; use the next record only to bound the marker.
 
     This matches archived record IDs. The summary lacks inputs to recompute H3's
     full record digest or to authorize the public transition itself.
@@ -128,14 +128,17 @@ def first_covering(events, target, *, genesis_height=0, first_source_seq):
     need(_u64(target) > previous, "freeze target must follow genesis")
     entries, record_ids, l1_kinds = [], set(), {}
     last_position, last_trace, cut = None, 0, None
-    next_after_cut = None
     for event in events:
         row = event["row"]
         if row["kind"] != "GfrReplayRecord":
             continue
-        loc, data = event["loc"], event["data"]
-        detail = data["detail"]
+        loc = event["loc"]
         trace = _u64(row["seq"], loc)
+        if cut is not None:
+            need(trace > last_trace, "next replay record does not follow the selected cut", loc)
+            return FrozenCut(*cut, trace)
+        data = event["data"]
+        detail = data["detail"]
         rec_id = hex_bytes(detail["id"], 32).hex()
         position = detail["position"]
         need(row["outcome"] == "COMMITTED" and trace > last_trace
@@ -148,8 +151,6 @@ def first_covering(events, target, *, genesis_height=0, first_source_seq):
             need(l1_kinds.setdefault(index, tag) == tag, "conflicting Force/Resume receipt slot across replay records", loc)
         need(last_position is None or compare_positions(last_position, position, loc) < 0,
              "authoritative public positions do not strictly advance", loc)
-        if cut is not None and next_after_cut is None:
-            next_after_cut = trace
         encoded = encode_position(position, loc)
         before = previous
         need(isinstance(detail["append"], list), "authoritative Append projection is not an array", loc)
@@ -158,7 +159,7 @@ def first_covering(events, target, *, genesis_height=0, first_source_seq):
             need(first == previous + 1 and last >= first, "authoritative Append intervals are not continuous", loc)
             entries.append(Append(first, last, hex_bytes(item["cid"], 32).hex(), hex_bytes(item["physical_id"], 32).hex(), encoded))
             previous = last
-        if cut is None and before < target <= previous:
+        if before < target <= previous:
             cut = (target, before, previous, next_seq, rec_id, encoded, _u64(data["causal_event_id"], loc),
                    _u64(row["delivered_us"], loc), trace, loc, tuple(entries))
         record_ids.add(rec_id)
@@ -166,7 +167,7 @@ def first_covering(events, target, *, genesis_height=0, first_source_seq):
         last_position, last_trace = position, trace
     if cut is None:
         raise Missing(f"no authoritative recording covers height {target} in supplied prefix")
-    return FrozenCut(*cut, next_after_cut)
+    return FrozenCut(*cut)
 
 
 def verify_frozen_index(archive, cut, marker, marker_line, frozen, genesis_ref):
@@ -178,15 +179,17 @@ def verify_frozen_index(archive, cut, marker, marker_line, frozen, genesis_ref):
          and _u64(row["seq"], loc) > cut.trace_seq and _u64(row["delivered_us"], loc) == cut.tick_us
          and (cut.next_record_trace_seq is None or row["seq"] < cut.next_record_trace_seq),
          "FrozenPrefix is outside its first-covering public record boundary", loc)
-    need(frozen["through"] == {"seq": row["seq"], "tick_us": row["delivered_us"], "event_sha256": digest(marker_line)},
+    event_point = {"seq": row["seq"], "tick_us": row["delivered_us"], "event_sha256": digest(marker_line)}
+    need(_same_json(event_point, frozen["through"]),
          "FrozenPrefix EventPoint differs from original marker bytes", loc)
     material = archive.ref(row["raw_ref"])
     contents = material.json()
     boundary = contents["boundary"]
     wave = _u64(boundary["wave"], loc)
-    need(boundary == {"trigger": "first_g_covering", "target": cut.target, "previous_height": cut.previous_height,
-                      "replay_record_sequence": cut.source_seq, "record_id": list(bytes.fromhex(cut.record_id)),
-                      "causal_event_id": cut.causal_event_id, "wave": wave},
+    expected_boundary = {"trigger": "first_g_covering", "target": cut.target, "previous_height": cut.previous_height,
+                         "replay_record_sequence": cut.source_seq, "record_id": list(bytes.fromhex(cut.record_id)),
+                         "causal_event_id": cut.causal_event_id, "wave": wave}
+    need(_same_json(expected_boundary, boundary),
          "FrozenPrefix marker differs from authoritative whole-Append boundary", material)
     need(contents["rows"] == frozen["rows"] and contents["gpos"] == frozen["gpos"] == cut.position.hex()
          and _u64(contents["height"], loc) == _u64(frozen["height"], loc) == cut.height,
