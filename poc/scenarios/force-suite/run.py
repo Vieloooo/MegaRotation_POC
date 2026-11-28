@@ -32,6 +32,7 @@ DOCUMENTS = {
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 BINARY_NAME = "m1-smoke"
+PAUSE_GRANT = "before-first-controlled-grant"
 VERSION = "fs05-preparation-v1"
 FS01_TYPES_REVISION = "899e7698e3a99a86063fc08b51c139c2ffdf6946"
 STREAMS = (
@@ -135,6 +136,20 @@ def create_attempt(output):
     return attempt
 
 
+def protocol_binding(candidate, scenario, file_hashes):
+    projection = {key: value for key, value in scenario.items() if key != "case_id"}
+    return {
+        "candidate": candidate,
+        "run_id": scenario["run_id"],
+        "backend_kind": scenario["profile"]["backend_kind"],
+        "protocol_projection_sha256": digest(json_bytes(projection)),
+        "inputs": {
+            key: sha for key, sha in file_hashes.items()
+            if key not in ("case", "scenario", "paired_manifest")
+        },
+    }
+
+
 def ensure_pair(path, binding, schema, archive):
     root = DATA_ROOT.resolve(strict=True)
     path = path.resolve(strict=True)
@@ -148,15 +163,50 @@ def ensure_pair(path, binding, schema, archive):
     manifest = parse_json(raw, str(path))
     if not isinstance(manifest, dict) or manifest.get("version") != VERSION or manifest.get("prepare_status") != "PREPARED":
         raise InputError("paired manifest must describe a completed preparation")
-    if manifest.get("binding") != binding:
-        raise InputError("paired manifest has different run_id or bound inputs")
     previous_files = manifest.get("files")
     if not isinstance(previous_files, dict) or not (set(archive.files) - {"paired_manifest"} <= previous_files.keys()):
         raise InputError("paired manifest omits archived inputs")
+
+    hashes = {}
+    inputs = {}
     for key, reference in previous_files.items():
         archived_path = reference_path(schema, path.parent, reference)
-        if hash_file(archived_path) != reference["sha256"]:
+        if key in ("profile", "case", "scenario"):
+            data = regular_file(archived_path).read_bytes()
+            hashes[key] = digest(data)
+        else:
+            hashes[key] = hash_file(archived_path)
+        if hashes[key] != reference["sha256"]:
             raise InputError(f"paired archive SHA-256 mismatch for {key}")
+        if key in ("profile", "case", "scenario"):
+            inputs[key] = parse_json(data, str(archived_path))
+
+    scenario = assemble(schema, inputs["profile"], inputs["case"])
+    if json_bytes(scenario) != json_bytes(inputs["scenario"]):
+        raise InputError("paired archived scenario differs from its assembled profile and case")
+    candidate = manifest.get("requested_candidate")
+    metadata = {
+        "run_id": scenario["run_id"],
+        "seeds": scenario["seeds"],
+        "backend_kind": scenario["profile"]["backend_kind"],
+        "config_hash": hashes["profile"],
+        "checkout_before": {"head": candidate, "dirty": False},
+        "checkout_after": {"head": candidate, "dirty": False},
+    }
+    for key, value in metadata.items():
+        if json_bytes(manifest.get(key)) != json_bytes(value):
+            raise InputError(f"paired manifest {key} disagrees with its archived inputs")
+    binary = manifest.get("binary")
+    if not isinstance(binary, dict) or (
+        binary.get("name"), binary.get("expected_sha256"), binary.get("actual_sha256")
+    ) != (BINARY_NAME, hashes["binary"], hashes["binary"]):
+        raise InputError("paired manifest binary disagrees with its archived bytes")
+
+    computed = protocol_binding(candidate, scenario, hashes)
+    if computed != manifest.get("binding"):
+        raise InputError("paired manifest cached binding disagrees with its archived inputs")
+    if computed != binding:
+        raise InputError("paired manifest has different run_id or bound inputs")
 
 
 def prepare(args, archive, manifest):
@@ -250,20 +300,13 @@ def prepare(args, archive, manifest):
         raise InputError("m1-smoke bytes changed during archiving")
 
     if args.pause_grant is not None:
-        if not LABEL.fullmatch(args.pause_grant):
-            raise InputError("--pause-grant must name a valid Grant boundary")
+        if args.pause_grant != PAUSE_GRANT:
+            raise InputError(f"--pause-grant must be {PAUSE_GRANT}")
         manifest["wall_pause"] = {"grant_boundary": args.pause_grant, "duration_us": 650000}
 
-    projection = {key: value for key, value in scenario.items() if key != "case_id"}
-    manifest["binding"] = {
-        "candidate": args.candidate,
-        "run_id": scenario["run_id"],
-        "backend_kind": profile["backend_kind"],
-        "protocol_projection_sha256": digest(json_bytes(projection)),
-        "inputs": {
-            key: ref["sha256"] for key, ref in archive.files.items() if key not in ("case", "scenario")
-        },
-    }
+    manifest["binding"] = protocol_binding(
+        args.candidate, scenario, {key: ref["sha256"] for key, ref in archive.files.items()},
+    )
     manifest["planned_argv"] = [
         BINARY_NAME, "--force-suite", "--scenario", scenario_ref["path"],
         "--input-root", "inputs/package", "--output", "runtime",
