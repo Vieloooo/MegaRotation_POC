@@ -1,0 +1,15 @@
+{
+  "status": "PREPARATION",
+  "producer_candidate": "b431a1e815967582a464a2898a055995e93c708a",
+  "producer_binary_sha256": "438f0748b8f9133f28287b869b626fa575d8f1f0f03cde51fb1faa99c8c45491",
+  "development_root": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-b431a1e/k3-001",
+  "sealed_bundle_sha256": null,
+  "sealed_outer_sha256": null,
+  "official_report": null,
+  "whole_f1_verdict": "INCONCLUSIVE",
+  "new_sut_processes": 0,
+  "executed_f1_cases": 0,
+  "heavy_builds": 0,
+  "awaiting": "Parent coordinator sealed bundle/hash/outer manifest before final intake/absence/completion judgements",
+  "preserve": "Old959/688/3aa/8b reports and four-source Final helper/build record hashes remain unchanged."
+}

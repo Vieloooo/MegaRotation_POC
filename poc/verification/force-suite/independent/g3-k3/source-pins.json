@@ -1,0 +1,88 @@
+{
+  "version": "fs04-g3-k3-source-v1",
+  "frozen_root_handoffs_as_read": [
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs04-g3-k3-prefix-handoff.md",
+      "sha256": "a63abfc270a9897d1f6e68ad186cb4d1930b549616de5b5a5cbdfd084d8f3b4e",
+      "bytes": 3244
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/g2-freeze-end-handoff.md",
+      "sha256": "dae2abe78d7fded339fdc069a8e29f8f28921621f18d2b134b1248eae40e3910",
+      "bytes": 2892
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/g3-pair-reader-handoff.md",
+      "sha256": "90b46f826502b0a928e41cdbeeec3469867e61c1a62f77e45cc76b18b815f780",
+      "bytes": 3859
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs05-g3-live-k3.md",
+      "sha256": "fe563f6946784636dfbbd342057c7b0828256aa974af69531b7e5ecd6b97363d",
+      "bytes": 2990
+    }
+  ],
+  "git_sources": {
+    "688301a5f5f6e2695f64a4d55192b679c01dabf6": [
+      {
+        "path": "poc/docs/milestones/Force\u4e13\u9879\u6d4b\u8bd5\u89c4\u8303.md",
+        "sha256": "7ea69c1ccce973a7e76d342a46a8250104663eb2458403f12f2dc9a823a72246"
+      },
+      {
+        "path": "poc/docs/milestones/\u591a\u7b7e\u59d4\u5458\u4f1a\u8f6e\u6362\u72b6\u6001\u673a\u89c4\u8303.md",
+        "sha256": "dcc4d9b4180df3aee21b4c43e3c05e085985fd6b258ed9395d37c48c692f9b77"
+      },
+      {
+        "path": "formalization_v10/00_arch_zh_v0_1.md",
+        "sha256": "2de0929fc2f75fda51802c7c354146849a285a247283ca1d8fc7338b2a8e8871"
+      },
+      {
+        "path": "formalization_v10/09_finality_rules_zh_v0_1.md",
+        "sha256": "6922b77e1de0c8eaddde9f08d08d6734ae63844d406f0e6e32438e33ba0dabcc"
+      },
+      {
+        "path": "formalization_v10/poc_design_zh_v2.md",
+        "sha256": "95868b06d71b170dce84c9ec612beae83c161595520390191130feadd12d88ab"
+      },
+      {
+        "path": "poc/verification/derivation/independent_reference.py",
+        "sha256": "c2d6dbfb9932e516b26680f16e7af7fd5329d5800b31a0f93fe41f13c3f8441d"
+      },
+      {
+        "path": "poc/verification/m1-gfr-replay/wire.py",
+        "sha256": "fce7673b3171ef6462f0c4b044dd5cdc1804d4e4f237ca97afbda0c61beb6607"
+      },
+      {
+        "path": "poc/verification/force-suite/raw_evidence/inbox.py",
+        "sha256": "a9a641ed46b08b7b588f45ab3e4d3f6ff7350c0a1a8fcebabb35a0d04617ee4f"
+      },
+      {
+        "path": "poc/verification/viewer-gfr/generate-interface-vectors-v1.py",
+        "sha256": "c64260539a951b59872eacf5a1817aa739544817eab7ee20f17eb54a9fa688d9"
+      }
+    ],
+    "b431a1e815967582a464a2898a055995e93c708a": [
+      {
+        "path": "poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/g1.rs",
+        "sha256": "12dfc603c0e6fbd093eb003d971a4d23061a0cc7a29b9fa73b455ddf73a1ad18"
+      },
+      {
+        "path": "poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/evidence.rs",
+        "sha256": "1ac3f0ffe5526061d0b45696441a72330ed10a70d802d99f6221bf1d980f5037"
+      },
+      {
+        "path": "poc/prototypes/i1b-runtime/src/m1_smoke/hub.rs",
+        "sha256": "6c08ae64fe09b1206d8b03092c0b61fe6938eb8697cc54df14255f8ecc0223e4"
+      },
+      {
+        "path": "poc/crates/viewer-gfr/src/codec.rs",
+        "sha256": "993c8bbe224372d34e9eb3c05f37365a492909444960ef47f828eddf3284baf1"
+      },
+      {
+        "path": "poc/crates/types/src/domain/objects.rs",
+        "sha256": "1aab045217229074132d9fcd7c0e0aa8342e8b68206586747c105aef9abddd58"
+      }
+    ]
+  },
+  "use": "Norms first; producer codecs/locators only, no production reducers as oracle"
+}
