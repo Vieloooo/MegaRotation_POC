@@ -4,7 +4,10 @@ use poc_session_manager::{
     ManagerInput, PlanOutcome, PreparedRef, ReceiptOutcome, VerifiedGenesis, VerifiedReplayInput,
 };
 use poc_types::domain::*;
-use poc_viewer_gfr::{GlobalSource, InputRef, ReplayEffect, lifecycle_projection};
+use poc_viewer_gfr::{
+    ChainEntry, GlobalSource, InputRef, ProofVerdict, PublicReplayState, ReplayEffect,
+    lifecycle_projection,
+};
 use prost::Message;
 use serde_json::{Value, json};
 use sim_espresso::{FinalizedBlock, TickUs};
@@ -13,7 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{Seek, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::Duration,
@@ -101,6 +104,81 @@ impl Regional {
         }
         Ok(None)
     }
+}
+
+fn covering_result_path(
+    root: &Path,
+    entries: &[ChainEntry],
+    source: ResultKey,
+) -> M1Result<PathBuf> {
+    let tip = entries
+        .iter()
+        .find(|entry| {
+            entry.block.physical_digest == Some(source.block_hash)
+                && entry.source == GlobalSource::Regional(source)
+        })
+        .ok_or_else(|| problem("G acceptance has no covering result tip"))?;
+    let height = tip.block.virtual_block.metadata.height;
+    Ok(root.join("results").join(format!("{height:02}.bin")))
+}
+
+fn accepted_physical_parent(
+    root: &Path,
+    state: &PublicReplayState,
+    row: &ChainEntry,
+    finalized: Option<&BridgeResult>,
+) -> M1Result<Hash32> {
+    let (GlobalSource::Regional(source), Some(identity)) = (&row.source, row.block.physical_digest)
+    else {
+        return Err(problem("G physical row has no covering result"));
+    };
+    let result = match finalized {
+        Some(result) if result.key() == *source => result.clone(),
+        _ => checked(BridgeResult::decode_store(&fs::read(
+            covering_result_path(root, &state.entries, *source)?,
+        )?))?,
+    };
+    check(
+        result.key() == *source,
+        "stored covering result does not match G",
+    )?;
+    let evidence = state
+        .publications
+        .results
+        .get(source)
+        .ok_or_else(|| problem("G covering result has no indexed publication"))?;
+    let q = evidence
+        .q_avail
+        .ok_or_else(|| problem("G covering result has no q_avail"))?;
+    let retained = result.result();
+    check(
+        evidence.merge_verified
+            && evidence.proofs.values().any(|proof| {
+                proof.verdict == ProofVerdict::Valid
+                    && proof.descriptor.as_ref() == &retained.descriptor
+                    && proof.proof.as_ref() == retained.final_proof.as_slice()
+                    && proof.locations.iter().any(|location| location.q <= q)
+            }),
+        "G covering result does not retain its verified endpoint proof",
+    )?;
+    check(
+        retained.chain.len() == evidence.physical_chain.len(),
+        "G covering result has a different physical path",
+    )?;
+    // GFR already verified this ordered digest path from its endpoint
+    // through the physical parents back to the descriptor anchor.
+    let metadata = &row.block.virtual_block.metadata;
+    let mut parent = None;
+    for (body, digest) in retained.chain.iter().zip(&evidence.physical_chain) {
+        check(
+            body.digest()? == *digest,
+            "G covering result has a different physical path",
+        )?;
+        if *digest == identity && &body.metadata == metadata {
+            parent = Some(body.parent);
+        }
+    }
+    parent.ok_or_else(|| problem("G physical block is absent from its covering result"))
 }
 
 struct Worker {
@@ -1408,15 +1486,19 @@ impl Hub {
                 && height == (before + offset + 1) as u64,
                 "G append identity or height does not match its finalized result")?;
             if let Some(identity) = row.block.physical_digest {
-                check(source.block_hash == identity && !row.block.native_block.kept.is_empty(),
-                    "G physical block lost result identity or the fixture transaction")?;
-                let physical = match finalized {
-                    Some(result) if result.key() == source => result.clone(),
-                    _ => self.accepted_result(identity)?,
-                };
+                check(
+                    !row.block.native_block.kept.is_empty(),
+                    "G physical block lost the fixture transaction",
+                )?;
+                let parent = accepted_physical_parent(
+                    &self.root,
+                    self.public.replay.public_state(),
+                    row,
+                    finalized,
+                )?;
                 self.log("GAccepted", None, json!({
                     "height": height, "cid": source.cid, "physical_id": identity,
-                    "parent": physical.result().block.parent, "native_hash": row.block.native_hash,
+                    "parent": parent, "covering_result":source, "native_hash": row.block.native_hash,
                     "state_root": row.block.state.root()?, "position": row.position,
                 }))?;
             } else {
@@ -1486,12 +1568,10 @@ impl Hub {
         Ok(self.suite.as_ref().expect("Force mode").end.stop_at_boundary(self.now.tick,next_tick))
     }
 
-    fn archive_g_acceptance(&mut self, row: &poc_viewer_gfr::ChainEntry, source: ResultKey) -> M1Result<()> {
+    fn archive_g_acceptance(&mut self, row: &ChainEntry, source: ResultKey) -> M1Result<()> {
         let state = self.public.replay.public_state();
         let height = row.block.virtual_block.metadata.height;
-        let published = state.entries.iter().find(|entry| entry.block.physical_digest == Some(source.block_hash))
-            .ok_or_else(|| problem("Force G acceptance has no original physical result"))?;
-        let result_path = self.root.join("results").join(format!("{:02}.bin", published.block.virtual_block.metadata.height));
+        let result_path = covering_result_path(&self.root, &state.entries, source)?;
         let archive = self.root.parent().ok_or_else(|| problem("Force evidence root missing"))?;
         let ancestry = evidence::from_path(archive, &result_path)?;
         let selected = state.publications.results.get(&source).ok_or_else(|| problem("Force G acceptance proof not indexed"))?;
@@ -3313,6 +3393,153 @@ mod g4_tests {
     use super::*;
     use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
     use commonware_codec::Encode;
+
+    #[test]
+    fn g4_committed_ancestor_uses_covering_tip_final_and_result_ref() {
+        let root =
+            std::env::temp_dir().join(format!("poc-g4-covering-result-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        // Real Publisher and authoritative GFR, with deterministic fixture
+        // L1 and four Commonware fixture signatures per certificate.
+        let mut public = Public::new(&root, true, true).unwrap();
+        let l1_until = |public: &mut Public, tick| {
+            let next = public
+                .public_l1()
+                .finalized_tip()
+                .map_or(0, |tip| tip.height as usize + 1);
+            let headers = public
+                .inputs
+                .l1
+                .rows
+                .iter()
+                .skip(next)
+                .take_while(|row| row.finalized_at_us <= tick)
+                .map(|row| row.header.clone())
+                .collect::<Vec<_>>();
+            for header in headers {
+                public.deliver_anvil(&json!({
+                    "number":header.height, "timestamp":header.timestamp_s, "events":[],
+                    "hash":format!("0x{}",poc_types::hex(header.hash.as_bytes())),
+                    "header_and_transactions":{"parentHash":format!("0x{}",poc_types::hex(header.parent_hash.as_bytes()))}
+                })).unwrap();
+            }
+        };
+        l1_until(&mut public, 13 * SECOND);
+        let a = initial_descriptor(&public.replay).unwrap().clone();
+        let material_a = ReadyMaterial::prepare(
+            public.inputs.clone(),
+            &public.install(a.clone(), vec![], 13 * SECOND).unwrap(),
+            Pid::new(0).unwrap(),
+        )
+        .unwrap();
+        let config_a = Resolved::normal(&public.finality.0, &a).unwrap();
+        let first = build_at(&material_a, &[], 1);
+        let proof = final_for(&config_a, &first, 1).encode().to_vec();
+        let result = public.result(a, vec![first], proof).unwrap();
+        let submitted = public.propose(result, 13 * SECOND + 1_000).unwrap();
+        public.finalize(submitted, 13 * SECOND + 2_000).unwrap();
+        public.advance().unwrap();
+
+        l1_until(&mut public, 24 * SECOND);
+        let regular = public.heartbeat(24 * SECOND + 1_000, None).unwrap();
+        public
+            .finalize_heartbeat(regular, 24 * SECOND + 2_000)
+            .unwrap();
+        public.advance().unwrap();
+
+        let (_, config_b, mut material_b) = late_material();
+        assert_eq!(
+            initial_descriptor(&public.replay).unwrap(),
+            &material_b.descriptor
+        );
+        material_b.refresh(27 * SECOND).unwrap();
+        let h14 = build_at(&material_b, &[], 14);
+        let h17 = build_at(&material_b, std::slice::from_ref(&h14), 17);
+        let proof = final_for(&config_b, &h17, 2).encode().to_vec();
+        let result = public
+            .result(
+                material_b.descriptor,
+                vec![h14.clone(), h17.clone()],
+                proof.clone(),
+            )
+            .unwrap();
+        let source = result.key();
+        let result_path = root.join("results/17.bin");
+        durable_file(&result_path, &result.encode_store()).unwrap();
+        l1_until(&mut public, 27 * SECOND);
+        let submitted = public.propose(result.clone(), 27 * SECOND + 1_000).unwrap();
+        let recorded = public.finalize(submitted, 27 * SECOND + 2_000).unwrap();
+        let (before, records) = public.advance().unwrap();
+        assert_eq!(before, 1);
+        assert_eq!(recorded["physical_id"], json!(source.block_hash));
+        assert!(records.iter().flat_map(|(_, delivery)| &delivery.record().effects).any(|effect|
+            matches!(effect, ReplayEffect::Append { first: 2, last: 17, source: GlobalSource::Regional(key) } if *key == source)
+        ));
+        let state = public.replay.public_state();
+        let h14_row = &state.entries[13];
+        let h17_row = &state.entries[16];
+        assert_eq!(h14_row.position, h17_row.position);
+        assert_eq!(h14_row.source, GlobalSource::Regional(source));
+        assert_eq!(h17_row.source, GlobalSource::Regional(source));
+        let id14 = h14.digest().unwrap();
+        assert_ne!(id14, source.block_hash);
+        assert_eq!(h14_row.block.physical_digest, Some(id14));
+        assert_eq!(h17_row.block.physical_digest, Some(source.block_hash));
+        assert_eq!(
+            covering_result_path(&root, &state.entries, source).unwrap(),
+            result_path
+        );
+        assert!(!root.join("results/14.bin").exists());
+        assert_eq!(state.publications.results[&source].q_avail, Some(2));
+        assert_eq!(
+            BridgeResult::decode_store(&fs::read(&result_path).unwrap())
+                .unwrap()
+                .result()
+                .final_proof,
+            proof
+        );
+        for (row, parent) in [(h14_row, h14.parent), (h17_row, h17.parent)] {
+            for finalized in [Some(&result), None] {
+                assert_eq!(
+                    accepted_physical_parent(&root, state, row, finalized).unwrap(),
+                    parent
+                );
+            }
+        }
+
+        let mut sibling = h14.clone();
+        sibling.transactions.clear();
+        let sibling_id = sibling.digest().unwrap();
+        assert_ne!(sibling_id, id14);
+        let mut wrong_row = h14_row.clone();
+        wrong_row.block.physical_digest = Some(sibling_id);
+        assert!(accepted_physical_parent(&root, state, &wrong_row, Some(&result)).is_err());
+        let mut wrong_path = result.result().clone();
+        wrong_path.chain[0] = sibling;
+        let wrong_path = BridgeResult::new(wrong_path).unwrap();
+        assert_eq!(wrong_path.key(), source);
+        assert!(accepted_physical_parent(&root, state, h14_row, Some(&wrong_path)).is_err());
+
+        let other_cid = Cid::new(Hash32::new(config_a.cid));
+        wrong_row = h14_row.clone();
+        wrong_row.source = GlobalSource::Regional(ResultKey {
+            cid: other_cid,
+            ..source
+        });
+        assert!(accepted_physical_parent(&root, state, &wrong_row, Some(&result)).is_err());
+        let mut wrong_proof = result.result().clone();
+        wrong_proof.final_proof[0] ^= 1;
+        let wrong_proof = BridgeResult::new(wrong_proof).unwrap();
+        assert_eq!(wrong_proof.key(), source);
+        assert!(accepted_physical_parent(&root, state, h14_row, Some(&wrong_proof)).is_err());
+    }
 
     #[test]
     fn g4_publication_selects_actual_finalized_tip_and_sparse_digest_path() {
