@@ -1,0 +1,17 @@
+{
+  "version": "fs04-fs01-r2-review-v1",
+  "review_target": "a0ce12ba328a6a83c39b447d8e84b627b5088609",
+  "original_review_target": "e9ecc486263df3ffa029baebfc8227409d1f893a",
+  "contract_sha256": "8c2c2fad677a9a30299be489125bd5496d5264f6e5d52be087650acfda967e9b",
+  "decision": "INTERFACE_CONSUMABLE_NO_SEMANTIC_BLOCKER_FOR_FS02_FS03_FS05",
+  "runtime_acceptance": "NOT_RUN",
+  "schema_checks": 12,
+  "sole_code_writer_continues": true,
+  "remaining_runtime_adapter_items": [
+    "raw frame/signature kind decoding",
+    "gpos/journal record locators",
+    "trace-Grant/Ack-durable-journal/receipt joins and completeness witness"
+  ],
+  "review_sha256": "1fa5d907288abcef7d3b846e228839e07f5a8d47c72a6c12fb43a672a0271816",
+  "binding_sha256": "27f12d2938abd5322a1116260927dd17b594320f799b8a23366d262204fe4057"
+}
