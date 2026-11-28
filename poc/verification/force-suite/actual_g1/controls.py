@@ -3,13 +3,14 @@
 from collections import Counter
 from importlib.metadata import version
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
 import re
 import sys
 from types import SimpleNamespace
 
 from common import hex_bytes, need, read
-from evidence import HASH
+from evidence import HASH, uint
 
 SUITE = Path(__file__).resolve().parent.parent
 US = 1_000_000
@@ -186,6 +187,45 @@ def _on_chain(originals, artifact, by_kind, helpers):
     return bootstrap, verified, (cfg_inputs, raw, digest, packed, signers, [members.index(s) for s in signers])
 
 
+def _pending_action(archive, pending, kind, step, digest, recipient, release_refs, loc):
+    payload = step["payload"]
+    transaction = kind in ("Submit", "Reconcile")
+    fields = {"control_seq", "digest", "kind", "payload_ref", "proof_ref", "request_id", "signer_or_sender"}
+    if transaction:
+        fields.update(("nonce", "raw_tx_ref", "tx_hash"))
+    need(isinstance(pending, dict) and pending.keys() == fields, "pending action fields or role", loc)
+    if kind == "Propose":
+        actor, step_digest = f"signer-{step['signer']}", step["digest"]
+    elif kind == "Sign":
+        actor, step_digest = f"signer-{step['proof']['signer']}", step["proof"]["digest"]
+    else:
+        actor, step_digest = "governance-caller", step["tx"]["digest"]
+    need(pending["kind"] == kind.lower() and pending["signer_or_sender"] == actor
+         and recipient == ("governance" if transaction else actor)
+         and all(uint(pending[key]) and pending[key] == payload[key] for key in ("request_id", "control_seq")),
+         "pending action kind/request/sequence/actor differs from indexed Step", loc)
+    need(hex_bytes(pending["digest"], 32) == hex_bytes(step_digest, 32) == digest,
+         "pending action digest differs from indexed Step or authorized Force", loc)
+    roles = ("payload_ref", "proof_ref", "raw_tx_ref") if transaction else ("payload_ref", "proof_ref")
+    for role in roles:
+        ref = pending[role]
+        need(isinstance(ref, dict) and set(ref) == {"path", "sha256"}, f"pending action lacks a {role} FileRef", loc)
+    material = {role: archive.ref(pending[role]) for role in roles}
+    payload_file, proof_file = material["payload_ref"], material["proof_ref"]
+    need(json.dumps(payload_file.json(), sort_keys=True) == json.dumps(payload, sort_keys=True),
+         "pending action payload FileRef differs from indexed Step", loc)
+    need(json.dumps(proof_file.json(), sort_keys=True) == json.dumps({kind: step}, sort_keys=True),
+         "pending action proof FileRef differs from indexed Step", loc)
+    if transaction:
+        tx = step["tx"]
+        need(uint(pending["nonce"]) and pending["nonce"] == tx["nonce"] and hex_bytes(pending["tx_hash"], 32) == hex_bytes(tx["hash"], 32)
+             and material["raw_tx_ref"].raw == hex_bytes(tx["raw"]), "pending action raw transaction/hash/nonce differs from indexed Step", loc)
+        need((pending["payload_ref"], pending["raw_tx_ref"]) == release_refs,
+             "released Force uses different FileRefs than the pending action", loc)
+    return {"kind": kind, "request_id": pending["request_id"], "actor": actor, "decision": loc,
+            "originals": {role: blob.loc() for role, blob in material.items()}}
+
+
 def _governance(index, archive, events, kinds, authorized, authority_bytes):
     cfg, raw, digest, packed, signers, signer_ids = authority_bytes
     lookups = {e["row"]["seq"]: e for e in events if e["row"]["kind"] in kinds}
@@ -195,7 +235,7 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
         need(match is not None, "unsupported governance index role", blob)
         roles.setdefault(int(match[1]), {})[match[2]] = path, blob
     need(sorted(roles) == list(range(1, len(roles) + 1)), "governance index has a serial gap")
-    counts, logs, actions, signed = Counter(), [], {}, {}
+    counts, logs, actions, signed, pending_rows = Counter(), [], {}, {}, {}
     for serial, pair in sorted(roles.items()):
         need(set(pair) == {"ack", "decision"}, f"incomplete indexed governance pair {serial}")
         _, ack_file = pair["ack"]
@@ -210,6 +250,9 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
              and ack["decision"] == {"path": decision_path, "sha256": decision_file.sha256},
              "indexed governance Ack/decision/trace/state-label join", ack_file)
         loc = decision_file.loc(trace_seq=source["seq"], governance_serial=serial)
+        pending = journal.get("pending_actions")
+        need(isinstance(pending, list) and isinstance(step["actions"], list) and len(pending) == len(step["actions"]),
+             "pending action count differs from indexed Step", loc)
         for item in step["decisions"]:
             for key in ("observation", "budget_ref"):
                 if item[key] is not None:
@@ -237,11 +280,12 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
                      "indexed Submit/Reconcile changes original Force transaction", loc)
             counts[kind] += 1
             actions[seq] = kind, value, loc
+            pending_rows[seq] = pending[ordinal], source["recipient"], {**loc, "action_index": ordinal}
         logs.append({"seq": source["seq"], "tick_us": step["tick_us"], "step": step, "ack": ack_file.loc(trace_seq=source["seq"]),
                      "decision": loc, "trace": event["loc"], "state_label": state})
     need(not lookups and set(signed) == set(signer_ids), "governance index doesn't close original trace events or signed pack")
     need(counts["Propose"] == counts["Submit"] == 1 and counts["Sign"] == len(signer_ids), "unexpected extra or missing Force proposal/signature/submit")
-    releases, released = [], set()
+    releases, released = [], {}
     for event in (e for e in events if e["row"]["kind"] == "GovernanceActionReleased"):
         detail, loc = event["data"]["detail"], _loc(event)
         tx, receipt = detail["tx"], detail["receipt"]
@@ -256,13 +300,15 @@ def _governance(index, archive, events, kinds, authorized, authority_bytes):
              and tx["nonce"] == authorized["nonce"] and hex_bytes(tx["tx_hash"], 32) == hex_bytes(authorized["tx_hash"], 32)
              and receipt["tx_hash"] == tx["tx_hash"] and receipt["queue_seq"] == 1,
              "retry changed Force raw bytes/hash/nonce/action/queue identity", loc)
-        released.add(seq)
+        released[seq] = tx["request_or_job_ref"], tx["raw_tx_ref"]
         releases.append({"action": action[0], "queue_seq": receipt["queue_seq"], "trace_seq": event["row"]["seq"],
                          "original": loc, "payload": payload_file.loc(), "raw_transaction": raw_file.loc(), "decision": action[2]})
-    need(released == {seq for seq, value in actions.items() if value[0] in ("Submit", "Reconcile")},
+    need(released.keys() == {seq for seq, value in actions.items() if value[0] in ("Submit", "Reconcile")},
          "indexed Submit/Reconcile actions lack complete recorded release joins")
+    joined = [_pending_action(archive, pending, actions[seq][0], actions[seq][1], digest, recipient, released.get(seq), loc)
+              for seq, (pending, recipient, loc) in pending_rows.items()]
     return logs, actions, {"pairs": len(logs), "action_counts": dict(counts), "signatures": list(signed.values()), "releases": releases,
-                           "full_state_snapshot_and_replay_verified": False}
+                           "pending_action_joins": joined, "full_state_snapshot_and_replay_verified": False}
 
 
 def _budget(archive, log, projected, signer, expected_target, expected_height, expected_begin, rules, *, event_observation=False):

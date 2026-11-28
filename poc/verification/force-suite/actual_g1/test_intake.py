@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from intake import CONTROL_PINS, PINS_PATH, check_prefix, digest
+from intake import Archive, CONTROL_PINS, PINS_PATH, Rejected, _local_decoder, check_prefix, digest
 
 
 def compact(value):
@@ -74,10 +74,33 @@ for name in ('native', 'probes'):
 
 
 class CompletedControl(unittest.TestCase):
-    def test_pinned_completed_630_keeps_monitor_failure(self):
+    def original(self):
         root = Path(json.loads(CONTROL_PINS.read_bytes())["input_files"][0]["path"]).parent
         if not root.is_dir():
             self.skipTest("sealed 630 archive unavailable")
+        return root
+
+    def test_pending_action_original_refs_and_actor_are_required(self):
+        archive = Archive(self.original())
+        check = _local_decoder("controls")._pending_action
+        first = archive.file("runtime/governance/00000842-decision.json")
+        second = archive.file("runtime/governance/00000848-decision.json")
+        decision = first.json()
+        expected, = decision["pending_actions"]
+        kind, step = next(iter(decision["step"]["actions"][0].items()))
+        other_proof = second.json()["pending_actions"][0]["proof_ref"]
+        cases = (
+            ({**expected, "proof_ref": None}, "lacks a proof_ref FileRef"),
+            ({**expected, "proof_ref": other_proof}, "proof FileRef differs"),
+            ({**expected, "payload_ref": expected["proof_ref"]}, "payload FileRef differs"),
+            ({**expected, "signer_or_sender": "signer-1"}, "sequence/actor differs"),
+        )
+        for pending, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(Rejected, message):
+                check(archive, pending, kind, step, bytes(step["proof"]["digest"]), "signer-0", None, first.loc())
+
+    def test_pinned_completed_630_keeps_monitor_failure(self):
+        root = self.original()
         result = check_prefix(root)
         self.assertEqual((result["verdict"], result["evidence_integrity"], result["f1_suite_verdict"]),
                          ("FAIL", "CHECKED_AVAILABLE_PREFIX", "INCONCLUSIVE"))
@@ -95,6 +118,9 @@ class CompletedControl(unittest.TestCase):
         self.assertEqual(controls["authority"]["digest"], "a1e8568aaceaf21696aa501ed58d07bb4317482ee57d8436cc7e5274ecd3b6fd")
         self.assertEqual((controls["governance"]["pairs"], len(controls["governance"]["releases"])), (2765, 7))
         self.assertEqual(controls["governance"]["action_counts"], {"Propose": 1, "Sign": 2, "Submit": 1, "Reconcile": 6})
+        joined = controls["governance"]["pending_action_joins"]
+        self.assertEqual(len(joined), 10)
+        self.assertEqual([row["actor"] for row in joined if row["kind"] == "Sign"], ["signer-0", "signer-1"])
         self.assertEqual([(row["tick_us"], row["completion_us"], row["cutoff_us"], row["allowed"]) for row in controls["later_window_budget"]],
                          [(33001000, 50750000, 42000000, False), (33011000, 50750000, 42000000, False), (33021000, 50750000, 42000000, False)])
         halt = controls["public"]["halt"]
