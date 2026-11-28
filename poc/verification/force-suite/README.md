@@ -1,6 +1,6 @@
 # FS04 independent Force verification
 
-Current interface status: **r2 consumable for FS02/03/05 development**, exact `a0ce12ba328a6a83c39b447d8e84b627b5088609`, contract SHA-256 `8c2c2fad677a9a30299be489125bd5496d5264f6e5d52be087650acfda967e9b`. [Read-only acceptance checkpoint](independent/fs01/a0ce12ba328a6a83c39b447d8e84b627b5088609/checkpoint.json) is committed at `8461b6f3d9fb3b25bd98e2b2ff646fcd01aa9ac9`. Original e9 review remains separate. P2 lightweight consumer is implemented under [its frozen contract](independent/p2/task-contract.md), awaiting named-candidate independent review; **SUT NOT RUN**.
+Current interface status: **r2 consumable for FS02/03/05 development**, exact `a0ce12ba328a6a83c39b447d8e84b627b5088609`, contract SHA-256 `8c2c2fad677a9a30299be489125bd5496d5264f6e5d52be087650acfda967e9b`. [Read-only acceptance checkpoint](independent/fs01/a0ce12ba328a6a83c39b447d8e84b627b5088609/checkpoint.json) is committed at `8461b6f3d9fb3b25bd98e2b2ff646fcd01aa9ac9`. Original e9 review remains separate. P2 lightweight consumer passed [bounded independent verification](independent/p2/review-1aeb.md) at `1aeb204c78f59636488319768ee0192246b64653`; **SUT NOT RUN; whole F1 remains INCONCLUSIVE**.
 
 Historical P1 status: **source expectations ready; SUT NOT RUN**. Worktree `/home/jy/.codex/worktrees/fce4/megaroation_poc`, branch `codex/fs04-source-expectations`, exact documentation baseline `64cf3edb88275b9bb62c617c7b5c427471b807b1`. This directory is FS04-owned except reserved `tester/` and `replay/` subpaths.
 
@@ -30,7 +30,7 @@ cmp /tmp/fs04-source-recomputed.json poc/verification/force-suite/independent/p1
 sha256sum -c poc/verification/force-suite/SHA256SUMS
 ```
 
-The first source-only commit is `32c8ef5231d38d9e4295f13c69d94314130130b3`. The final delivery commit includes this source checkpoint plus small review clarifications, arithmetic evidence and post-freeze locations. `SHA256SUMS` uses checkout-root-relative paths and excludes itself; its digest and the final full commit are reported at handoff. No candidate-dependent CheckReport has been produced.
+The first source-only commit is `32c8ef5231d38d9e4295f13c69d94314130130b3`. The final delivery commit includes this source checkpoint plus small review clarifications, arithmetic evidence and post-freeze locations. `SHA256SUMS` uses checkout-root-relative paths and excludes itself; its digest and the final full commit are reported at handoff. No CheckReport for an actual protocol run has been produced.
 
 ## P2 small component entrypoints
 
