@@ -1,6 +1,6 @@
 name = "bft_builder"
 description = "Implement a frozen protocol or harness task within the paths assigned by the lead."
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
 developer_instructions = """
 Read AGENTS.md, the accepted task contract, and the Commonware code for the pinned version as needed.

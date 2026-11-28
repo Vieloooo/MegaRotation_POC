@@ -1,5 +1,7 @@
 # Multi-agent model policy — 2026-11-16
 
+> Subagent model assignments were superseded on 2026-11-28 by [the current policy](model-policy-20261128.md). The assignments and application note below preserve the historical policy; use the current policy for future subagent work.
+
 User override for all subsequent PoC work; supersedes older handoff model instructions.
 
 | Role | Model | Reasoning effort |

@@ -1,6 +1,6 @@
 name = "bft_simulator"
 description = "Run and summarize an agreed deterministic simulation or benchmark matrix for a verified revision."
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
 developer_instructions = """
 Use the documented runner and the lead's case list for the supplied verified revision. Run one build or heavy simulation at a time.

@@ -11,14 +11,16 @@
 
 ## Docer → Verifier → Builder → Tester
 
+当前模型以[2026-11-28政策](../commander/model-policy-20261128.md)为准：只升级子agent模型，各角色推理强度与主聊天默认配置不变。旧运行记录保留实际模型；修改配置文件不证明已运行agent切换了模型。
+
 | 顺序 | 角色与配置 | 交付物 |
 | --- | --- | --- |
-| 协调 | 主会话 GPT-6 Astra / ultra | 核对实际模型、权限和可用并发；登记路径所有权；决定共用接口、shared types、protobuf、Cargo workspace/lockfile 和集成 |
-| 1 | Docer `bft_spec`，GPT-6 Astra / xhigh | 读取 v10、v2、已冻结合同和 pinned source，写触发事件、前置状态、guard、下一状态和输出，并注明规则来源、P0 mock、待定项及验收。主会话核对并冻结版本和路径 |
-| 2 | Verifier `bft_verifier`，GPT-6 Astra / xhigh | 在看候选实现或 Builder 说明前，从规格与合同独立给出结果、输入向量、边界和失败预期。将期望和复现命令记录到独立路径 |
-| 3 | Builder `bft_builder`，GPT-6.1 Sol / high | 按冻结合同实现。每个路径一个 writer，指定的源文件和 Builder 回归测试由该 writer 负责。返回候选 SHA、依赖及实际检查结果 |
+| 协调 | 主会话 `gpt-6.1-sol` / ultra（不变） | 核对实际模型、权限和可用并发；登记路径所有权；决定共用接口、shared types、protobuf、Cargo workspace/lockfile 和集成 |
+| 1 | Docer `bft_spec`，`gpt-6.2-astra` / high | 读取 v10、v2、已冻结合同和 pinned source，写触发事件、前置状态、guard、下一状态和输出，并注明规则来源、P0 mock、待定项及验收。主会话核对并冻结版本和路径 |
+| 2 | Verifier `bft_verifier`，`gpt-6.2-sol` / xhigh | 在看候选实现或 Builder 说明前，从规格与合同独立给出结果、输入向量、边界和失败预期。将期望和复现命令记录到独立路径 |
+| 3 | Builder `bft_builder`，`gpt-6.2-sol` / high | 按冻结合同实现。每个路径一个 writer，指定的源文件和 Builder 回归测试由该 writer 负责。返回候选 SHA、依赖及实际检查结果 |
 | 4 前的复核 | Verifier `bft_verifier` | 用先前期望独立检查同一候选，复现问题并列出规则、代码位置、影响与最小输入。修复由 Builder 完成，Verifier 对更新后的候选复查 |
-| 4 | Tester `bft_simulator`，GPT-6.1 Sol / high | 只在独立复核通过的集成 SHA 上跑约定矩阵，保存原始证据，报告结果、时间、前提、缺项和已知限制 |
+| 4 | Tester `bft_simulator`，`gpt-6.2-sol` / high | 只在独立复核通过的集成 SHA 上跑约定矩阵，保存原始证据，报告结果、时间、前提、缺项和已知限制 |
 
 角色定义在仓库 `.codex/agents/`。采用实际可用的命名角色和任务并发。配置允许主会话外六个子线程，实际宿主可能更少，按可用槽排队。发现指定模型或 effort 无法启用时，明确记录实际状态并向总协调报告。BFT 相关 Docer 和 Verifier 先读根 `DESIGN.md`、固定的 Regional BFT `DESIGN.md` 与[验收技能](../../../.agents/skills/regional-bft-conformance/SKILL.md)。
 
