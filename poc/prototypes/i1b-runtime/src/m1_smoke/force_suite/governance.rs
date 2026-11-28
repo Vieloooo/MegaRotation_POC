@@ -42,13 +42,16 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
+    fn usable(self, now_us: u64) -> bool {
+        self.as_of_us <= self.received_us
+            && self.received_us <= now_us
+            && now_us < self.lease_end_us
+            && self.offset_us.unsigned_abs() <= 1_000
+            && self.uncertainty_us <= 1_000
+    }
+
     fn freshness(self, now_us: u64, theta_us: u64) -> Result<u64, &'static str> {
-        if self.as_of_us > self.received_us
-            || self.received_us > now_us
-            || now_us >= self.lease_end_us
-            || self.offset_us.unsigned_abs() > 1_000
-            || self.uncertainty_us > 1_000
-        {
+        if !self.usable(now_us) {
             return Err("CLOCK_UNSAFE");
         }
         let age = i128::from(now_us) + i128::from(self.offset_us) - i128::from(theta_us);
@@ -107,7 +110,7 @@ pub(crate) struct Observed {
     pub public_control_pending: bool,
     pub resume_reason: bool,
     pub clock: Option<(ClockSample, u64)>,
-    pub budget: Option<SubmissionBudget>,
+    pub budget: Option<(FileRef, SubmissionBudget)>,
     pub physical: Vec<Physical>,
 }
 
@@ -185,6 +188,12 @@ struct SignerState {
 }
 
 impl SignerState {
+    fn unsafe_probe_clock(&self, tick: u64) -> bool {
+        self.view
+            .as_ref()
+            .is_some_and(|view| view.clock.is_none_or(|clock| !clock.usable(tick)))
+    }
+
     fn observe(
         &mut self,
         config: &PublicConfig,
@@ -464,6 +473,10 @@ impl Event {
         let envelope = observation.delivered_event.clone();
         let signer = observation.signer_id;
         let ObservationTipParts { tip, clock } = observation_parts(&observation, &observed);
+        let budget = observed
+            .budget
+            .filter(|(source, _)| observation.submission_budget_ref.as_ref() == Some(source))
+            .map(|(_, budget)| budget);
         if let Duty::Next { cid, .. } = observed.duty
             && Some(cid) != observation.cid
         {
@@ -484,7 +497,7 @@ impl Event {
                     on_chain_seq: observed.on_chain_seq,
                     public_control_pending: observed.public_control_pending,
                     resume_reason: observed.resume_reason,
-                    budget: observed.budget,
+                    budget,
                 },
                 physical: observed.physical,
             },
@@ -751,11 +764,12 @@ impl State {
         event: Event,
         mut archive: impl FnMut(&Effect, &Step) -> Result<ActionRefs, &'static str>,
     ) -> Result<SignerStepOutput<Self, Step>, &'static str> {
+        let release_tick = self.ticks_us.max(event.tick());
         let decision_log = self.step(cfg, crypto, event)?;
         let pending_actions = decision_log
             .actions
             .iter()
-            .filter(|effect| self.can_release(effect))
+            .filter(|effect| self.can_release(effect, cfg, release_tick))
             .map(|effect| effect.materialize(archive(effect, &decision_log)?))
             .collect::<Result<_, _>>()?;
         Ok(SignerStepOutput {
@@ -765,20 +779,28 @@ impl State {
         })
     }
 
-    fn can_release(&self, effect: &Effect) -> bool {
+    fn can_release(&self, effect: &Effect, cfg: &Config<'_>, release_tick: u64) -> bool {
         let Some(active) = self.requests.active() else {
             return false;
         };
         if self.requests.stopped {
             return false;
         }
+        let can_sign = |payload: &Payload, signer: u8, delay: u64| {
+            !self.storage_gap
+                && !active.released
+                && active.payload == *payload
+                && !active.expired(release_tick)
+                && self.signers[signer as usize]
+                    .decide(cfg, release_tick, delay)
+                    .intent
+                    == Some(payload.intent)
+        };
         match effect {
-            Effect::Propose { payload, .. } | Effect::Sign { payload, .. } => {
-                !self.storage_gap
-                    && !active.released
-                    && active.payload == *payload
-                    && !active.expired(self.ticks_us)
-            }
+            Effect::Propose {
+                payload, signer, ..
+            } => can_sign(payload, *signer, SIGN_US + SEND_US),
+            Effect::Sign { payload, proof } => can_sign(payload, proof.signer, SEND_US),
             Effect::Submit { payload, tx } | Effect::Reconcile { payload, tx } => {
                 active.stage == Stage::SubmittedUnknown
                     && active.payload == *payload
@@ -958,6 +980,7 @@ impl State {
         if let Err(reason) = self.apply(cfg, crypto, &event, &mut step) {
             step.reason = Some(reason.into());
         }
+        self.invalidate_unsafe_probes(event.tick(), &mut step);
         self.expire_probes(event.tick(), &mut step);
         for signer in &mut self.signers {
             if let Some(view) = &signer.view
@@ -1068,6 +1091,10 @@ impl State {
                 replies,
             } => {
                 let id = event.signer.ok_or("MISSING_SIGNER")?;
+                if self.signers[id as usize].unsafe_probe_clock(event.tick()) {
+                    self.mark_unknown(id, round.region, Some(round.number), step);
+                    return Ok(());
+                }
                 let missing = self.signers[id as usize].regions[round.region.get() as usize]
                     .last_round
                     .as_ref()
@@ -1208,14 +1235,49 @@ impl State {
                     return Err("INVALID_GOVERNANCE_SIGNATURE");
                 }
             }
+            Input::Prepared { request_id, tx } => {
+                let proposal = self
+                    .requests
+                    .history
+                    .get_mut(request_id)
+                    .ok_or("MISSING_REQUEST")?;
+                let [a, b] = tx.signers;
+                let (Some(first), Some(second)) =
+                    (proposal.signatures.get(&a), proposal.signatures.get(&b))
+                else {
+                    return Err("INVALID_PREPARED_SIGNATURES");
+                };
+                if !crypto.verify_prepared(proposal.payload, [first, second], tx) {
+                    return Err("INVALID_PREPARED_TRANSACTION");
+                }
+                proposal.record_prepared(tx.clone())?;
+            }
             Input::Reload {
                 complete_rounds: true,
             }
             | Input::Poll
-            | Input::SignDue { .. }
-            | Input::Prepared { .. } => {}
+            | Input::SignDue { .. } => {}
         }
         Ok(())
+    }
+
+    fn invalidate_unsafe_probes(&mut self, tick: u64, step: &mut Step) {
+        for id in 0..3 {
+            if self.signers[id].unsafe_probe_clock(tick) {
+                for region in 0..3 {
+                    let state = &self.signers[id].regions[region];
+                    if state.state != Reachability::Unknown {
+                        let round = state.last_round.as_ref().map(|round| round.number);
+                        self.mark_unknown(
+                            id as u8,
+                            RegionId::new(region as u8).expect("three regions"),
+                            round,
+                            step,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn mark_unknown(&mut self, signer: u8, region: RegionId, round: Option<u64>, step: &mut Step) {
@@ -1443,13 +1505,11 @@ impl State {
             }
             Input::Prepared { request_id, tx } if *request_id == payload.request_id => {
                 let [a, b] = tx.signers;
-                let proofs = proposal.signatures.get(&a).zip(proposal.signatures.get(&b));
-                if let Some((first, second)) = proofs
+                if proposal.prepared.as_ref() == Some(tx)
                     && step.decisions[a as usize].intent == expected
                     && step.decisions[b as usize].intent == expected
-                    && crypto.verify_prepared(payload, [first, second], tx)
                 {
-                    match proposal.release(tx.clone()) {
+                    match proposal.release() {
                         Ok(()) => step.actions.push(Effect::Submit {
                             payload,
                             tx: tx.clone(),
