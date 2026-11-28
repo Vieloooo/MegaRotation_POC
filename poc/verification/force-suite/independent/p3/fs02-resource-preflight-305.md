@@ -1,0 +1,11 @@
+# Exact305 default-input resource preflight binding
+
+The user delivered accepted code `305661738c4c079f01cf5d7f09fe92b4e0095b89`,final docs `ddd613e88b2a5583693891b24b69b9760536009a`,and binary `/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs02/rule-batch/order/builder/target/debug/deps/fs02_rule_batch-77c3f49e2460137b`,SHA-256 `046eae9925fb8f1cea984abfdbb3089108d5ef98e073d3249f47b6e7bae4a86d`. Owner Tester manifest SHA-256 `c42b31f196480514fb17e70b0937ee80f4fbd8528ec32b592e8bc5767f1e5829`. Production adf96 and R1 bytes are unchanged. No rebuild or guessed artifact.
+
+Retain the prepared0/8/32 inputs and expected answers from frozen55d4dbc plan byte-for-byte (manifestacb37aef…,expected49cae752…). All omit fixture_order and therefore run the source-proven default012 path; owner verified default output byte-equivalence. The optional legal permutation field is available for later six-label cases,not extra context support. NEXT branch0/window[1,10]/missingh2/auth+proposer7 and fixture public/codec limits remain.
+
+This is a new exact-source execution binding,not a relabel of old341. Its prior LOCK_BUSY result remains unchanged with0 SUT processes. Three planned305 SUT processes are0 startup,8 cases,32 cases,never one process per mask. Stage a new exclusive verified binary copy in FS04 data dir before executing; preserve the original source target. Use the same no-fork,nonblocking E75 lock per invocation,20s/64MiB cap and release between batches. Busy means preserve/defer without waiting or spinning. Resource bounds preserve partial bytes/unfinished IDs and INCONCLUSIVE;no input shrinking or coverage substitution.
+
+Expected actual counts remain0/72/288 steps,0/140/560 per-report COUNTED replies,0/4/16 Propose. Actual sign/broadcast/receipt/control counters remain separately0 in this pure rule carrier,not proof about G1. Completed sample has8 distinct masks/40 cases,not32768/64. Record actual wall/startup/per-case step/output bytes and process/lock outcomes,not an extrapolated full-matrix guarantee.
+
+All inputs,TMPDIR,outputs,hashes and metrics go to data-disk `fs04/rule-preflight-305/`. Do not hold a lease across batches or block G1/FS03接线. No full matrix is launched here. Actual630 raw-control intake remains priority and independent of this preflight.
