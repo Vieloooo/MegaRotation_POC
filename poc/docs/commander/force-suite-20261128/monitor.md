@@ -1,5 +1,15 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T21:31 巡检：FS04最终pins交付，FS06真实验证放行
+
+FS04已正常completed，最终checker8b308e6361f0d3f007b9995757e44ed4280d9730；同SHA Tester7组测试、7语义篡改拒绝、48工件hash通过。协调直接复算report `fs04/actual-g1-630/tester-8b308e6/630-report.json` SHA-256 `67c1cc8e4af6aabc05d1c8970f4f8562344ba2bb2f8cc0f04a686aeb4f42d831`，外部 `fs06-pins.json` SHA `52ff3647c2e659e7a9338bcd9ab9443b0c5b47dc71f77399b3d0ba5dfa560904`；原fce4 HEAD8b/clean，逐一核7个源码/绑定文件hash匹配。原bundleb417…/outer6402…不改，630 scopedFAIL与wholeF1 INC保留。
+
+最终pin已精确steer原FS06并ACK，真实630严格复算/导出/有限验收门解除。报告33.66MB含原fce4源码绝对路径，故本轮完成的FS04源码暂hold在clean8b，FS06优先实际CLI与直接负例完成后明确释放；静态页浏览器验收可继续，不等整个UIfeature。不是HUMAN_REVIEW/用户停止，不新建任务或框架，不移动源码/忽略report差异。新009源check接线后续可先只读数据准备，写入原fce4须等hold释放，避免输入版本漂移。
+
+009 K4仍在同一候选实际运行，本轮现场至seq28731/τ42.3，尚无sealedbundle。已经过42s的clock进度不等于独立核过PublicHalt或46s无唤醒，继续以本轮原件封存后再验；不借旧630尾段。FS02 20ade独立静态接受、编译仍等重锁，不把源码准备当运行通过。
+
+当前FS01/FS02/FS06三活跃，FS04正常交付后等待新包/只读sourcehold，FS03/FS05等待，未超五job。六聊天原生状态/cursor/Ultra保存配置已更新，default沿显式ACK；紧凑wait_threads6s超时后本机读取/精确steer成功，heartbeat核实存在、继续180s记录，monitor.enabled=true。无HALT证据，正式F1仍开放。
+
 ## 2026-11-28T21:23 巡检：预算尾段推进，P2固定输入依赖解除
 
 009新K4现场tail至seq21521/τ35.2，仍未封存。owner逐原件核三名signer33.001/.011/.021 WINDOW_BUDGET，actmax44/完成上界50.75/Expire42；至33.5统一队列1batch+1gov，无第二治理提交。完整状态原件active=None、Applied26、RecoveryWaiting42，与Ackhead相同状态副本留存。完整46s缺失证明仍待终点，不能提前判K4/F1通过。
