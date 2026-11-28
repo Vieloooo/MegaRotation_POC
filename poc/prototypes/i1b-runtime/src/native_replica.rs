@@ -942,7 +942,7 @@ fn prepare_worker(
     root: &Path,
     recovery: Option<RecoveryLaunch>,
 ) -> Result<PreparedWorker> {
-    use std::{collections::BTreeMap, fs};
+    use std::fs;
     let io = |_| Error("native recovery launch filesystem error");
     let target = config
         .base
@@ -1476,7 +1476,7 @@ pub(crate) mod tests {
     };
     use crate::native_config::{START, WORK_US};
     use poc_types::domain::Pid;
-    use std::fs;
+    use std::{collections::BTreeMap, fs};
 
     pub(crate) struct G5Peer {
         replica: Replica,
