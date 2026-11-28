@@ -542,3 +542,76 @@ impl PublicReferenceView for Reference<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod force_handoff_test {
+    use super::*;
+    use crate::m1_smoke::worker::Launch;
+    use poc_viewer_gfr::{
+        self as gfr, InitInput, ReplayReads, ReplayServices, ReplayStatus, Tail,
+        VerificationProfile, VerifierBinding,
+    };
+    use sim_espresso::{ReaderState, TickUs};
+    use std::{fs, path::PathBuf};
+
+    #[test]
+    #[ignore = "requires the original worker-5 Install and archived finalized Espresso prefix"]
+    fn force_suite_saved_public_handoff() {
+        let launch_path = std::env::var_os("FORCE_G1_ORIGINAL_INSTALL").expect("original worker-5 Install");
+        let espresso_dir = PathBuf::from(std::env::var_os("FORCE_G1_ORIGINAL_ESPRESSO").expect("archived Espresso prefix"));
+        let launch: Launch = serde_json::from_slice(&fs::read(launch_path).unwrap()).unwrap();
+        let Launch { inputs, install: worker_b, .. } = launch;
+        let setup = inputs.setup().unwrap();
+        let finality = NativeFinality(inputs.plans().unwrap());
+        let config = &inputs.config;
+        // This counterfactual uses the archived actual h1 proof/bytes and an
+        // explicitly modeled complete L1 prefix containing no controls.
+        let mut l1 = FixtureL1Reader::new(L1_SOURCE.to_vec(), setup.l1().reader()).unwrap();
+        inputs.deliver_l1(&setup, &mut l1, 46 * SECOND).unwrap();
+        let mut espresso = ReaderState::new(SOURCE.to_vec(), b"g1-saved-handoff-test".to_vec()).unwrap();
+        let mut paths = fs::read_dir(espresso_dir).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+        paths.sort();
+        for path in paths {
+            let (source, block) = sim_espresso::decode_finalized(&fs::read(path).unwrap()).unwrap();
+            let tick = TickUs(block.finalized_at_us.0);
+            espresso.receive_block(&source, block, tick).unwrap();
+        }
+        let metadata = RegionalMetadata::new(config, &l1).unwrap();
+        let parameters = GfrParameters { announcement_us: 10 * SECOND, grace_us: 8 * SECOND, expiry_us: 30 * SECOND };
+        let verification = VerificationProfile::Native { protocol_version: 1, verifier_version: 1,
+            source_revision: "archived-native-force-handoff".into() };
+        let reads = ReplayReads { espresso: &espresso, l1: &l1 };
+        let services = ReplayServices { config, plan: &finality.0, metadata: &metadata, dep: setup.dep(),
+            finality: Some(VerifierBinding { verifier: &finality, basis: &finality, profile: verification.clone() }) };
+        let init = gfr::init(&InitInput::Genesis { config: config.clone(), genesis: inputs.genesis.clone(), parameters,
+            expected_verification: verification }, &reads, &services).unwrap().state.unwrap();
+        let cutoff = |descriptor: &Descriptor| ReplayPosition {
+            key_us: l2_timestamp_us(config, descriptor.plan.window.h_max + 1).unwrap() + parameters.grace_us,
+            kind: ReplayKind::SessionEnd,
+            index: ReplayIndex::Session(descriptor.plan.session.clone()),
+        };
+        let Tail::Next(a) = &init.public_state().tail else { panic!("missing A") };
+        let after_a = gfr::advance_global(&init, &reads, &services, Some(&cutoff(a)));
+        assert_eq!(after_a.status, ReplayStatus::Ready);
+        let Tail::Next(b) = &after_a.state.public_state().tail else { panic!("missing B") };
+        assert_eq!(b, &worker_b.descriptor);
+        assert_eq!(after_a.state.public_state().entries.len(), 1);
+        assert_eq!(b.plan.session, SessionId { beta:0, r:1 });
+        assert_eq!(b.plan.window, Window { h_min:11, h_max:20 });
+        let after_b = gfr::advance_global(&after_a.state, &reads, &services, Some(&cutoff(b)));
+        assert_eq!(after_b.status, ReplayStatus::Ready);
+        let Tail::Next(c) = &after_b.state.public_state().tail else { panic!("missing C") };
+        assert_eq!(c.plan.session, SessionId { beta:0, r:2 });
+        assert_eq!(c.plan.window, Window { h_min:21, h_max:30 });
+        assert_eq!(c.anchor, b.anchor);
+        assert_eq!(c.anchor.block.height, 1);
+        assert_eq!(after_b.state.public_state().entries, after_a.state.public_state().entries);
+        assert!(after_b.events.iter().any(|event| matches!(&event.body,
+            LifecycleBody::SessionClosed { session, .. } if session == &b.plan.session)));
+        assert_eq!(worker_b.history.len(), 1);
+        ReadyMaterial::prepare_with_history(inputs.clone(), &worker_b, Pid::new(5).unwrap(), true).unwrap();
+        let worker_c = Install { descriptor: c.clone(), prepared_at_us: cutoff(b).key_us + 1_000, ..worker_b };
+        ReadyMaterial::prepare_with_history(inputs, &worker_c, Pid::new(10).unwrap(), true).unwrap();
+        eprintln!("B [11,20] r1 with actual h1; zero-contribution B -> C [21,30] r2 on the same h1, one real AnchorStep");
+    }
+}

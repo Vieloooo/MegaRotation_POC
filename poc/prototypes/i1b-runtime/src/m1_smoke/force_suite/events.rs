@@ -27,7 +27,10 @@ use poc_types::domain::{
     Hash32, L1Position, LifecycleBody, PublicConfig, RegionId, RegistryRecord, ReplayIndex,
     ReplayKind, ReplayPosition,
 };
-use poc_viewer_gfr::{GlobalSource, InputRef, ReplayRecord, ReplayState, ReplayStatus, Tail};
+use poc_viewer_gfr::{
+    GlobalSource, InputRef, PublicReplayState, ReplayRecord, ReplayState, ReplayStatus, Tail,
+    compare_positions,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sim_espresso::{FinalizedBlock, FinalizedLogReader, ReaderState, TickUs};
@@ -191,6 +194,7 @@ pub(crate) struct Governance {
     prepared: BTreeSet<u64>,
     signing_due: BTreeSet<(u64, u8)>,
     resolution: BTreeSet<u64>,
+    state_head: Id,
 }
 
 #[derive(Default)]
@@ -256,6 +260,7 @@ impl Governance {
             prepared: BTreeSet::new(),
             signing_due: BTreeSet::new(),
             resolution: BTreeSet::new(),
+            state_head: [0; 32],
         })
     }
 
@@ -450,6 +455,37 @@ impl Governance {
         let event =
             self.state
                 .probe_event(delivery, signer, 0, region, round, &self.registry, &raw);
+        self.reduce(event)
+    }
+
+    pub fn probe_unavailable(
+        &mut self,
+        signer: u8,
+        tick: u64,
+        produced: u64,
+        region: RegionId,
+        round: u64,
+        evidence: &mut Evidence,
+    ) -> M1Result<Released> {
+        let recipient = format!("signer-{signer}");
+        let row = evidence.record_at(
+            produced,
+            tick,
+            "probe-round",
+            &recipient,
+            "ProbeRoundUnavailable",
+            &json!({"region":region,"round":round}),
+            TraceOutcome::Wait,
+        )?;
+        self.readers[usize::from(signer)].probe_refs[usize::from(region.get())] = None;
+        let event = checked(gov::Event::delivered(
+            row,
+            Some(signer),
+            gov::Input::ProbeUnavailable {
+                region,
+                round: Some(round),
+            },
+        ))?;
         self.reduce(event)
     }
 
@@ -807,6 +843,7 @@ impl Governance {
     pub fn resolve(
         &mut self,
         record: &ReplayRecord,
+        committed: &PublicReplayState,
         tick: u64,
         evidence: &mut Evidence,
     ) -> M1Result<Released> {
@@ -828,19 +865,26 @@ impl Governance {
             LifecycleBody::SessionAssigned { descriptor } => Some(descriptor),
             _ => None,
         });
-        let applied = record.events.iter().find_map(|event| match &event.body {
-            LifecycleBody::BranchClosed { branch, .. } => Some(gov::Activation {
-                branch: branch + 1,
-                cid: descriptor.map(|desc| desc.cid),
-                deadline_us: record.position.key_us + 6_750_000,
-            }),
+        let branch_closed = record.events.iter().find_map(|event| match &event.body {
+            LifecycleBody::BranchClosed { branch, .. } => Some(*branch),
             _ => None,
         });
+        let (applied, deadlines) = if let Some(branch) = branch_closed {
+            let keys = public_recovery_keys(committed, record, descriptor)?;
+            let activation = gov::Activation {
+                branch: checked_add(branch, 1)?,
+                cid: descriptor.map(|desc| desc.cid),
+                deadline_us: keys.deadline_us,
+            };
+            (Some(activation), Some(keys))
+        } else {
+            (None, None)
+        };
         self.event(
             None,
             tick,
             "ForceResolution",
-            json!({"record_position":record.position,"applied":applied,"events":record.events}),
+            json!({"record_position":record.position,"applied":applied,"events":record.events,"public_recovery_keys":deadlines}),
             gov::Input::Resolution {
                 request_id,
                 at: record.position.clone(),
@@ -927,19 +971,34 @@ impl Governance {
         let seq = step.event.seq;
         let state_bytes = serde_json::to_vec(&result.new_state)?;
         let state_digest = poc_types::hex(&sha(&state_bytes));
+        let previous_state = poc_types::hex(&self.state_head);
+        let state_binding = json!({"codec":"fs02-governance-state-json-v1","sequence":step.log_seq,
+            "trace_seq":seq,"source_event_id":step.event.event_id,"event_raw_ref":step.event.raw_ref,
+            "previous_head_sha256":previous_state,"state_sha256":state_digest});
+        let head = persist_current(output, &state_binding, &state_bytes)?;
+        let release_state = if result.pending_actions.is_empty() {
+            None
+        } else {
+            let file = output.join(format!("{:08}-release-state.json", step.log_seq));
+            durable_file(&file, &state_bytes)?;
+            Some(from_path(archive, &file)?)
+        };
         let journal = save(
             archive,
             &output.join(format!("{:08}-decision.json", step.log_seq)),
-            &json!({"step":step,"state_sha256":state_digest,"requests":result.new_state.requests,"pending_actions":result.pending_actions}),
+            &json!({"step":step,"state_binding":state_binding,"state_head_sha256":poc_types::hex(&head),
+                "release_state":release_state,"requests":result.new_state.requests,"pending_actions":result.pending_actions}),
         )?;
         let ack = save(
             archive,
             &output.join(format!("{:08}-ack.json", step.log_seq)),
             &json!({"event":step.event,"decision":journal,"inputs":self.configured,
-            "state_sha256":state_digest,"release_seq":seq,"outcome":"COMMITTED"}),
+            "state_sha256":state_digest,"state_head_sha256":poc_types::hex(&head),"release_state":release_state,
+            "release_seq":seq,"outcome":"COMMITTED"}),
         )?;
         check(!ack.path.is_empty(), "missing committed governance Ack")?;
         self.state = result.new_state;
+        self.state_head = head;
         let mut released = Released::default();
         for action in result.pending_actions {
             match action {
@@ -985,6 +1044,75 @@ impl Governance {
 fn save<T: Serialize>(archive: &Path, file: &Path, value: &T) -> M1Result<FileRef> {
     durable_file(file, &serde_json::to_vec(value)?)?;
     from_path(archive, file)
+}
+
+fn persist_current(directory: &Path, binding: &Value, state: &[u8]) -> M1Result<Id> {
+    // A JSON pair keeps the exact bytes of the existing FS02 State codec.
+    let header = serde_json::to_vec(binding)?;
+    let mut bytes = Vec::with_capacity(header.len() + state.len() + 3);
+    bytes.push(b'[');
+    bytes.extend_from_slice(&header);
+    bytes.push(b',');
+    bytes.extend_from_slice(state);
+    bytes.push(b']');
+    let pending = directory.join("state-current.pending");
+    durable_file(&pending, &bytes)?;
+    fs::rename(pending, directory.join("state-current.json"))?;
+    fs::File::open(directory)?.sync_all()?;
+    Ok(sha(&bytes))
+}
+
+#[derive(Serialize)]
+struct RecoveryKeys {
+    next_missing_height: u64,
+    earliest_missing_expiry_us: u64,
+    session_end_us: Option<u64>,
+    deadline_us: u64,
+    frontier_sha256: String,
+}
+
+fn public_recovery_keys(
+    committed: &PublicReplayState,
+    record: &ReplayRecord,
+    descriptor: Option<&poc_types::domain::Descriptor>,
+) -> M1Result<RecoveryKeys> {
+    // Viewer's key helpers are crate-private. Use their checked definitions
+    // over this committed record's public prefix, parameters and window.
+    let mut height = committed.genesis.anchor.block.height;
+    for row in &committed.entries {
+        if compare_positions(&row.position, &record.position)?.is_gt() {
+            break;
+        }
+        height = row.block.virtual_block.metadata.height;
+    }
+    let next_missing_height = checked_add(height, 1)?;
+    let timestamp = |height| poc_core::metadata::l2_timestamp_us(&committed.config, height);
+    let earliest_missing_expiry_us = checked_add(
+        timestamp(next_missing_height)?,
+        committed.parameters.expiry_us,
+    )?;
+    let session_end_us = descriptor
+        .map(|descriptor| -> M1Result<u64> {
+            let next = checked_add(descriptor.plan.window.h_max, 1)?;
+            checked_add(timestamp(next)?, committed.parameters.grace_us)
+        })
+        .transpose()?;
+    let deadline_us = session_end_us.map_or(earliest_missing_expiry_us, |end| {
+        end.min(earliest_missing_expiry_us)
+    });
+    let frontier = include_bytes!("../../../../../crates/viewer-gfr/src/frontier.rs");
+    Ok(RecoveryKeys {
+        next_missing_height,
+        earliest_missing_expiry_us,
+        session_end_us,
+        deadline_us,
+        frontier_sha256: poc_types::hex(&sha(frontier)),
+    })
+}
+
+fn checked_add(a: u64, b: u64) -> M1Result<u64> {
+    a.checked_add(b)
+        .ok_or_else(|| problem("Force public deadline overflow"))
 }
 
 fn number(value: &Value) -> M1Result<u64> {

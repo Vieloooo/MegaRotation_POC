@@ -104,7 +104,7 @@ enum Event {
     SuiteSignerClock(u8),
     SuiteSignerL1(u8, u64),
     SuiteSignerOrdering(u8, Arc<FinalizedBlock>),
-    SuiteSignerProbe(u8, u64, RegionId, u64, Arc<Value>),
+    SuiteSignerProbe(u8, u64, RegionId, u64, Option<Arc<Value>>),
     SuiteSignerSign(u8, u64),
     SuitePrepareTx(u64),
     SuiteGovernancePoll,
@@ -1473,7 +1473,7 @@ impl Hub {
                 }
             }
             let suite=self.suite.as_mut().expect("Force mode");
-            let release=suite.governance.resolve(record,self.now.tick,&mut suite.evidence)?;
+            let release=suite.governance.resolve(record,self.public.replay.public_state(),self.now.tick,&mut suite.evidence)?;
             self.suite_release(release)?;
             if record.position.kind == ReplayKind::Expire {
                 self.log("PublicHalt",None,json!({"position":record.position,"record_id":delivery.id()}))?;
@@ -1930,9 +1930,9 @@ impl Hub {
                     let suite=self.suite.as_mut().expect("Force mode");
                     let delays=suite.clocks.signer_reader_delivery_us;
                     let (count,report) = suite.close_probe(&self.root, &self.public.inputs.registry, round, region, self.now.tick)?;
-                    let report=Arc::new(report);
+                    let report=count.map(|_| Arc::new(report));
                     for (signer, delay) in delays.into_iter().enumerate() {
-                        self.schedule(self.now.tick+10_000+delay,Event::SuiteSignerProbe(signer as u8,round,region,self.now.tick,Arc::clone(&report)))?;
+                        self.schedule(self.now.tick+10_000+delay,Event::SuiteSignerProbe(signer as u8,round,region,self.now.tick,report.clone()))?;
                     }
                     self.log("ProbeReport", None, json!({"round":round,"region":region,"authenticated_replies":count}))?;
                 }
@@ -1964,7 +1964,11 @@ impl Hub {
                 }
                 Event::SuiteSignerProbe(signer,round,region,produced,report) => {
                     let suite=self.suite.as_mut().expect("Force mode");
-                    let release=suite.governance.probe(signer,self.now.tick,produced,region,round,&report,&mut suite.evidence)?;
+                    let release=if let Some(report)=report {
+                        suite.governance.probe(signer,self.now.tick,produced,region,round,&report,&mut suite.evidence)?
+                    } else {
+                        suite.governance.probe_unavailable(signer,self.now.tick,produced,region,round,&mut suite.evidence)?
+                    };
                     self.suite_release(release)?;
                 }
                 Event::SuiteSignerSign(signer,id) => {

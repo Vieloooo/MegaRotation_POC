@@ -222,7 +222,15 @@ impl Evidence {
         let public = files(&self.root, &self.output.join("espresso"))?;
         let mut decisions = files(&self.root, &self.output.join("governance"))?;
         decisions.retain(|file| {
-            file.path.ends_with("-decision.json") || file.path.ends_with("-ack.json")
+            file.path.ends_with("-decision.json")
+                || file.path.ends_with("-ack.json")
+                || file.path.ends_with("-release-state.json")
+                || file.path.ends_with("/state-current.json")
+                || file
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.starts_with("observation-"))
         });
         let mut l1 = files(&self.root, &self.output.join("l1"))?;
         l1.retain(|file| file.path.ends_with("-rpc.json") || file.path.ends_with("-command.json"));

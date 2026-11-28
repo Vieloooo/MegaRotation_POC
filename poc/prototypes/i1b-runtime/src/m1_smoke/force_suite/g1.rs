@@ -163,6 +163,7 @@ pub(crate) struct Runtime {
 struct ProbeRound {
     requests: Vec<ProbeRequest>,
     replies: Vec<ProbeReply>,
+    unavailable: bool,
 }
 
 struct ProbeResponder {
@@ -285,11 +286,9 @@ impl Runtime {
                 0,
             )
             .ok_or_else(|| problem("Force probe interval overflow"))?;
-            self.probes
-                .entry((number, pid.region()))
-                .or_default()
-                .requests
-                .push(request.clone());
+            let collector = self.probes.entry((number, pid.region())).or_default();
+            collector.unavailable |= !self.faults.service(Service::Probe);
+            collector.requests.push(request.clone());
             requests.push(request);
         }
         Ok(requests)
@@ -297,7 +296,14 @@ impl Runtime {
 
     pub fn answer_probe(&mut self, request: ProbeRequest, tick: u64) -> M1Result<Option<ProbeAck>> {
         let recipient = format!("probe-pid-{}", request.pid.get());
-        let available = self.faults.service(Service::Probe) && self.faults.reachable(request.pid);
+        let service = self.faults.service(Service::Probe);
+        let available = service && self.faults.reachable(request.pid);
+        if !service {
+            self.probes
+                .get_mut(&(request.round, request.region))
+                .ok_or_else(|| problem("probe challenge outside round"))?
+                .unavailable = true;
+        }
         let attempt = self.evidence.record_at(
             request.start_us,
             tick,
@@ -321,7 +327,14 @@ impl Runtime {
 
     pub fn receive_probe(&mut self, ack: ProbeAck, tick: u64) -> M1Result<()> {
         let recipient = format!("probe-pid-{}", ack.pid.get());
-        if !self.faults.service(Service::Probe) || !self.faults.reachable(ack.pid) {
+        let service = self.faults.service(Service::Probe);
+        if !service {
+            self.probes
+                .get_mut(&(ack.round, ack.region))
+                .ok_or_else(|| problem("probe Ack outside round"))?
+                .unavailable = true;
+        }
+        if !service || !self.faults.reachable(ack.pid) {
             self.evidence.record_at(
                 ack.produced_us,
                 tick,
@@ -363,7 +376,7 @@ impl Runtime {
         number: u64,
         region: RegionId,
         tick: u64,
-    ) -> M1Result<(u32, serde_json::Value)> {
+    ) -> M1Result<(Option<u32>, serde_json::Value)> {
         let report = self
             .probes
             .remove(&(number, region))
@@ -379,6 +392,23 @@ impl Runtime {
             &report.replies,
         ))?;
         let value = serde_json::json!({"region":region,"round":number,"requests":report.requests,"replies":report.replies});
+        if report.unavailable || !self.faults.service(Service::Probe) {
+            durable_file(
+                &root
+                    .join("probe-rounds")
+                    .join(format!("{number:06}-r{}-unavailable.json", region.get())),
+                &serde_json::to_vec(&value)?,
+            )?;
+            self.evidence.record(
+                tick,
+                "probe-round",
+                "hub",
+                "ProbeRoundUnavailable",
+                &value,
+                TraceOutcome::Wait,
+            )?;
+            return Ok((None, value));
+        }
         durable_file(
             &root
                 .join("probe-rounds")
@@ -393,7 +423,7 @@ impl Runtime {
             &serde_json::json!({"report":value,"outcomes":outcomes}),
             TraceOutcome::Committed,
         )?;
-        Ok((round.count(), value))
+        Ok((Some(round.count()), value))
     }
 
     pub fn commit_fault(&mut self, root: &Path, input: FaultInput, tick_us: u64) -> M1Result<u64> {
