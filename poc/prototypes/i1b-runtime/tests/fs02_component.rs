@@ -398,7 +398,7 @@ fn finalized_force_resolution_at_expire_boundary() {
                 finalized: true,
             },
         );
-        assert_eq!(finalized.reason, None);
+        assert_eq!(finalized.reason.as_deref(), Some("CONTROL_IN_FLIGHT"));
         assert_eq!(
             state.requests.history[&id].stage,
             Stage::Finalized(inclusion)
@@ -429,17 +429,26 @@ fn finalized_force_resolution_at_expire_boundary() {
                     Event::observation(shared, resolved).unwrap(),
                 )
                 .unwrap();
-            assert_eq!(row.reason, None);
             let monitor = state.recovery.get(&id);
             println!(
                 "cut={at:?} branch={branch} duty={duty:?} fixture_g={HEAD:?} monitor={monitor:?}"
             );
             assert!(!matches!(monitor, Some(RecoveryState::Recovered(_))));
+            row.reason
         };
-        let resolution = |applied| Input::Resolution {
-            request_id: id,
-            at: force.clone(),
-            applied,
+        let resolve = |state: &mut State, seq, applied| {
+            step(
+                state,
+                &cfg,
+                seq,
+                tick,
+                None,
+                Input::Resolution {
+                    request_id: id,
+                    at: force.clone(),
+                    applied,
+                },
+            )
         };
         let activation = Activation {
             branch: 1,
@@ -447,22 +456,18 @@ fn finalized_force_resolution_at_expire_boundary() {
             deadline_us: expire.key_us,
         };
         if expire.key_us < force.key_us {
-            observe(&mut state, 15, 0, &expire, Duty::Halt);
-            let forged = step(
-                &mut state,
-                &cfg,
-                16,
-                tick,
-                None,
-                resolution(Some(activation)),
+            assert_eq!(
+                observe(&mut state, 15, 0, &expire, Duty::Halt).as_deref(),
+                Some("CONTROL_IN_FLIGHT")
             );
+            let forged = resolve(&mut state, 16, Some(activation));
             assert_eq!(forged.reason.as_deref(), Some("WRONG_APPLIED_DUTY"));
             assert_eq!(state.requests.active, Some(id));
             assert_eq!(
                 state.requests.history[&id].stage,
                 Stage::Finalized(inclusion)
             );
-            let noop = step(&mut state, &cfg, 17, tick, None, resolution(None));
+            let noop = resolve(&mut state, 17, None);
             assert_eq!(noop.reason, None);
             assert_eq!(
                 state.requests.history[&id].stage,
@@ -477,14 +482,7 @@ fn finalized_force_resolution_at_expire_boundary() {
                 forged.reason
             );
         } else {
-            let activated = step(
-                &mut state,
-                &cfg,
-                15,
-                tick,
-                None,
-                resolution(Some(activation)),
-            );
+            let activated = resolve(&mut state, 15, Some(activation));
             assert_eq!(activated.reason, None, "at={force:?} expire={expire:?}");
             assert_eq!(
                 state.requests.history[&id].stage,
@@ -505,9 +503,9 @@ fn finalized_force_resolution_at_expire_boundary() {
                 state.requests.active,
                 state.recovery.get(&id)
             );
-            observe(&mut state, 16, 1, &force, next);
+            assert_eq!(observe(&mut state, 16, 1, &force, next), None);
             if expire.key_us == force.key_us {
-                observe(&mut state, 17, 1, &expire, Duty::Halt);
+                assert_eq!(observe(&mut state, 17, 1, &expire, Duty::Halt), None);
             }
         }
         assert!(state.requests.active().is_none());
