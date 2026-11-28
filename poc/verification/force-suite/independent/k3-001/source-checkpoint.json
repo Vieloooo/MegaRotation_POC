@@ -1,0 +1,57 @@
+{
+  "status": "SEALED_INPUT_BOUND_SOURCE_CHECKED_ADAPTER_IN_PROGRESS",
+  "input_binding": {
+    "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/force-suite/independent/k3-001/input-bindings.json",
+    "sha256": "4609d04528cff8df20bdd8e5296fbb2a9bb70590d6d3a95d6473c9b0df06d260",
+    "bytes": 5104
+  },
+  "producer_candidate": "b431a1e815967582a464a2898a055995e93c708a",
+  "bundle_sha256": "8585802f2e424a43d0be0ce0071b5856d205fdb2fd037267e208d0da72addc15",
+  "outer_sha256": "28fa6e090e99fa4c2cbf0b7b9d087f90a549047a83f7661b5d8344fe9b7e2d4c",
+  "source_first_script": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/source-preparation/read_seal.py",
+    "sha256": "0363a41f4ae984a5525804415d6e1deaed08570f32cd47613cbc247bd64d2835",
+    "bytes": 5974
+  },
+  "source_first_output": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/source-preparation/source-stdout.txt",
+    "sha256": "dc8dbe221ffdf9db9e6db8cd1b9ef613ac66f852937b9cc1284dc292b83b0c56",
+    "bytes": 1451
+  },
+  "official_companion_report": null,
+  "whole_f1_verdict": "INCONCLUSIVE",
+  "runtime_endpoint": {
+    "event_sha256": "51d68f56efa81df65a52261f7f3ebfcb0adea6adfd77bb4615fa236fa2edc2cd",
+    "seq": 54447,
+    "tick_us": 51510250
+  },
+  "source_checked_facts": {
+    "authority_successful_records": 2,
+    "first_activation_key_us": 26000000,
+    "first_actual_source": "B",
+    "first_actual_target": "C",
+    "first_actual_anchor_height": 1,
+    "first_actual_branch_r": [
+      1,
+      1
+    ],
+    "required_B_physical_h14_coverage": "NOT_HIT; scoped coverage failure pending same-checker report",
+    "second_activation_key_us": 54000000,
+    "second_applied_before_end": false,
+    "frozen_height_claim": 20,
+    "frozen_cut_rule": "derive again from complete authoritative record/whole Append in adapter; not treat claims as proof",
+    "required_K3": {
+      "anchor_height": 14,
+      "branch": 1,
+      "r": 2
+    }
+  },
+  "pending": [
+    "same actual_g1 raw adapter consumes this input",
+    "independent full G/native/Final/padding and two reader execution/slow source checks",
+    "same-SHA narrow verifier/tester and minimum new negative cases"
+  ],
+  "new_sut_processes": 0,
+  "new_rust_builds": 0,
+  "old_reports_tools_and_originals": "unchanged"
+}
