@@ -1,0 +1,44 @@
+{
+  "version": "fs04-e-p1-v1",
+  "status": "SOURCE_READY_FS01_INTERFACE_PENDING",
+  "baseline_sha": "64cf3edb88275b9bb62c617c7b5c427471b807b1",
+  "first_source_commit": "32c8ef5231d38d9e4295f13c69d94314130130b3",
+  "branch": "codex/fs04-source-expectations",
+  "worktree": "/home/jy/.codex/worktrees/fce4/megaroation_poc",
+  "fs01_contract_sha": null,
+  "fs01_contract_sha256": null,
+  "integrated_candidate_sha": null,
+  "expectations_sha256": "5416002cb3faff663a9cfe2cd27d9f7deed02e6d3f162489c5b1dcaee43b1f39",
+  "coverage_sha256": "9904d96958cab2186206d22b726cb2b9c65db933d83fa4cffb4b20353758c526",
+  "report_schema_sha256": "2b711928f402033d1506e1804a5f9035caac82690aae6bc294154e2065a0c2c1",
+  "source_manifest_sha256": "151edefe84d8eb22d71f6c077a3b4e91b3202bb5a489dc4faa2a6e079b9918e5",
+  "source_recomputation_sha256": "01cc6805c2b8d461e7174e44bb87c200e775ee6e9ba813b7ec6a72ac98edbe91",
+  "sut_executions": 0,
+  "source_arithmetic": {
+    "classification": {
+      "B": 4992,
+      "C": 4056,
+      "NO_TARGET": 17576,
+      "PROGRESSING": 6144
+    },
+    "directed_pairs": 64,
+    "atomic_paths": 64,
+    "ordered_paths": 128,
+    "changed_steps": 264,
+    "contexts_path_labels": 1632,
+    "pending_vectors": 20,
+    "schedule_byte_match": true,
+    "schedule_events": 60
+  },
+  "required_coordination": [
+    "Exact FS01-I full SHA/hash and actual evidence-field/step mapping",
+    "Exact 1s proposal expiry interpretation",
+    "Pure candidate expansion before unbroadcast immutable viable reservation interpretation"
+  ],
+  "limits": [
+    "P1 source contract/report shape only; checker not implemented",
+    "No Authority/native Final/15-process/K1-K4/long-run runtime execution",
+    "Lead effective model/effort unconfirmed; configured request gpt-6.1-sol/ultra; no runtime introspector"
+  ],
+  "large_future_artifact_root": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/"
+}
