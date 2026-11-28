@@ -1,5 +1,17 @@
 # 首批派发与巡检记录
 
+## 2026-11-28T23:45 巡检：首K3完整封存，G4与独立验收接续
+
+原K3已COMPLETED/exit0/END_CONDITION，末seq54447/τ51.510250；bundle8585802f2e424a43d0be0ce0071b5856d205fdb2fd037267e208d0da72addc15、outer28fa6e090e99fa4c2cbf0b7b9d087f90a549047a83f7661b5d8344fe9b7e2d4c协调首读和收尾复算一致。H*=20、gpos00010000000001ca5fc0040000000000000052、freeze marker seq19824/tick30.041、frozenrows5a88a220…保留。FS05独立读件核54447行/66776 ref及frames，h0–h20两D native/父链/postroot/DEP/Kept逐行与冻结G对应并联结实际receipt/DA/N64。墙钟2945.16s；h14/r2关键分支仍未命中，不把exit0/排空当K3通过。数据记录提交8c42d54b252c2a99374368b2d74c5ec9fd854d5b。
+
+FS05明确确认recorder/wrapper/runner/native/15workers退出、heavy无持有者、19依赖不变、caller退出时b431/clean；此后不再读105f源码，仅data归档。协调收到确认后才释放sourcehold，按已冻G4合同续派原FS01（新turn01a222d3-67b9-7223-bf59-32fc80c48f2e）；同时按新sealed合同续派原FS04（新turn01a222d1-f29f-74d0-aff9-d7a05a784f6d）。两者均同原chat/managed工作树，Ultra/default显式ACK，未恢复HUMAN_REVIEW/用户停止聊天。
+
+G4只做Build开始选槽、虚拟padding前态、digest物理祖先与完整交付四接缝，固定case/cut/签名/终止史不改。不只改高度、不伪造physical/Final、不改GFR/Force/Core规则。旧debug实测约49min后，新候选可固定release保持overflowchecks并如实记flags/哈希，收益待测；不是改变聊天Fast设置，不重绑旧数据，不混四case binary。
+
+新FS04原包验收使用已验prefix9f和Final959，明确第一Force实际h1/C/β1r1、第二Authority收录b22/act54但终点未到54，不能把收录/应用混算或抹第二笔。完整freeze/D/slowWAIT/27.200同位置事实从新封存原件重算，缺证/覆盖与协议事实分列，不跑生产GFR/D当oracle。
+
+当前FS01 G4与FS04sealed intake两活跃，其余阶段等待；无须HALT。原生cursor与lead Ultra已核，default沿新ACK、内部6.2角色effort；heartbeat存在/持续180s记录，monitor.enabled=true。正式四case/矩阵/长跑仍未通过，工作未完成不关闭监控。
+
 ## 2026-11-28T23:34 巡检：前缀准备收口，原K3仍待D20
 
 FS04准备组件9f2a883d9b4f9f9458fa5bc8ad1ea4c3fe6e41da正常completed，23来源向量/5unit组经独立及同SHA Tester通过。checkpoint60cdeac773ac4a2d900b4a9fcc19ecaf078bd41fae74cd1b452106b3e2f84ee3协调实算一致；状态PREPARATION/INCONCLUSIVE，实际case执行0/liveintake false，不是K3验收。源限制H3完整record digest/wave仍明确，不引入新框架，等sealed包再复用同checker/API接原件。

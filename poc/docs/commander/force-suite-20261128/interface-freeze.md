@@ -51,3 +51,7 @@ G3 codeb431/binary438已窄验收，原FS05按fs05-g3-live-k3.md只读使用105f
 ## G4待租约解除的迟入修订（2026-11-28）
 
 只读triage确认24.0075首Build错误取h11，先于24.250 production cut；修订必须同时覆盖slot(c_start)、虚拟padding执行前态、digest物理祖先和完整交付，不伪造中间physical或Final，不改故障时刻。根g4-late-entry-physical-gap.md仅在FS05当前执行/封包结束且sourcehold明确释放后派原FS01实施；新增明确owner为native_application.rs及原profile/hub必要适配，未派代码任务、当前105f仍b431。公共Merge/metadata/bridge规则与子模块保持，不把G4扩成全系统恢复。
+
+## 首K3封存后的租约交接（2026-11-28）
+
+原K3 bundle8585802f…/outer28fa6e09…到51.510250/H20，FS05明确确认15workers及全部runner/封包进程退出、无锁、源码读完。sourcehold已释放后才续派原FS01 G4代码及原FS04 sealed验收；合同fs04-k3-001-sealed-handoff.md给全hash和frozen cut，覆盖未达/两次收录与一次已应用分列。G4新构建可固定release并保持overflowchecks，先实跑测量不承诺收益；不能重绑旧debug数据或混用同一suite binary。

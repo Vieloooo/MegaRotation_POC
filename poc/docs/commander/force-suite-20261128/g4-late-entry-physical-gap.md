@@ -11,3 +11,7 @@
 原FS01唯一writer新增明确路径poc/prototypes/i1b-runtime/src/native_application.rs，以及原m1_smoke/profile.rs、hub.rs必要适配/inline或既有自有harness。若需其他共享路径先给精确缺口；不改core Merge/metadata规则、RegionalBFT submodule、Cargo/lock、schema/ABI或其他owner算法。先local短合同/源先行独立预期再Builder，新具名候选独立复核与最少必要回归：迟入首physical、同窗后继gap、错误parent/DEP/pre-root、Build跨槽/stop、cut前有效body跨cut继续Finalize/Publish。再用原K3输入真实重放核h14和r2。
 
 修后预算/首view是否成功仍以真实原件验证，不能从五人Enter推定。24.250 cut/原K3.json故障保持不变；若真需要新height-gate表达，应单独提源证据/接口合同，不能移动时刻或改物理目标追覆盖。沿同一程序/原managed工作树/原重锁，不扩在线snapshot/通用恢复/BFT实现。原失败轨迹与诊断永久保留。
+
+## 新候选的有界构建选择
+
+已封原debug K3为51.510250虚拟秒、2945.16秒墙钟。新G4源修订后可固定release构建作为后续同版suite的唯一SUT binary（--release --locked --offline，保持现有overflow-checks）；直接测试/工具链/flags/binary hash如实记录。不得为墙钟改协议参数、密码学检查或故障，不需要性能框架；收益未经实跑测量不得承诺。原debug数据保持原hash，不能重绑到release或混用同一四case/配对的binary。先修必要语义，再用短实际运行校准资源，长跑仍在四case之后。
