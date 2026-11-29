@@ -150,7 +150,7 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
         results.gaps.append(issue("intake/events", "schedule", "original event stream",
                                   "at least one verifiable delivery", None, [manifest_blob.loc("events")]))
     ordered_public(events, results)
-    positioned_g(events, results, profile)
+    positioned_g(events, results, profile, archive)
     if scope == "case":
         public = public_inputs(events, results)
         stages = (
@@ -159,9 +159,11 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
             ("governance", lambda: governance_checks(events, results, public)),
             ("g", lambda: final_and_public(events, results, public, archive, profile, materials, manifest, helper)),
             ("d", lambda: replay_d(events, results, archive, profile, materials, manifest)),
-            ("g", lambda: compare_g_anchors(events, results)),
+            ("g", lambda: compare_g_anchors(events, results, archive)),
             ("g", lambda: verify_g(events, results, public, archive, profile, materials, manifest)),
-            ("governance", lambda: verify_releases(events, results, archive, public, profile, materials)
+            ("governance", lambda: verify_releases(events, results, archive, public, profile, materials,
+                                                   manifest.get("last_tick_us") if manifest["termination"] == "complete"
+                                                   else None)
              if not directed else None),
         )
         for stream, run in stages:

@@ -42,6 +42,7 @@ class Results:
     d_frontiers: dict = field(default_factory=dict)
     d_history: dict = field(default_factory=lambda: defaultdict(list))
     d_cuts: dict = field(default_factory=dict)
+    d_cut_sources: dict = field(default_factory=dict)
     g_witnesses: list = field(default_factory=list)
     native_enter: dict = field(default_factory=lambda: defaultdict(dict))
     g_verified: dict = field(default_factory=dict)
@@ -54,6 +55,7 @@ class Results:
     signing_frontier: int | None = None
     l1_send_ticks: dict = field(default_factory=dict)
     l1_raw_tx: dict = field(default_factory=dict)
+    l1_control_sends: dict = field(default_factory=dict)
     l1_finalized: dict = field(default_factory=dict)
     l1_mined: dict = field(default_factory=dict)
     l1_read: dict = field(default_factory=dict)
