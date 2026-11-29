@@ -6,7 +6,7 @@
 
 `--review-card` 和 `--review-card-sha256` 来自协调者。JSON 的 `status` 为 `VERIFIED`，`candidate_commit` 为全量 Git SHA，`m1_smoke_sha256` 为正式二进制 SHA-256。`checker_sha256` 使用 RS05 报告的同一 Python 源文件指纹。`runtime_capture_v1` 表示该候选已接通下述归档协议。`verified_adapters` 逐项登记语料的 `required_adapters`。`runtime_tools` 可按 `RESUME_SUITE_*` 或 `FORCE_SUITE_*` 的环境变量名绑定本地依赖文件，各项含绝对 `path` 和 `sha256`。原生 Final 助手的独立 `final_helper` 绑定使用相同两个字段。
 
-N64 卡加入 `short_acceptance`，按 case ID 列每份已通过的 N28 包和报告，分别写 `manifest`、`manifest_sha256`、`report`、`report_sha256`。E2 的暂停包和独立报告用同样字段放入 `e2_pause`。短测终点必须是同 revision、同二进制、同 RS05 指纹的 case 层 PASS。运行器会对照 E2 实际暂停回执和完整规范流。`long_resource_calibration.short_case` 指向实测短包，`projections` 包含 `estimated_events`、`estimated_evidence_bytes`、`free_floor_bytes` 与 `host_wall_limit_s`。现有输入的 N64 上限是 1000 万事件与 16 GiB，预留空间另计。
+N64 卡加入 `short_acceptance`，按 case ID 列每份已通过的 N28 包和报告，分别写 `manifest`、`manifest_sha256`、`report`、`report_sha256`。E2 的暂停包和独立报告用同样字段放入 `e2_pause`。主要短测以及实际 Hub 边界需要同 revision、同二进制、同 RS05 指纹的端到端 PASS。T11 需要各具名 N28 状态机臂的组件层 PASS，绑定其各自 producer 与相同 RS05 指纹。P1 单独路径延迟和 Certifier 替代臂可以提交对应的具名组件 PASS。运行器会对照 E2 实际暂停回执和完整规范流。`long_resource_calibration.short_case` 指向实测端到端短包，`projections` 包含 `estimated_events`、`estimated_evidence_bytes`、`free_floor_bytes` 与 `host_wall_limit_s`。现有输入的 N64 上限是 1000 万事件与 16 GiB，预留空间另计。
 
 ## 运行端发给封包器的字段
 

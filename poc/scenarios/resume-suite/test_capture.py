@@ -66,8 +66,8 @@ class CaptureTest(unittest.TestCase):
     def test_positioned_followup_cases_preserve_original_inputs(self):
         matrix = run.load_json(run.HERE / "boundary-matrix-serial.json")
         plan = run.load_json(run.HERE / "port-plan.json")
-        directed = matrix["directed_proof_required"]
-        self.assertEqual(directed, ["E2-t11-expire-equality"])
+        directed = matrix["directed_state_machine"]
+        self.assertEqual(tuple(directed), run.STATE_MACHINE_CASES)
         self.assertFalse(set(matrix["cases"]) & set(directed))
         for case in matrix["after_hub_wiring_and_rs05_registration"] + directed:
             original = plan["cases"][case]["compare_to"]
@@ -76,6 +76,89 @@ class CaptureTest(unittest.TestCase):
             for key in ("profile", "seeds", "fault_batches", "end"):
                 self.assertEqual(candidate[key], baseline[key], (case, key))
             self.assertNotEqual(candidate["run_id"], baseline["run_id"])
+
+    def test_verified_named_directed_input_binds_original_digests(self):
+        for case in run.STATE_MACHINE_CASES:
+            root = self.root / case
+            root.mkdir()
+            archive = force.Archive(root)
+            ref, scenario, profile = bundle.copy_inputs(archive, run.HERE, run.HERE / f"cases/{case}.json")
+            entry = bundle.bind_corpus(archive, scenario, run.HERE)
+            self.assertEqual((entry["layer"], entry["verification_scope"]), ("component", "state_machine"))
+            manifest = {"case_id": case, "run_id": scenario["run_id"], "scenario": ref, "pending": [],
+                        "attempt_id": case, "wall_pause": None, "materials": profile["materials"],
+                        "limits": profile["limits"], "binary_sha256": {}, "verification_scope": "state_machine"}
+            source = self.root / f"{case}-source"
+            source.mkdir()
+            (source / "raw.bin").write_bytes(b"raw transaction test fixture")
+            (source / "request.json").write_bytes(b"{}")
+            supplied = source / "input.json"
+            named = {"schema_version": 1, "case_id": case, "run_id": manifest["run_id"],
+                     "scenario_sha256": ref["sha256"], "raw_tx_ref": bundle.file_ref(source, "raw.bin"),
+                     "request_ref": bundle.file_ref(source, "request.json")}
+            supplied.write_bytes(force.json_bytes(named))
+            run.bind_directed_input(supplied, archive, manifest)
+            invocation = run.write_native_invocation(SimpleNamespace(candidate="b"*40), archive, manifest, {})
+            bound = bundle.decode(bundle.checked_ref(root, invocation).read_bytes())
+            plan = bundle.decode(bundle.checked_ref(root, bound["boundary_plan_ref"]).read_bytes())
+            self.assertTrue(plan["rule"]["directed_only"])
+            self.assertEqual(plan["rule"]["directed_authorization"], {
+                "raw_tx_sha256": named["raw_tx_ref"]["sha256"], "request_sha256": named["request_ref"]["sha256"],
+            })
+            self.assertEqual(bound["verification_scope"], "state_machine")
+            self.assertEqual(manifest["directed_authorization"], {
+                **plan["rule"]["directed_authorization"], "request_ref": bound["directed_resume"]["request_ref"],
+            })
+
+            self.assertEqual(bundle.checked_ref(root, bound["directed_resume"]["request_ref"]).read_bytes(), b"{}")
+            (root / bound["directed_resume"]["raw_tx_ref"]["path"]).write_bytes(b"substitution")
+            with self.assertRaisesRegex(ValueError, "stale evidence digest"):
+                run.check_directed_originals(root, manifest)
+
+    def test_direct_named_slot_completes_at_state_machine_endpoint(self):
+        archive = force.Archive(self.root)
+        case = "E2-t11-expire-equality"
+        scenario_ref, scenario, profile = bundle.copy_inputs(archive, run.HERE, run.HERE / f"cases/{case}.json")
+        bundle.bind_corpus(archive, scenario, run.HERE)
+        manifest = {"case_id": case, "run_id": scenario["run_id"], "scenario": scenario_ref,
+                    "verification_scope": "state_machine", "layer": "component", "pending": [],
+                    "attempt_id": case, "materials": profile["materials"], "limits": profile["limits"],
+                    "end": scenario["end"], "fault_batch_count": 2, "wall_pause": None,
+                    "binary_sha256": {}, "termination": None,
+                    "runtime": {"exit_code": 0, "wall_limited": False, "disk_limited": False}}
+        source = self.root / "originals"
+        source.mkdir()
+        (source / "raw.bin").write_bytes(b"transaction fixture")
+        (source / "request.json").write_bytes(b"{}")
+        named = source / "input.json"
+        named.write_bytes(force.json_bytes({
+            "schema_version": 1, "case_id": case, "run_id": scenario["run_id"],
+            "scenario_sha256": scenario_ref["sha256"], "raw_tx_ref": bundle.file_ref(source, "raw.bin"),
+            "request_ref": bundle.file_ref(source, "request.json"),
+        }))
+        run.bind_directed_input(named, archive, manifest)
+        run.write_native_invocation(SimpleNamespace(candidate="b"*40), archive, manifest, {})
+        plan, bound = manifest["boundary_plan"], manifest["directed_resume"]
+        receipt = {"schema_version": 1, "case_id": case, "run_id": scenario["run_id"], "plan": plan,
+                   "status": "hit", "tick_us": 79_999_000, "reason": "directed_resume_at_named_slot",
+                   "object": {"actual_next_block": 40, "lane": "governance", "raw_tx_ref": bound["raw_tx_ref"],
+                              "request_or_job_ref": bound["request_ref"],
+                              "class": {"kind": "verified_resume", "range": {"target_height": 67}}}}
+        archive.put("boundary_journal", bundle.BOUNDARY_RECEIPTS, force.json_bytes(receipt))
+        end_tick = 90_001_000
+        event = dict.fromkeys(bundle.EVENT_FIELDS)
+        event.update(schema_version=1, run_id=scenario["run_id"], seq=1, outcome="COMMITTED",
+                     recipient="gfr_a", delivery={"delivered_tick_us": end_tick})
+        events = archive.put("events", bundle.FALLBACK_EVENTS, force.json_bytes(event))
+        archive.put("capture", bundle.RUNTIME_INDEX, force.json_bytes({
+            "schema_version": 1, "run_id": scenario["run_id"], "termination": "complete",
+            "last_tick_us": end_tick, "stop_reason": "state_machine_terminal",
+            "last_public_positions": {"gfr_a": {"key_us": 90_000_000}}, "events": events,
+        }))
+        bundle.collect_capture(self.root, manifest)
+        self.assertTrue(manifest["boundary_receipts_complete"])
+        self.assertEqual(manifest["termination"], "complete")
+        self.assertEqual(manifest["last_tick_us"], end_tick)
 
     def test_pair_exports_only_committed_objects_and_original_frame_tape(self):
         archive = force.Archive(self.root)
