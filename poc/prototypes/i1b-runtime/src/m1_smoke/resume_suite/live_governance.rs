@@ -1,5 +1,7 @@
 //! Joins actual released inputs for one signer and hosts the single RS04 committee.
 
+pub(crate) mod anchor_path;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -158,6 +160,7 @@ struct Signer {
     probes: [Option<(u64, FileRef)>; 3],
     probe_floors: [Option<u64>; 3],
     anchor: [Option<(AnchorPath, FileRef)>; 3],
+    anchor_produced: BTreeMap<String, String>,
     last_receipt: u64,
     observations: BTreeMap<u64, (u64, u64, Option<FileRef>)>,
     received: BTreeMap<u64, (u64, u64, Hash32)>,
@@ -572,6 +575,10 @@ impl<'a> LiveGovernance<'a> {
                 slot.probe_floors[index] = Some(round);
             }
             SignerInput::AnchorPath(reference) => {
+                check(
+                    slot.anchor_produced.get(&reference.path) == Some(&reference.sha256),
+                    "anchor path was not produced from this signer's committed regional observation",
+                )?;
                 let path: AnchorPath =
                     serde_json::from_slice(&reference_bytes(&host.root, &reference)?)?;
                 check(
@@ -1146,6 +1153,7 @@ impl Signer {
             probes: [None, None, None],
             probe_floors: [None; 3],
             anchor: [None, None, None],
+            anchor_produced: BTreeMap::new(),
             last_receipt: 0,
             observations: BTreeMap::new(),
             received: BTreeMap::new(),
