@@ -31,6 +31,7 @@ pub(super) struct Port {
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
+    authority_values: bool,
 }
 
 impl Port {
@@ -62,6 +63,7 @@ impl Port {
             child,
             input,
             output,
+            authority_values: false,
         })
     }
 
@@ -73,7 +75,13 @@ impl Port {
         serde_json::to_writer(&mut *input, &command)?;
         input.write_all(b"\n")?;
         input.flush()?;
-        self.receive()
+        let mut reply = self.receive()?;
+        if self.authority_values {
+            reply.as_object_mut().and_then(|row| row.remove("value")).ok_or_else(||
+                problem(format!("RESUME Authority reply has no value: {reply}")))
+        } else {
+            Ok(reply)
+        }
     }
 
     fn receive(&mut self) -> M1Result<Value> {
@@ -162,7 +170,9 @@ impl SuiteL1 {
         let contracts = artifact.parent().and_then(Path::parent)
             .filter(|path| path.join("CommitteeControlAuthority.sol/CommitteeControlAuthority.json") == artifact)
             .ok_or_else(|| problem("invalid bound Authority artifact path"))?;
-        Self::boot(root, inputs, FINALITY_US, &python, &script, &anvil, contracts)
+        let host = Self::boot(root, inputs, FINALITY_US, &python, &script, &anvil, contracts)?;
+        host.signing.borrow_mut().authority_values = true;
+        Ok(host)
     }
 
     fn boot(
@@ -181,7 +191,7 @@ impl SuiteL1 {
             .stderr(File::create(root.join("l1-port.stderr"))?).spawn()?;
         let input = child.stdin.take();
         let output = BufReader::new(child.stdout.take().ok_or_else(|| problem("missing Force L1 child stdout"))?);
-        let mut port = Port { child, input, output };
+        let mut port = Port { child, input, output, authority_values: false };
         let bootstrap = port.receive()?;
         let config: l1_adapter::Config = serde_json::from_value(bootstrap["config"].clone())?;
         check(config.chain_id == inputs.config.chain_id && config.slot_seconds * 1_000_000 == inputs.config.l1_block_us
