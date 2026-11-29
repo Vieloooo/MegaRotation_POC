@@ -140,6 +140,24 @@ impl GSource {
         })
     }
 
+    pub(super) fn selected(
+        &self,
+    ) -> (
+        &ExecutionAnchor,
+        u64,
+        Option<&ReplayPosition>,
+        &[ChainEntry],
+        &[GRow],
+    ) {
+        (
+            &self.genesis,
+            self.branch,
+            self.position.as_ref(),
+            &self.entries,
+            &self.rows,
+        )
+    }
+
     pub(crate) fn apply(
         &mut self,
         at: Delivery,

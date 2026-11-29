@@ -201,6 +201,20 @@ impl CommittedGSource {
         Ok(evidence)
     }
 
+    pub(crate) fn prefix_at(
+        &self,
+        position: Option<&ReplayPosition>,
+    ) -> Result<Option<&[ChainEntry]>, ReadError> {
+        let Some(position) = position else {
+            return Ok(Some(&[]));
+        };
+        let encoded = encode_position(position).map_err(invalid)?;
+        Ok(self
+            .captures
+            .get(&encoded)
+            .map(|capture| &self.rows(capture.generation).0[..capture.through]))
+    }
+
     fn rows(&self, generation: usize) -> (&[ChainEntry], &[(RowAcceptance, Vec<u8>)]) {
         match self.retired.get(generation) {
             Some(old) => (&old.entries, &old.acceptances),
