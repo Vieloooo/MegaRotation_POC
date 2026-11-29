@@ -2,7 +2,7 @@
 use super::{
     PortResult,
     api::{FileRef, GChange, GCommit, HistoricalCut, ReaderId, Wait},
-    config::BoundInput,
+    config::{BoundInput, Materials},
 };
 use crate::m1_smoke::{
     check, checked,
@@ -55,18 +55,151 @@ struct PublicMaterial {
     genesis: ExecutionAnchor,
 }
 
-pub(crate) fn native_inputs(input: &BoundInput, root: &Path) -> PortResult<PublicInputs> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkloadMaterial {
+    rule: String,
+    seed: u64,
+    payer: u8,
+    payee: u8,
+    initial_balance: u64,
+}
+
+pub(crate) struct NativeManifest {
+    genesis: FileRef,
+    public_config_projection: Option<FileRef>,
+    runtime_tools: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct ManifestDocument {
+    genesis: Option<FileRef>,
+    public_config_projection: Option<FileRef>,
+    run_id: Option<String>,
+    #[serde(alias = "materials")]
+    inputs: Option<Materials>,
+    files: Option<ManifestFiles>,
+    #[serde(default)]
+    runtime_tools: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct ManifestFiles {
+    genesis: Option<FileRef>,
+    public_config_projection: Option<FileRef>,
+}
+
+impl NativeManifest {
+    pub fn load(
+        root: &Path,
+        path: &Path,
+        input: &BoundInput,
+        invocation: bool,
+    ) -> PortResult<Self> {
+        let root = root.canonicalize()?;
+        let path = path.canonicalize()?;
+        check(
+            path.is_file() && path.starts_with(&root),
+            "RESUME material manifest is outside input root",
+        )?;
+        let manifest: ManifestDocument = serde_json::from_slice(&fs::read(path)?)?;
+        check(
+            manifest
+                .run_id
+                .as_ref()
+                .is_none_or(|id| *id == input.scenario.run_id)
+                && manifest
+                    .inputs
+                    .as_ref()
+                    .is_none_or(|refs| *refs == input.profile.materials)
+                && (!invocation
+                    || (manifest.run_id.is_some()
+                        && manifest.inputs.is_some()
+                        && manifest.genesis.is_some())),
+            "RESUME invocation does not bind the loaded scenario and material refs",
+        )?;
+        let files = manifest.files.unwrap_or(ManifestFiles {
+            genesis: None,
+            public_config_projection: None,
+        });
+        Ok(Self {
+            genesis: material_binding(manifest.genesis, files.genesis)?
+                .ok_or_else(|| problem("missing bound RESUME genesis FileRef"))?,
+            public_config_projection: material_binding(
+                manifest.public_config_projection,
+                files.public_config_projection,
+            )?,
+            runtime_tools: manifest.runtime_tools,
+        })
+    }
+}
+
+fn material_binding(
+    direct: Option<FileRef>,
+    archived: Option<FileRef>,
+) -> PortResult<Option<FileRef>> {
+    check(
+        direct
+            .as_ref()
+            .zip(archived.as_ref())
+            .is_none_or(|(a, b)| a == b),
+        "contradictory RESUME native material references",
+    )?;
+    Ok(direct.or(archived))
+}
+
+pub(crate) fn native_inputs(
+    input: &BoundInput,
+    root: &Path,
+    manifest: &NativeManifest,
+) -> PortResult<PublicInputs> {
     let root = root.canonicalize()?;
     let refs = &input.profile.materials;
     let read = |reference| reference_bytes(&root, reference);
-    let public: PublicMaterial = serde_json::from_slice(&read(&refs.public_config)?)?;
+    let config_bytes = read(&refs.public_config)?;
+    let genesis_bytes = read(&manifest.genesis)?;
+    let config = PublicConfig::decode(&config_bytes)?;
+    let genesis = ExecutionAnchor::decode(&genesis_bytes)?;
+    check(
+        config.encode_checked()? == config_bytes && genesis.encode_checked()? == genesis_bytes,
+        "RESUME native config or genesis is not canonical",
+    )?;
+    check(
+        genesis.anchor == config.genesis
+            && genesis.native_hash == config.genesis_native_hash
+            && genesis.state.root()? == config.genesis_state_root,
+        "RESUME genesis descriptor, native hash or state root differs from canonical config",
+    )?;
+    if let Some(reference) = &manifest.public_config_projection {
+        let projection: PublicMaterial = serde_json::from_slice(&read(reference)?)?;
+        check(
+            projection.config == config && projection.genesis == genesis,
+            "RESUME public configuration projection differs from canonical config or genesis",
+        )?;
+    }
     let inputs = PublicInputs {
-        config: public.config,
-        genesis: public.genesis,
+        config,
+        genesis,
         registry: RegistryRecord::decode(&read(&refs.registry)?)?,
         dep: DepFixture::decode(&read(&refs.dep)?)?,
         l1: L1Fixture::decode(&read(&refs.l1_headers)?)?,
     };
+    let workload: WorkloadMaterial = serde_json::from_slice(&read(&refs.workload)?)?;
+    check(
+        workload.rule == "p0-transfer-1-plus-seed-plus-height-mod-3-v1"
+            && (workload.payer, workload.payee) == (1, 2)
+            && workload.seed == input.scenario.seeds.workload
+            && workload.seed == super::super::profile::SEED
+            && inputs
+                .genesis
+                .state
+                .accounts
+                .get(&workload.payer)
+                .is_some_and(|account| {
+                    account.nonce == 0 && account.balance == workload.initial_balance
+                }),
+        "RESUME workload differs from canonical genesis or the native transfer rule",
+    )?;
     check(
         input.profile.config_ref == poc_types::hex(inputs.config.reference()?.as_bytes())
             && inputs.config.chain_id == 31337
@@ -100,6 +233,32 @@ pub(crate) fn native_inputs(input: &BoundInput, root: &Path) -> PortResult<Publi
     Ok(inputs)
 }
 
+pub(in crate::m1_smoke) fn native_material_receipt(
+    input: &BoundInput,
+    root: &Path,
+    manifest_path: &Path,
+    output: &Path,
+) -> PortResult<()> {
+    let manifest = NativeManifest::load(root, manifest_path, input, false)?;
+    let public = native_inputs(input, root, &manifest)?;
+    let hex = |hash: &poc_types::domain::Hash32| poc_types::hex(hash.as_bytes());
+    let receipt = json!({
+        "schema_version": super::api::VERSION,
+        "result": "NATIVE_INPUT_BOUND",
+        "run_id": input.scenario.run_id,
+        "scenario_sha256": input.scenario_sha256,
+        "sequence_window_blocks": input.profile.sequence_window_blocks,
+        "config_ref": poc_types::hex(public.config.reference()?.as_bytes()),
+        "public_config": input.profile.materials.public_config,
+        "genesis": manifest.genesis,
+        "public_config_projection": manifest.public_config_projection,
+        "genesis_native_hash": hex(&public.genesis.native_hash),
+        "genesis_state_root": hex(&public.genesis.state.root()?),
+    });
+    durable_file(output, &serde_json::to_vec_pretty(&receipt)?)?;
+    Ok(())
+}
+
 pub struct ReplayProgress {
     pub commit: Option<GCommit>,
     pub wait: Option<Wait>,
@@ -116,10 +275,16 @@ pub struct PublicReplay {
 }
 
 impl PublicReplay {
-    pub fn open(input: &BoundInput, input_root: &Path, attempt: &Path) -> PortResult<Self> {
+    pub fn open(
+        input: &BoundInput,
+        input_root: &Path,
+        manifest_path: &Path,
+        attempt: &Path,
+    ) -> PortResult<Self> {
+        let manifest = NativeManifest::load(input_root, manifest_path, input, true)?;
+        let inputs = native_inputs(input, input_root, &manifest)?;
         fs::create_dir(attempt)?;
         let attempt = attempt.canonicalize()?;
-        let inputs = native_inputs(input, input_root)?;
         let run_id = batch_services::crypto::decode_fixed(
             &format!("0x{}", input.scenario.run_id),
             "RESUME run id",
@@ -365,9 +530,12 @@ impl Artifacts {
     }
 
     fn save(&mut self, value: &Value) -> PortResult<FileRef> {
-        let bytes = serde_json::to_vec(value)?;
-        let sha256 = poc_types::hex(&Sha256::digest(&bytes));
-        let path = format!("gfr-evidence/{sha256}.json");
+        self.save_bytes(&serde_json::to_vec(value)?, "json")
+    }
+
+    fn save_bytes(&mut self, bytes: &[u8], extension: &str) -> PortResult<FileRef> {
+        let sha256 = poc_types::hex(&Sha256::digest(bytes));
+        let path = format!("gfr-evidence/{sha256}.{extension}");
         let file = self.root.join(&path);
         if file.exists() {
             check(fs::read(file)? == bytes, "RESUME evidence hash conflict")?;
@@ -524,5 +692,186 @@ fn duty(tail: &Tail) -> Value {
         Tail::Halt { boundary, anchor } => {
             json!({"kind": "halt", "boundary": boundary, "anchor": anchor})
         }
+    }
+}
+
+/// The accepted upstream port and the one L1 driver owned by the native Hub.
+/// RS03/04 attach above the same deliveries once their interfaces are accepted.
+pub(in crate::m1_smoke) struct UpstreamRun {
+    pub input: BoundInput,
+    pub package: PathBuf,
+    pub manifest: NativeManifest,
+    pub inputs: PublicInputs,
+}
+
+impl UpstreamRun {
+    pub fn load(input: BoundInput, root: &Path, probe: bool) -> PortResult<Self> {
+        let invocation = std::env::var_os("RESUME_SUITE_INVOCATION")
+            .ok_or_else(|| problem("missing RESUME_SUITE_INVOCATION"))?;
+        let package = root.canonicalize()?;
+        let manifest = NativeManifest::load(&package, Path::new(&invocation), &input, true)?;
+        let inputs = native_inputs(&input, &package, &manifest)?;
+        check(
+            probe,
+            "RESUME full pipeline requires accepted RS03 and RS04 registration",
+        )?;
+        Ok(Self {
+            input,
+            package,
+            manifest,
+            inputs,
+        })
+    }
+
+    pub fn start(self, root: &Path) -> PortResult<(Public, UpstreamRuntime)> {
+        use super::config::{FaultOperation, ServiceRole, Trigger};
+        use crate::m1_smoke::force_suite::config::{ClockAndLinks, decode_sha};
+        let clock: ClockAndLinks = serde_json::from_slice(&reference_bytes(
+            &self.package,
+            &self.input.profile.materials.clock_and_links,
+        )?)?;
+        let cutoff = self
+            .input
+            .scenario
+            .fault_batches
+            .iter()
+            .try_fold(0, |last, batch| {
+                check(
+                    batch.operations.iter().all(|op| {
+                        matches!(
+                            op,
+                            FaultOperation::Espresso { .. }
+                                | FaultOperation::Service {
+                                    role: ServiceRole::Publisher,
+                                    ..
+                                }
+                        )
+                    }),
+                    "upstream probe accepts only real Espresso and Publisher fault operations",
+                )?;
+                let last_tick = match batch.trigger {
+                    Trigger::Tick { tick_us } => tick_us,
+                    Trigger::PublisherBeforeSubmit {
+                        deadline_tick_us, ..
+                    } => deadline_tick_us,
+                };
+                Ok::<_, Box<dyn std::error::Error>>(last.max(last_tick))
+            })?
+            .checked_add(1_000_000)
+            .ok_or_else(|| problem("upstream probe endpoint overflow"))?;
+        check(
+            cutoff > 10_000_000 && cutoff <= self.input.scenario.end.hard_end_us,
+            "upstream probe endpoint outside scenario",
+        )?;
+        let run_id = decode_sha(&self.input.scenario.run_id)?;
+        let capacity = if self.input.profile.sequence_window_blocks == 64 {
+            LogCapacity::LONG
+        } else {
+            LogCapacity::STANDARD
+        };
+        let public = Public::new_resume(
+            root,
+            self.inputs,
+            run_id,
+            self.input.profile.session_end_grace_us,
+            self.input.profile.expire_us,
+            capacity,
+        )?;
+        let attempt = root
+            .parent()
+            .ok_or_else(|| problem("missing RESUME attempt root"))?;
+        let upstream = super::upstream::Upstream::create(
+            attempt,
+            public.resume_upstream_config(
+                self.input.scenario.run_id.clone(),
+                clock.publisher_link_us,
+            ),
+        )?;
+        let l1 = crate::m1_smoke::l1::SuiteL1::start_resume(
+            root,
+            &public.inputs,
+            &self.manifest.runtime_tools,
+        )?;
+        Ok((
+            public,
+            UpstreamRuntime {
+                upstream,
+                l1,
+                publisher_l1: crate::m1_smoke::l1::Reader::resume_suite(),
+                evidence: Artifacts::new(
+                    attempt.to_owned(),
+                    self.input.profile.limits.max_evidence_bytes,
+                )?,
+                facts: BTreeMap::new(),
+                enqueued_through: BTreeMap::new(),
+                cutoff,
+                input: self.input,
+                clock,
+                run_id,
+                stopped: false,
+            },
+        ))
+    }
+}
+
+pub(in crate::m1_smoke) struct UpstreamRuntime {
+    upstream: super::upstream::Upstream,
+    pub l1: crate::m1_smoke::l1::SuiteL1,
+    pub publisher_l1: crate::m1_smoke::l1::Reader,
+    evidence: Artifacts,
+    pub facts: BTreeMap<u64, u64>,
+    pub enqueued_through: BTreeMap<super::api::Cid, u64>,
+    pub cutoff: u64,
+    pub input: BoundInput,
+    pub clock: crate::m1_smoke::force_suite::config::ClockAndLinks,
+    pub run_id: crate::Id,
+    pub stopped: bool,
+}
+
+impl UpstreamRuntime {
+    pub fn bytes(&mut self, bytes: &[u8]) -> PortResult<FileRef> {
+        self.evidence.save_bytes(bytes, "bin")
+    }
+
+    pub fn step(
+        &mut self,
+        authority: &Public,
+        delivery: super::api::Delivery,
+        input: super::api::UpstreamInput,
+    ) -> PortResult<Vec<super::api::UpstreamOutput>> {
+        use super::api::{UpstreamInput, UpstreamPort};
+        let refs = match &input {
+            UpstreamInput::Regional(result) => vec![
+                result.final_ref.clone(),
+                result.body_ref.clone(),
+                result.ancestry_ref.clone(),
+                result.ack_ref.clone(),
+            ],
+            _ => Vec::new(),
+        };
+        let bytes = RegionalBytes {
+            root: &self.evidence.root,
+            refs,
+        };
+        authority.resume_bridge(&self.publisher_l1, |inputs, stops| {
+            self.upstream
+                .port(&bytes, inputs, stops)
+                .step(delivery, input)
+        })
+    }
+}
+
+struct RegionalBytes<'a> {
+    root: &'a Path,
+    refs: Vec<FileRef>,
+}
+
+impl super::api::DeliveredBytes for RegionalBytes<'_> {
+    fn read(&self, reference: &FileRef) -> PortResult<Vec<u8>> {
+        check(
+            self.refs.contains(reference),
+            "material was not delivered to the Publisher",
+        )?;
+        reference_bytes(self.root, reference)
     }
 }

@@ -30,6 +30,16 @@ pub fn run_m4_driver(args:&[String])->M1Result<()> {m4::run_driver(args)}
 
 pub fn run(args: &[String]) -> M1Result<()> {
     match args {
+        [mode, scenario_flag, scenario, root_flag, root, output_flag, output]
+            if matches!(mode.as_str(), "--resume-suite" | "--resume-suite-upstream-probe")
+                && scenario_flag == "--scenario" && root_flag == "--input-root" && output_flag == "--output" =>
+        {
+            let root = Path::new(root);
+            let input = resume_suite::config::BoundInput::load(Path::new(scenario), root)?;
+            let input = resume_suite::runtime::UpstreamRun::load(input, root, mode == "--resume-suite-upstream-probe")?;
+            tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                .block_on(hub::run_resume_upstream(PathBuf::from(output), input))
+        }
         [mode, output_flag, output] if mode == "--resume-suite-native-probe" && output_flag == "--output" => {
             tokio::runtime::Builder::new_current_thread().enable_all().build()?
                 .block_on(hub::run_resume_probe(PathBuf::from(output)))
@@ -40,6 +50,15 @@ pub fn run(args: &[String]) -> M1Result<()> {
         {
             let input = resume_suite::config::BoundInput::load(Path::new(scenario), Path::new(root))?;
             resume_suite::config::check_receipt(&input, Path::new(output))
+        }
+        [mode, scenario_flag, scenario, root_flag, root, manifest_flag, manifest, output_flag, output]
+            if mode == "--resume-suite-check-native" && scenario_flag == "--scenario"
+                && root_flag == "--input-root" && manifest_flag == "--material-manifest"
+                && output_flag == "--output" =>
+        {
+            let root = Path::new(root);
+            let input = resume_suite::config::BoundInput::load(Path::new(scenario), root)?;
+            resume_suite::runtime::native_material_receipt(&input, root, Path::new(manifest), Path::new(output))
         }
         [mode, profile_flag, profile, output_flag, output]
             if mode == "--force-suite-export" && profile_flag == "--profile" && output_flag == "--output" =>
