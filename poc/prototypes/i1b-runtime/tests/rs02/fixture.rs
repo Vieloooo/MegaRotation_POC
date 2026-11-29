@@ -17,7 +17,10 @@ use commonware_cryptography::{
 };
 use commonware_parallel::Sequential;
 use commonware_utils::iter::NonEmpty;
-use poc_authorization::{POP_NAMESPACE, PlanOutcome, StaticScheduleProvider, ValidatedRegistry};
+use poc_authorization::{
+    ActivePolicy, HistoricalPlan, POP_NAMESPACE, PlanOutcome, RegionalPolicy,
+    StaticScheduleProvider, ValidatedRegistry,
+};
 use poc_core::{
     execution::apply,
     fixture::{CheckedSetup, DepProvider, check_setup, reg_a_l1_fixture},
@@ -49,6 +52,7 @@ type Native = Scheme<PublicKey, MinSig>;
 pub struct Fixture {
     plans: StaticScheduleProvider,
     genesis: ExecutionAnchor,
+    restored: ExecutionAnchor,
     setup: CheckedSetup,
     l1: FixtureL1Reader,
     results: Vec<BridgeResult>,
@@ -110,10 +114,24 @@ impl Fixture {
             native_hash: Hash32::new([0x42; 32]),
             anchor,
         };
-        let l1_fixture = reg_a_l1_fixture();
+        let mut l1_fixture = reg_a_l1_fixture();
+        for height in 31..=45 {
+            let parent_hash = l1_fixture.rows.last().unwrap().header.hash;
+            let timestamp_s = 2 * height;
+            l1_fixture.rows.push(L1FixtureRow {
+                header: L1Header {
+                    height,
+                    hash: Hash32::new([0x40 + height as u8; 32]),
+                    parent_hash,
+                    timestamp_s,
+                },
+                finalized_at_us: timestamp_s * 1_000_000 + 1_500_000,
+                empty_control_commitment: empty_control_commitment(),
+            });
+        }
         let dep = DepFixture {
             first_height: 1,
-            rows: vec![vec![]; 10],
+            rows: vec![vec![]; 78],
         };
         let config = PublicConfig {
             chain_id: 31337,
@@ -157,18 +175,7 @@ impl Fixture {
             panic!("native fixture genesis plan");
         };
         let descriptor = plans.descriptor(&plan, &genesis.anchor).unwrap();
-        let namespace = namespace(&descriptor);
-        let participants = plans.registry().participants(plan.region);
-        let signers = (0u8..4)
-            .map(|member| {
-                Native::signer(
-                    &namespace,
-                    participants.clone(),
-                    voting_keys[usize::from(member)].clone(),
-                )
-                .unwrap()
-            })
-            .collect::<Vec<_>>();
+        let genesis_signers = signers(&plans, &descriptor, &voting_keys);
         let metadata = RegionalMetadata::new(&config, &l1).unwrap();
         let mut state = genesis.state.clone();
         let mut parent = genesis.anchor.block.block_id;
@@ -198,21 +205,7 @@ impl Fixture {
                 .unwrap()
                 .state;
             parent = block.digest().unwrap();
-            let proposal = Proposal::new(
-                Round::new(Epoch::new(1), View::new(height)),
-                View::new(height - 1),
-                Digest(*parent.as_bytes()),
-            );
-            let votes = NonEmpty::new(
-                Finalize::sign(&signers[0], proposal.clone()).unwrap(),
-                signers[1..]
-                    .iter()
-                    .map(|signer| Finalize::sign(signer, proposal.clone()).unwrap()),
-            );
-            let proof = Finalization::from_owned_finalizes(&signers[0], votes, &Sequential)
-                .unwrap()
-                .encode()
-                .to_vec();
+            let proof = final_proof(&genesis_signers, parent, height);
             chain.push(block.clone());
             results.push(
                 BridgeResult::new(RegionalResult {
@@ -228,6 +221,98 @@ impl Fixture {
                 .unwrap(),
             );
         }
+        // The component fixture supplies the already verified execution anchor.
+        // Actual CursorSet/cut verification remains in the integrated driver.
+        let anchor = Anchor {
+            block: BlockRef {
+                height: 68,
+                origin: 32,
+                block_id: Hash32::new([0x68; 32]),
+            },
+            timestamp_us: 78_000_000,
+        };
+        let first = &chain[0];
+        let InputStatus::Ready(dep) = setup.dep().at(&first.metadata) else {
+            panic!("h1 fixture DEP");
+        };
+        let mut restored_state = apply(&genesis.state, &first.metadata, &dep, &first.transactions)
+            .unwrap()
+            .state;
+        restored_state.metadata = anchor.metadata();
+        let restored = ExecutionAnchor {
+            anchor,
+            state: restored_state,
+            native_hash: Hash32::new([0x69; 32]),
+        };
+        let position = L1Position {
+            block: 32,
+            tx: 0,
+            log: 1,
+        };
+        let InputStatus::Ready(header) = l1.header(32) else {
+            panic!("fixture b32");
+        };
+        let historical = HistoricalPlan {
+            active: ActivePolicy {
+                policy: RegionalPolicy::from_parts([4, 0, 1, 2], 32).unwrap(),
+                force: position,
+                control_seq: 1,
+                floor: 32,
+            },
+            height: 32,
+            block_hash: header.hash,
+        };
+        let input = PlanInput {
+            cause: BoundaryCause::Resume,
+            session: SessionId { beta: 1, r: 0 },
+            source_region: None,
+            window: Window {
+                h_min: 69,
+                h_max: 78,
+            },
+            reference_block: restored.anchor.block.clone(),
+        };
+        let PlanOutcome::Ready(plan) =
+            plans.resolve_historical(&input, &Reference(&restored.anchor), &historical)
+        else {
+            panic!("fixture recovered R2 plan");
+        };
+        assert_eq!(plan.region.get(), 2);
+        let descriptor = plans.descriptor(&plan, &restored.anchor).unwrap();
+        let InputStatus::Ready(meta) = metadata.at(&restored.anchor, 69) else {
+            panic!("fixture h69 metadata");
+        };
+        assert_eq!(meta.origin, 33);
+        let nonce = restored.state.accounts[&1].nonce;
+        let block = PhysicalBlock {
+            parent: restored.anchor.block.block_id,
+            metadata: meta,
+            pre_state_root: restored.state.root().unwrap(),
+            transactions: vec![
+                Transfer {
+                    from: 1,
+                    to: 2,
+                    nonce,
+                    amount: 2,
+                }
+                .encode_raw(),
+            ],
+        };
+        let resumed_signers = signers(&plans, &descriptor, &voting_keys);
+        let proof = final_proof(&resumed_signers, block.digest().unwrap(), 1);
+        results.push(
+            BridgeResult::new(RegionalResult {
+                descriptor,
+                chain: vec![block.clone()],
+                block,
+                final_proof: proof,
+                anchor_evidence: AnchorEvidence {
+                    source: AnchorEvidenceSource::Resume(position),
+                    source_objects: vec![restored.encode_checked().unwrap()],
+                },
+            })
+            .unwrap(),
+        );
         let profile = VerificationProfile::Native {
             protocol_version: 1,
             verifier_version: 1,
@@ -246,6 +331,7 @@ impl Fixture {
         Self {
             plans,
             genesis,
+            restored,
             setup,
             l1,
             results,
@@ -255,7 +341,10 @@ impl Fixture {
     }
 
     pub fn result(&self, height: usize) -> &BridgeResult {
-        &self.results[height - 1]
+        self.results
+            .iter()
+            .find(|result| result.result().block.metadata.height == height as u64)
+            .expect("fixture result height")
     }
 
     pub fn public_config(&self) -> &PublicConfig {
@@ -282,14 +371,16 @@ impl ContextVerifier for Fixture {
         config: &PublicConfig,
         result: &RegionalResult,
     ) -> InputStatus<ExecutionAnchor> {
-        if config == self.public_config()
-            && result.descriptor.anchor == self.genesis.anchor
-            && result.anchor_evidence.source_objects == [self.genesis.encode_checked().unwrap()]
-        {
-            InputStatus::Ready(self.genesis.clone())
-        } else {
-            InputStatus::Reject(InputError::Conflict)
+        if config == self.public_config() {
+            for anchor in [&self.genesis, &self.restored] {
+                if result.descriptor.anchor == anchor.anchor
+                    && result.anchor_evidence.source_objects == [anchor.encode_checked().unwrap()]
+                {
+                    return InputStatus::Ready(anchor.clone());
+                }
+            }
         }
+        InputStatus::Reject(InputError::Conflict)
     }
 }
 
@@ -326,6 +417,39 @@ impl FinalVerifier for Fixture {
                 &Sequential,
             )
     }
+}
+
+fn signers(
+    plans: &StaticScheduleProvider,
+    descriptor: &Descriptor,
+    keys: &[Private],
+) -> Vec<Native> {
+    let region = descriptor.plan.region;
+    let namespace = namespace(descriptor);
+    let participants = plans.registry().participants(region);
+    let offset = usize::from(region.get()) * 5;
+    keys[offset..offset + 4]
+        .iter()
+        .map(|key| Native::signer(&namespace, participants.clone(), key.clone()).unwrap())
+        .collect()
+}
+
+fn final_proof(signers: &[Native], digest: Hash32, view: u64) -> Vec<u8> {
+    let proposal = Proposal::new(
+        Round::new(Epoch::new(1), View::new(view)),
+        View::new(view - 1),
+        Digest(*digest.as_bytes()),
+    );
+    let votes = NonEmpty::new(
+        Finalize::sign(&signers[0], proposal.clone()).unwrap(),
+        signers[1..]
+            .iter()
+            .map(|signer| Finalize::sign(signer, proposal.clone()).unwrap()),
+    );
+    Finalization::from_owned_finalizes(&signers[0], votes, &Sequential)
+        .unwrap()
+        .encode()
+        .to_vec()
 }
 
 fn namespace(descriptor: &Descriptor) -> [u8; 32] {

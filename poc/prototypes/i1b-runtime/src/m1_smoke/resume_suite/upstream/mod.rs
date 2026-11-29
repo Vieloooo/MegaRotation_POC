@@ -42,6 +42,7 @@ const PUBLISHER_READER: &[u8] = b"resume-suite-v1/publisher/espresso-reader";
 const HEARTBEAT_US: u64 = 250_000;
 const FINALIZE_US: u64 = 1_000;
 const PROBE_CODEC: u32 = u32::MAX;
+const PROBE_REFRESH_US: u64 = 1_000_000;
 
 type Queue<'a> = Publisher<NativePublicationVerifier<'a>, BridgeStateCodec>;
 
@@ -53,8 +54,11 @@ pub struct UpstreamConfig {
     pub parameters: GfrParameters,
     pub capacity: LogCapacity,
     pub start_tick_us: u64,
-    /// Minimum transport delay from durable queue or ordering release to submission.
+    /// Minimum transport delay from durable queue to submission.
     pub publisher_link_us: u64,
+    /// Time before retained results may drain after ordering resumes.
+    /// An opening shorter than this delay can still carry independent heartbeats.
+    pub resume_backlog_delay_us: u64,
 }
 
 pub struct Upstream {
@@ -76,6 +80,7 @@ pub struct Upstream {
     ingress: VecDeque<(RegionalResult, BridgeResult)>,
     path_ready: Option<bool>,
     probe_pending: bool,
+    next_probe: Option<u64>,
     committed: BTreeMap<u64, Committed>,
     missing_refs: BTreeSet<u64>,
     poisoned: bool,
@@ -175,6 +180,7 @@ impl Upstream {
             ingress: VecDeque::new(),
             path_ready: None,
             probe_pending: true,
+            next_probe: None,
             committed: BTreeMap::new(),
             missing_refs: BTreeSet::new(),
             poisoned: false,
@@ -239,7 +245,7 @@ impl Upstream {
             _ => live_policy(),
         });
         if mode == EspressoMode::Running {
-            self.drain_after = add(tick, self.config.publisher_link_us)?;
+            self.drain_after = add(tick, self.config.resume_backlog_delay_us)?;
         }
         if self.next_heartbeat < tick {
             self.next_heartbeat = grid_at_or_after(tick)?;
@@ -491,7 +497,10 @@ impl Upstream {
             let input = tracked.input.clone();
             self.event(
                 at,
-                &format!("verification-wait-{}", task.task_number),
+                &format!(
+                    "verification-wait-{}-{}",
+                    task.task_number, input.ancestry_ref.sha256
+                ),
                 json!({
                     "regional": regional_json(&input), "store_generation": queue.generation(),
                     "missing": task.missing.iter().map(|reason| json!({
@@ -576,8 +585,9 @@ impl Upstream {
         }
 
         let dispatch_at = self.dispatch_at();
+        let probe_due = self.probe_pending || self.next_probe.is_some_and(|next| tick >= next);
         let active = self.publisher_running
-            && (self.probe_pending
+            && (probe_due
                 || !self.ingress.is_empty()
                 || !self.receipts.is_empty()
                 || dispatch_at.is_some_and(|due| due <= tick)
@@ -631,10 +641,10 @@ impl Upstream {
                     self.submit(at, &mut queue, key, &mut outputs)?;
                 }
             }
-            if self.probe_pending {
+            if probe_due {
                 self.probe(at, Some(queue.generation()), &mut outputs)?;
             }
-        } else if self.probe_pending {
+        } else if probe_due {
             self.probe(at, None, &mut outputs)?;
         }
 
@@ -648,7 +658,12 @@ impl Upstream {
                 pending.due.min(self.next_heartbeat)
             })
         });
-        if let Some(wake) = ordering_wakes.into_iter().chain(self.dispatch_at()).min() {
+        if let Some(wake) = ordering_wakes
+            .into_iter()
+            .chain(self.dispatch_at())
+            .chain(self.next_probe)
+            .min()
+        {
             outputs.push(UpstreamOutput::WakeAt(wake));
         }
         Ok(outputs)
@@ -759,8 +774,17 @@ impl Upstream {
         outputs: &mut Vec<UpstreamOutput>,
     ) -> PortResult<()> {
         self.probe_pending = false;
-        let ready = queue_generation.is_some() && self.mode == EspressoMode::Running;
-        if self.path_ready == Some(ready) {
+        let endpoint_online = queue_generation.is_some() && self.mode == EspressoMode::Running;
+        let tick = at.delivered_tick_us;
+        let ready = endpoint_online && tick >= self.drain_after;
+        self.next_probe = if ready {
+            Some(add(tick, PROBE_REFRESH_US)?)
+        } else if endpoint_online {
+            Some(self.drain_after)
+        } else {
+            None
+        };
+        if !ready && self.path_ready == Some(false) {
             return Ok(());
         }
         for raw_region in 0..3 {
