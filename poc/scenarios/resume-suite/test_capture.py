@@ -238,6 +238,12 @@ class CaptureTest(unittest.TestCase):
                 original = current.replace(stop, b'"stop": "at_hard_end"')
                 self.assertEqual(force.digest(original),
                                  "fa8585ce1289f7548c93c70c0135bd6b54069e586e9dcb29e1f5d20fe6d9ab9b")
+                self.assertEqual(ref["sha256"], "e523532e95b93854e7d284958b32d8e73ac269a067ef91417ecbf55152e2716e")
+                self.assertEqual(scenario["end"], {
+                    "freeze": {"kind": "none"},
+                    "stop": "both_d_verify_next_regular",
+                    "hard_end_us": 160_000_000,
+                })
                 continue
             plan = wire["boundary_plan_ref"]
             self.assertEqual(plan, manifest["boundary_plan"])
