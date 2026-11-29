@@ -80,6 +80,23 @@ pub struct DaRequest {
     pub source_ref: FileRef,
 }
 
+/// Original named inputs and the executed first child at the X05 batch boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FirstRecoveredBatch {
+    pub reader: ReaderId,
+    pub resume_position: L1Position,
+    pub position: L1Position,
+    pub transaction_hash: Hash32,
+    pub commitment: Hash32,
+    pub first_height: u64,
+    pub last_height: u64,
+    pub parent_native_hash: Hash32,
+    pub native_hash: Hash32,
+    pub l1_source_ref: FileRef,
+    pub da_body_ref: FileRef,
+    pub receipt_ref: FileRef,
+}
+
 pub struct FinalizedStep {
     pub source_ref: FileRef,
     pub outputs: Vec<DownstreamOutput>,
@@ -233,6 +250,65 @@ impl LiveDelivery {
         ) -> PortResult<T>,
     ) -> PortResult<T> {
         self.port.reader_recovery_context(reader, operate)
+    }
+
+    /// Offer X05 context after this actual named batch and DA have executed.
+    /// A still-pending or substituted first child offers no checkpoint.
+    pub fn reader_recovery_after_first_batch<T>(
+        &mut self,
+        at: Delivery,
+        reader: ReaderId,
+        resume: L1Position,
+        request: &DaRequest,
+        operate: impl FnOnce(
+            &FirstRecoveredBatch,
+            &mut Option<Derivation>,
+            &DerivationConfig,
+            &ExecutionAnchor,
+            &ValidatedDepFixture,
+            &VerifiedInputs<'_>,
+        ) -> PortResult<T>,
+    ) -> PortResult<Option<T>> {
+        validate_delivery(at)?;
+        check(
+            request.reader == reader && matches!(reader, ReaderId::DA | ReaderId::DB),
+            "first batch belongs to a different D reader",
+        )?;
+        self.check_da(request)?;
+        if self.reader_recovering(reader) {
+            return Ok(None);
+        }
+        let source = self
+            .port
+            .readers
+            .get(&reader)
+            .ok_or_else(|| problem("unknown named D reader"))?;
+        let Some((accepted, item, body_ref)) =
+            source.first_recovered_batch(resume, request.position, request.commitment)?
+        else {
+            return Ok(None);
+        };
+        let receipt_ref = self
+            .store
+            .record("x05-first-batch-receipt", &accepted.evidence().receipt)?;
+        let ready = FirstRecoveredBatch {
+            reader,
+            resume_position: resume,
+            position: request.position,
+            commitment: request.commitment,
+            transaction_hash: accepted.identity().transaction_hash,
+            first_height: accepted.submission().first_height,
+            last_height: accepted.submission().last_height,
+            parent_native_hash: item.native_block.parent,
+            native_hash: item.native_hash,
+            l1_source_ref: request.source_ref.clone(),
+            da_body_ref: body_ref.clone(),
+            receipt_ref,
+        };
+        self.reader_recovery_context(reader, |d, config, genesis, dep, inputs| {
+            operate(&ready, d, config, genesis, dep, inputs)
+        })
+        .map(Some)
     }
 
     /// Only the committed reopen handler can release the held derivation step.

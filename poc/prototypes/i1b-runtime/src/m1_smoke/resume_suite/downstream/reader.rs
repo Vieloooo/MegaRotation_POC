@@ -7,8 +7,8 @@ use batch_services::{accepted_view::AcceptedRecord, frame};
 use l1_adapter::Config;
 use poc_core::fixture::ValidatedDepFixture;
 use poc_derivation::{
-    Checkpoint, Derivation, DerivationConfig, DerivedItem, GatewaySource, InputPoint, Outcome,
-    VerifiedInputs, WaitReason,
+    Checkpoint, Derivation, DerivationCause, DerivationConfig, DerivedItem, GatewaySource,
+    InputPoint, Outcome, Step, VerifiedInputs, WaitReason,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -69,6 +69,7 @@ pub(crate) struct Reader {
     d: Option<Derivation>,
     stopped: Option<Checkpoint>,
     before_cut: Option<L1Position>,
+    before_cut_ready: bool,
     reopened_cut: bool,
     blocks: BTreeMap<u64, ReceivedBlock>,
     accepted: BTreeMap<Hash32, Vec<AcceptedRecord>>,
@@ -104,6 +105,7 @@ impl Reader {
             d: None,
             stopped: None,
             before_cut: None,
+            before_cut_ready: false,
             reopened_cut: false,
             blocks: BTreeMap::new(),
             accepted: BTreeMap::new(),
@@ -129,7 +131,11 @@ impl Reader {
     ) -> PortResult<Vec<DownstreamOutput>> {
         if self.dispatch_held() {
             return Ok(vec![
-                self.recovery_wait(None),
+                self.recovery_wait(
+                    self.before_cut.filter(|_| {
+                        self.before_cut_ready && !self.recovering() && !self.reopened_cut
+                    }),
+                ),
                 DownstreamOutput::View(self.view()),
             ]);
         }
@@ -377,7 +383,38 @@ impl Reader {
             loop {
                 let next = d.next_position();
                 if next == InputPoint::Log(set) {
-                    break Outcome::Ready(());
+                    if d.pending_batches_empty() {
+                        break Outcome::Ready(());
+                    }
+                    // The native cursor names the next L1 log, but an earlier
+                    // accepted record may still be the next executable action.
+                    let probe = match Derivation::restore(
+                        &d.checkpoint(),
+                        self.config.clone(),
+                        self.genesis.clone(),
+                        self.dep.clone(),
+                        &inputs,
+                    ) {
+                        Outcome::Ready(mut shadow) => shadow.step(&inputs),
+                        Outcome::Wait(wait) => Outcome::Wait(wait),
+                        Outcome::Reject(error) => Outcome::Reject(error),
+                    };
+                    match probe {
+                        Outcome::Ready(Step::AcceptedRecord { .. }) => {}
+                        Outcome::Ready(Step::CursorSet { position, .. }) if position == set => {
+                            break Outcome::Ready(());
+                        }
+                        Outcome::Wait(wait) if wait.position == InputPoint::Log(set) => {
+                            break Outcome::Ready(());
+                        }
+                        Outcome::Wait(wait) => break Outcome::Wait(wait),
+                        Outcome::Reject(error) => break Outcome::Reject(error),
+                        _ => {
+                            return Err(problem(
+                                "named D preview did not reach the selected CursorSet",
+                            ));
+                        }
+                    }
                 }
                 if matches!(next, InputPoint::Log(later) if later > set)
                     || d.last_log().is_some_and(|last| last >= set)
@@ -474,6 +511,7 @@ impl Reader {
         if let Outcome::Wait(wait) = status {
             output.push(DownstreamOutput::Wait(self.note_wait(wait)));
         } else if let Some(set) = self.before_cut {
+            self.before_cut_ready = true;
             self.material_wait = Some("named_d_before_cursor_set".into());
             output.push(self.recovery_wait(Some(set)));
         }
@@ -517,7 +555,7 @@ impl Reader {
     }
 
     pub(crate) fn dispatch_held(&self) -> bool {
-        self.recovering() || self.reopened_cut
+        self.recovering() || self.reopened_cut || self.before_cut_ready
     }
 
     fn recovery_wait(&self, position: Option<L1Position>) -> DownstreamOutput {
@@ -537,6 +575,13 @@ impl Reader {
     }
 
     pub(crate) fn stage_before_cut(&mut self, set: L1Position) -> PortResult<()> {
+        if self.before_cut == Some(set)
+            && self.before_cut_ready
+            && !self.recovering()
+            && !self.reopened_cut
+        {
+            return Ok(());
+        }
         check(
             !self.dispatch_held()
                 && self.before_cut.is_none_or(|old| old == set)
@@ -549,6 +594,7 @@ impl Reader {
             "D before-cut boundary conflicts with the named reader frontier",
         )?;
         self.before_cut = Some(set);
+        self.before_cut_ready = false;
         Ok(())
     }
 
@@ -561,12 +607,81 @@ impl Reader {
             "D before-cut continuation requires an actually reopened engine",
         )?;
         self.before_cut = None;
+        self.before_cut_ready = false;
         let mut output = Vec::new();
         // Preserve the continuation phase on failure so already executed Set work can flush.
         self.advance(store, &mut output)?;
         self.reopened_cut = false;
         output.push(DownstreamOutput::View(self.view()));
         Ok(output)
+    }
+
+    /// The exact accepted batch and opened DA used by the first recovered native child.
+    pub(crate) fn first_recovered_batch(
+        &self,
+        resume: L1Position,
+        position: L1Position,
+        commitment: Hash32,
+    ) -> PortResult<Option<(&AcceptedRecord, &DerivedItem, &FileRef)>> {
+        let Some(cut) = self.cuts.get(&resume) else {
+            return Ok(None);
+        };
+        let first = cut
+            .pair
+            .target_height
+            .checked_add(1)
+            .ok_or_else(|| problem("first recovered height overflow"))?;
+        let accepted = self
+            .blocks
+            .get(&position.block)
+            .and_then(|block| {
+                block
+                    .block
+                    .accepted()
+                    .iter()
+                    .find(|row| row.position() == position)
+            })
+            .ok_or_else(|| problem("first batch lacks the named verified acceptance"))?;
+        let set = self
+            .blocks
+            .get(&cut.pair.cursor_set.block)
+            .and_then(|block| block.block.verified_block()["events"].as_array())
+            .and_then(|events| {
+                events.iter().find(|event| {
+                    event["event"] == "cursor_set"
+                        && inbox_position(&event["position"]).ok() == Some(cut.pair.cursor_set)
+                })
+            })
+            .ok_or_else(|| problem("first batch lacks the named CursorSet source"))?;
+        check(
+            position > resume
+                && accepted.commitment() == commitment
+                && accepted.submission().first_height == first
+                && accepted.submission().prev.height == cut.pair.target_height
+                && serde_json::to_value(&accepted.submission().prev)? == set["next"],
+            "first batch acceptance does not follow the named cut",
+        )?;
+        let (Some(d), Some(body_ref)) = (self.d.as_ref(), self.da.get(&commitment)) else {
+            return Ok(None);
+        };
+        if self.d_tip.as_ref().is_none_or(|tip| tip.height < first) {
+            return Ok(None);
+        }
+        let Some(item) = d
+            .derived_prefix()
+            .iter()
+            .find(|row| row.state.metadata.height == first)
+        else {
+            return Ok(None);
+        };
+        if !matches!(item.cause, DerivationCause::AcceptedBatch {
+            position: applied, commitment: applied_da, record_index: 0, substituted: false,
+        } if applied == position && applied_da == commitment)
+            || item.native_block.parent != cut.basis.target.native_hash
+        {
+            return Ok(None);
+        }
+        Ok(Some((accepted, item, body_ref)))
     }
 
     pub(crate) fn recovery_context<T>(
@@ -585,9 +700,11 @@ impl Reader {
             && !self.reopened_cut
         {
             check(
-                self.d
-                    .as_ref()
-                    .is_some_and(|d| d.next_position() == InputPoint::Log(set)),
+                self.before_cut_ready
+                    && self
+                        .d
+                        .as_ref()
+                        .is_some_and(|d| d.next_position() == InputPoint::Log(set)),
                 "named D has not reached the selected CursorSet",
             )?;
         }
