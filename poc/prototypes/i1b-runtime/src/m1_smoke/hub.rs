@@ -860,8 +860,8 @@ struct LiveResume<'a> {
     active_control: Option<Hash32>,
     lost_replies: Vec<LostL1Reply>,
     batch_releases: BTreeMap<Hash32, ReleasedGovernanceTx>,
-    applied_target: Option<u64>,
-    completed_recovery: Option<u64>,
+    applied_resume: Option<AppliedResume>,
+    completed_recovery: Option<RecoveryEndpoint>,
     capability_sample: Option<CapabilityAttempt>,
     capability_revision: u64,
     pending_cuts: Vec<PendingHistoricalCut>,
@@ -869,8 +869,40 @@ struct LiveResume<'a> {
     boundary: Option<LiveBoundary>,
     x05: Option<LiveX05>,
     authority_capture_seq: Option<u64>,
+    authority_record_ref: Option<ResumeFileRef>,
     frozen: Option<FrozenResumePrefix>,
 }
+
+struct AppliedResume {
+    position: L1Position,
+    branch: u64,
+    target_height: u64,
+}
+
+struct RecoveryEndpoint {
+    tick_us: u64,
+    branch: u64,
+    height: u64,
+    reference: ResumeFileRef,
+}
+
+#[derive(Clone, Copy)]
+enum ResumeStop {
+    RecoveryEndpoint,
+    HardLimit,
+    EventLimit,
+}
+
+#[derive(Debug)]
+struct ResumeEventLimit;
+
+impl std::fmt::Display for ResumeEventLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RESUME event limit reached before the recovery endpoint was sealed")
+    }
+}
+
+impl std::error::Error for ResumeEventLimit {}
 
 struct FrozenResumePrefix {
     reference: ResumeFileRef,
@@ -957,6 +989,7 @@ struct Hub<'a> {
     capture: Option<RuntimeCapture>,
     upstream_polls: BTreeSet<u64>,
     resume_l1_gates: ResumeL1Gates,
+    resume_stop: Option<ResumeStop>,
 
 }
 
@@ -1024,8 +1057,8 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         let x05 = LiveX05::for_case(&run.input);
         check(x05.is_none() || boundary.is_some(), "X05 invocation lacks a bound restart plan")?;
         Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
-            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), releases: BTreeMap::new(), active_control: None, lost_replies: Vec::new(), batch_releases: BTreeMap::new(), applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05,
-            authority_capture_seq: None, frozen: None })
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), releases: BTreeMap::new(), active_control: None, lost_replies: Vec::new(), batch_releases: BTreeMap::new(), applied_resume: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05,
+            authority_capture_seq: None, authority_record_ref: None, frozen: None })
     } else { None };
     let mut hub = Hub {
         trace: File::options()
@@ -1071,9 +1104,17 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         resume, resume_probe, derived_head:None, conflict_seen:false, included_cursor:0,
         m5, m5_held:None, m5_eligibility:None, m5_solution:None,
         suite, upstream, live, capture, upstream_polls: BTreeSet::new(), resume_l1_gates: ResumeL1Gates::default(),
+        resume_stop: None,
     };
     let execution = hub.run_inner().await;
     let exits = hub.reap(execution.is_ok()).await;
+    let execution = match execution {
+        Err(error) if error.is::<ResumeEventLimit>() => {
+            hub.resume_stop = Some(ResumeStop::EventLimit);
+            Ok(())
+        }
+        result => result,
+    };
     let l1 = hub.l1.take().map_or(Ok(()), l1::Port::finish);
     let result = execution.and(exits).and(l1).and_then(|()| hub.complete());
     if let Err(error) = &result {
@@ -1128,10 +1169,8 @@ impl Hub<'_> {
             || self.suite.as_ref().map_or(MAX_EVENTS, |suite| suite.max_events),
             |run| run.input.profile.limits.max_events,
         );
-        check(
-            tick >= self.now.tick && self.next_id < max,
-            "M1 scheduler bound or time regression",
-        )?;
+        check(tick >= self.now.tick, "M1 scheduler time regression")?;
+        self.check_event_capacity(max)?;
         self.next_id += 1;
         let key = Key {
             tick,
@@ -1151,6 +1190,18 @@ impl Hub<'_> {
         };
         self.events.insert(key, event);
         Ok(())
+    }
+
+    fn resume_requires_next_regular(&self) -> bool {
+        self.upstream.as_ref().is_some_and(|run| run.formal && run.input.scenario.end.stop
+            == super::resume_suite::config::StopCondition::BothDVerifyNextRegular)
+    }
+
+    fn check_event_capacity(&self, limit: u64) -> M1Result<()> {
+        if self.next_id >= limit && self.resume_requires_next_regular() {
+            return Err(Box::new(ResumeEventLimit));
+        }
+        check(self.next_id < limit, "M1 scheduler bound")
     }
 
     async fn spawn(&mut self) -> M1Result<()> {
@@ -1758,6 +1809,9 @@ impl Hub<'_> {
         self.next_step += 1;
         let member = node % 5;
         let grant_event = if multi_cid {
+            if let Some(run) = &self.upstream {
+                self.check_event_capacity(run.input.profile.limits.max_events)?;
+            }
             self.next_id += 1;
             self.next_id
         } else { self.now.id };
@@ -2997,7 +3051,9 @@ impl Hub<'_> {
             reference.clone(), Some(&row.position), None,outcome)?;
         if reader == ResumeReader::GfrA {
             let seq = self.capture.as_ref().expect("RESUME capture").last_seq();
-            self.live.as_mut().expect("live").authority_capture_seq = Some(seq);
+            let live = self.live.as_mut().expect("live");
+            live.authority_capture_seq = Some(seq);
+            live.authority_record_ref = Some(reference.clone());
         }
         Ok(reference)
     }
@@ -3913,7 +3969,9 @@ impl Hub<'_> {
         let at=self.resume_delivery()?;
         let live=self.live.as_mut().expect("live");
         if let GChange::Replace { .. } = commit.change && let Some(basis)=record.resume_material() {
-            live.applied_target=Some(basis.target.anchor.block.height);
+            live.applied_resume = Some(AppliedResume {
+                position: basis.position, branch: commit.after_branch, target_height: basis.target.anchor.block.height,
+            });
             live.completed_recovery = None;
             if let Some(boundary) = &mut live.boundary {
                 let pair = boundary.controls.get(&basis.position).map(|control| control.pair.clone())
@@ -3980,31 +4038,117 @@ impl Hub<'_> {
 
     fn resume_observe_recovery_endpoint(&mut self) -> M1Result<()> {
         let Some(live) = self.live.as_ref() else { return Ok(()); };
-        let Some(target) = live.applied_target else { return Ok(()); };
+        let Some(applied) = live.applied_resume.as_ref() else { return Ok(()); };
         if live.completed_recovery.is_some() { return Ok(()); }
+        let target = applied.target_height;
         let height = target.checked_add(11).ok_or_else(|| problem("recovery endpoint overflow"))?;
         let g = self.public.replay.public_state();
+        if g.branch != applied.branch { return Ok(()); }
+        let Some(anchor) = g.resumes.get(&applied.position) else { return Ok(()); };
+        let Some(prev) = g.selected.get(&(g.branch, 0)) else { return Ok(()); };
         let Some(next) = g.selected.get(&(g.branch, 1)) else { return Ok(()); };
-        let Some(entry) = g.entries.get((height - 1) as usize) else { return Ok(()); };
-        if !matches!(entry.source, GlobalSource::Regional(key) if key.cid == next.cid) { return Ok(()); }
+        let offset = |h: u64| h.checked_sub(g.genesis.anchor.block.height)?.checked_sub(1)
+            .and_then(|i| usize::try_from(i).ok());
+        let Some(end) = offset(height) else { return Ok(()); };
+        let Some(entry) = g.entries.get(end) else { return Ok(()); };
+        let Some(predecessor) = end.checked_sub(1).and_then(|index| g.entries.get(index)) else { return Ok(()); };
+        if prev.anchor != anchor.target.anchor
+            || prev.plan.window.h_min != target + 1 || prev.plan.window.h_max != height - 1
+            || next.plan.cause != BoundaryCause::Handoff || next.plan.window.h_min != height
+            || next.plan.source_region != Some(prev.plan.region) || next.plan.reference_block != prev.anchor.block
+            || next.anchor.block.height != height - 1
+            || predecessor.block.physical_digest != Some(next.anchor.block.block_id)
+            || entry.block.physical_digest.is_none()
+            || entry.block.native_block.parent != predecessor.block.native_hash {
+            return Ok(());
+        }
+        let GlobalSource::Regional(regular) = entry.source else { return Ok(()); };
+        if regular.cid != next.cid { return Ok(()); }
+        let Some(first_complete_q) = g.publications.results.get(&regular).and_then(|row| row.q_avail)
+            else { return Ok(()); };
         let batch = &self.upstream.as_ref().expect("resume").delivery.as_ref().expect("batch relay").live;
         let peer = &live.readers.get(&ResumeReader::GfrB).expect("public B").public;
         if peer.is_stopped() { return Ok(()); }
         let peer = peer.state();
+        if peer.branch != g.branch || peer.selected.get(&(g.branch, 1)) != Some(next) { return Ok(()); }
+        let mut expected = BTreeMap::new();
         for h in target+1..=height {
-            let expected = g.entries[(h - 1) as usize].block.native_hash;
-            if peer.entries.get((h - 1) as usize).is_none_or(|row| row.block.native_hash != expected)
-                || [ResumeReader::DA,ResumeReader::DB].into_iter().any(|reader|
-                    batch.native_hash_at(reader,h) != Some(expected)) { return Ok(()); }
+            let index = offset(h).expect("height is after genesis");
+            let authoritative = &g.entries[index];
+            let Some(remote) = peer.entries.get(index) else { return Ok(()); };
+            let serving_cid = if h == height { next.cid } else { prev.cid };
+            let root = authoritative.block.state.root()?;
+            let hash = authoritative.block.native_hash;
+            if !matches!(authoritative.source, GlobalSource::Regional(key) if key.cid == serving_cid)
+                || remote.source != authoritative.source || remote.position != authoritative.position
+                || remote.block.native_hash != hash || remote.block.state.root()? != root
+                || [ResumeReader::DA, ResumeReader::DB].into_iter().any(|reader|
+                    batch.native_hash_at(reader, h) != Some(hash)) {
+                return Ok(());
+            }
+            expected.insert(h, (hash, root));
         }
-        let detail = json!({"target_height":target,"height":height,"branch":g.branch,
+        let attempt = self.root.parent().ok_or_else(|| problem("missing recovery attempt root"))?;
+        let mut corroboration = Vec::with_capacity(2);
+        for reader in [ResumeReader::DA, ResumeReader::DB] {
+            let Some(view) = batch.view(reader) else { return Ok(()); };
+            let (Some(prefix), Some(l1)) = (view.d.as_ref(), view.verified_l1.as_ref()) else { return Ok(()); };
+            let Some(rows) = Self::resume_d_endpoint_rows(attempt, reader, &prefix.prefix_ref, &expected)?
+                else { return Ok(()); };
+            corroboration.push(json!({
+                "reader":reader, "d_prefix_ref":prefix.prefix_ref, "l1_prefix_ref":l1.prefix_ref,
+                "inbox_cursor":view.inbox_cursor, "rows":rows,
+            }));
+        }
+        let branch = g.branch;
+        let position = entry.position.clone();
+        let detail = json!({"target_height":target,"height":height,"branch":branch,
             "cid":next.cid,"position":entry.position,"native_hash":entry.block.native_hash,
-            "state_root":entry.block.state.root()?});
+            "state_root":entry.block.state.root()?, "resume_position":applied.position,
+            "control_tx":anchor.transaction_hash, "first_complete_q":first_complete_q,
+            "regular_result":regular, "regular_physical_digest":entry.block.physical_digest,
+            "regular_parent":predecessor.block.native_hash,
+            "gfr_a_record":live.authority_record_ref,
+            "gfr_b_record":live.readers[&ResumeReader::GfrB].latest_record,
+            "d_readers":corroboration});
         let raw = self.resume_raw(&detail)?;
         let at = self.resume_delivery()?;
-        self.capture_resume_event(at,"hub","observer","recovery_endpoint",raw,None,None)?;
-        self.live.as_mut().expect("live").completed_recovery = Some(height);
+        self.capture_resume_event(at,"hub","observer","recovery_endpoint",raw.clone(),Some(&position),None)?;
+        self.live.as_mut().expect("live").completed_recovery = Some(RecoveryEndpoint {
+            tick_us: self.now.tick, branch, height, reference: raw,
+        });
         self.log("ResumeRecoveryEndpoint",None,detail)
+    }
+
+    fn resume_d_endpoint_rows(
+        attempt: &Path, reader: ResumeReader, tip: &ResumeFileRef, expected: &BTreeMap<u64, (Hash32, Hash32)>,
+    ) -> M1Result<Option<BTreeMap<u64, Value>>> {
+        use poc_derivation::DerivationCause;
+        use super::resume_suite::downstream::DerivedPrefix;
+        let mut rows = BTreeMap::new();
+        let mut cursor = Some(tip.clone());
+        let mut visited = BTreeSet::new();
+        while rows.len() < expected.len() {
+            let Some(reference) = cursor.take() else { return Ok(None); };
+            check(visited.insert(reference.sha256.clone()), "cycle in named D prefix")?;
+            let part: DerivedPrefix = serde_json::from_slice(
+                &super::force_suite::config::reference_bytes(attempt, &reference)?)?;
+            check(part.reader == reader, "recovery evidence uses another D reader's prefix")?;
+            for row in part.rows {
+                let height = row.native_block.metadata.height;
+                let Some(&(hash, root)) = expected.get(&height) else { continue; };
+                let DerivationCause::AcceptedBatch { position, commitment, record_index, substituted: false } = row.cause
+                    else { return Ok(None); };
+                if row.native_hash != hash || row.native_block.post_state_root != root || row.state.root()? != root {
+                    return Ok(None);
+                }
+                check(rows.insert(height, json!({"native_hash":hash,"post_state_root":root,
+                    "origin":row.native_block.metadata.origin,"inbox_position":position,"commitment":commitment,
+                    "record_index":record_index,"source_ref":reference})).is_none(),"overlapping named D prefix rows")?;
+            }
+            cursor = part.previous;
+        }
+        Ok(Some(rows))
     }
 
     fn resume_freeze_prefix(&mut self) -> M1Result<()> {
@@ -4079,7 +4223,7 @@ impl Hub<'_> {
         self.resume_observe_frozen_delivery()?;
         let root = self.root.parent().ok_or_else(||problem("missing attempt root"))?;
         let frontier = root.join("rs04-governance/checkpoint.json");
-        if frontier.is_file() {
+        if frontier.is_file() && !matches!(self.resume_stop, Some(ResumeStop::EventLimit)) {
             let raw = self.upstream.as_mut().expect("resume").bytes(&fs::read(frontier)?)?;
             let at = self.resume_delivery()?;
             self.capture_resume_event(at,"committee","hub","governance_frontier",raw,None,None)?;
@@ -4098,8 +4242,14 @@ impl Hub<'_> {
             .map(|path|fs::read(path)).transpose()?;
         let artifact=copied.as_ref().map(|bytes|self.upstream.as_mut().expect("resume").bytes(bytes)).transpose()?;
         let genesis=self.upstream.as_ref().expect("resume").genesis_ref.clone();
-        capture.finish(if success{CaptureTermination::Complete}else{CaptureTermination::InfrastructureError},
-            if success{"hard_end"}else{"runtime_failed"}.into(),self.now.tick,positions,artifact,genesis)?;
+        let (termination, reason) = match (success, self.resume_stop) {
+            (false, _) => (CaptureTermination::InfrastructureError, "runtime_failed"),
+            (true, Some(ResumeStop::RecoveryEndpoint)) => (CaptureTermination::Complete, "both_d_verify_next_regular"),
+            (true, Some(ResumeStop::HardLimit)) => (CaptureTermination::Truncated, "recovery_endpoint_missing_at_hard_end"),
+            (true, Some(ResumeStop::EventLimit)) => (CaptureTermination::Truncated, "event_limit"),
+            (true, None) => (CaptureTermination::Complete, "hard_end"),
+        };
+        capture.finish(termination, reason.into(),self.now.tick,positions,artifact,genesis)?;
         Ok(())
     }
 
@@ -4216,7 +4366,7 @@ impl Hub<'_> {
 
     fn resume_delivery(&mut self) -> M1Result<ResumeDelivery> {
         let run = self.upstream.as_ref().expect("RESUME runtime");
-        check(self.next_id < run.input.profile.limits.max_events, "RESUME scheduler bound")?;
+        self.check_event_capacity(run.input.profile.limits.max_events)?;
         self.next_id += 1;
         Ok(ResumeDelivery {
             event_id: self.next_id, producer_seq: self.next_id, produced_tick_us: self.now.tick,
@@ -4755,7 +4905,7 @@ impl Hub<'_> {
                 DownstreamOutput::WakeAt(tick) => self.schedule(tick, Event::ResumeBatchPoll)?,
             }
         }
-        self.resume_observe_recovery_endpoint()
+        if self.resume_requires_next_regular() { Ok(()) } else { self.resume_observe_recovery_endpoint() }
     }
 
     fn replay_upstream_prefix(&mut self) -> M1Result<()> {
@@ -4887,10 +5037,21 @@ impl Hub<'_> {
         loop {
             let next=self.events.first_key_value().map(|(&key,_)|key);
             let height = self.public.replay.public_state().entries.len();
+            let needs_recovery = self.resume_requires_next_regular();
+            if needs_recovery && !cutoff_scheduled && next.is_none_or(|key| key.tick > self.now.tick) {
+                self.resume_observe_recovery_endpoint()?;
+            }
+            let endpoint = self.live.as_ref().and_then(|live|live.completed_recovery.as_ref())
+                .filter(|endpoint| endpoint.branch == self.public.replay.public_state().branch)
+                .map(|endpoint|endpoint.tick_us)
+                .filter(|_| needs_recovery);
             if let Some(run) = self.upstream.as_mut() {
-                if next.is_none_or(|key| key.tick > run.cutoff) {
-                    let cutoff = run.cutoff;
+                let cutoff = endpoint.unwrap_or(run.cutoff);
+                if next.is_none_or(|key| key.tick > cutoff) {
                     if !cutoff_scheduled {
+                        if needs_recovery {
+                            self.resume_stop = Some(if endpoint.is_some() { ResumeStop::RecoveryEndpoint } else { ResumeStop::HardLimit });
+                        }
                         run.stopped = true;
                         if self.now.tick < cutoff {
                             self.now = Key { tick: cutoff, wave: 0, tie: [0; 32], id: 0 };
@@ -6469,10 +6630,32 @@ impl Hub<'_> {
     fn complete(&mut self) -> M1Result<()> {
         if let Some(run) = &self.upstream {
             let state = self.public.replay.public_state();
+            let live = self.live.as_ref();
+            let endpoint = live.and_then(|live|live.completed_recovery.as_ref());
+            let applied = live.and_then(|live|live.applied_resume.as_ref());
+            let regular = applied.and_then(|resume| {
+                let height = resume.target_height.checked_add(11)?;
+                let next = state.selected.get(&(resume.branch, 1))?;
+                let row = state.entries.iter().find(|entry| entry.block.state.metadata.height == height)?;
+                matches!(row.source, GlobalSource::Regional(key) if key.cid == next.cid).then_some(height)
+            });
+            let derivation_tips = [ResumeReader::DA, ResumeReader::DB].map(|reader| {
+                let view = run.delivery.as_ref().and_then(|relay| relay.live.view(reader));
+                let tip = view.as_ref().and_then(|view|view.d.as_ref());
+                json!({"reader":reader, "height":tip.map(|tip|tip.height), "prefix_ref":tip.map(|tip|&tip.prefix_ref)})
+            });
             let summary = json!({"scope":if run.formal {"formal_resume"} else if run.delivery.is_some() {"native_delivery_probe"} else {"upstream_native_probe"},
-                "recovery_completed_through":self.live.as_ref().and_then(|live|live.completed_recovery),
+                "recovery_completed_through":endpoint.map(|endpoint|endpoint.height),
+                "recovery_endpoint_ref":endpoint.map(|endpoint|&endpoint.reference),
+                "recovery_target_height":applied.map(|resume|resume.target_height),
+                "recovery_control_position":applied.map(|resume|resume.position),
+                "last_recovery_stage":if endpoint.is_some() { "both_d_verified_next_regular" }
+                    else if regular.is_some() { "next_regular_in_g" }
+                    else if applied.is_some() { "resume_applied" } else { "before_resume_application" },
+                "next_regular_in_g":regular, "derivation_tips":derivation_tips,
                 "run_id":run.input.scenario.run_id,
-                "virtual_cutoff_us":run.cutoff,"height":state.entries.len(),"branch":state.branch,
+                "virtual_cutoff_us":run.cutoff,"actual_stop_tick_us":self.now.tick,
+                "height":state.entries.len(),"branch":state.branch,
                 "pc":state.pc,"halted":matches!(state.tail,poc_viewer_gfr::Tail::Halt{..}),
                 "fault_batches": run.facts});
             durable_file(&self.root.join("summary.json"), &serde_json::to_vec_pretty(&summary)?)?;
