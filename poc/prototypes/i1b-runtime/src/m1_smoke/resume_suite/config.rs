@@ -208,6 +208,7 @@ pub enum Freeze {
 pub enum StopCondition {
     AtHardEnd,
     BothDCoverFrozenPrefix,
+    BothDVerifyNextRegular,
 }
 
 #[derive(Serialize)]
@@ -302,6 +303,12 @@ impl Scenario {
                 "N28 hard limit exceeded",
             )?;
         }
+        if self.end.stop == StopCondition::BothDVerifyNextRegular {
+            check(
+                profile.sequence_window_blocks == 28 && matches!(self.end.freeze, Freeze::None {}),
+                "the next-regular stop requires an unfrozen N28 run",
+            )?;
+        }
         match self.end.freeze {
             Freeze::Tick { tick_us } => check(tick_us <= hard_end, "freeze is after hard end")?,
             Freeze::FirstGCovering { height } => check(
@@ -309,8 +316,8 @@ impl Scenario {
                 "freeze height beyond DEP coverage",
             )?,
             Freeze::None {} => check(
-                self.end.stop == StopCondition::AtHardEnd,
-                "prefix stop requires a freeze",
+                self.end.stop != StopCondition::BothDCoverFrozenPrefix,
+                "frozen-prefix stop requires a freeze",
             )?,
         }
         let mut ids = BTreeSet::new();
