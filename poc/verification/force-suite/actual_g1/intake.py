@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 from hashlib import file_digest, sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -152,6 +153,11 @@ def _git(*args):
 
 
 def _frozen_source_ledger(candidate, pins):
+    if pins.get("final_suite") is True:
+        policy = _local_decoder("final_binding")
+        need(candidate == pins["producer_candidate"] and len(candidate) == 40 and all(c in "0123456789abcdef" for c in candidate),
+             "final suite source candidate mismatch")
+        return policy.checked(pins["source_ledger"], policy.POLICIES / f"{candidate}-sources.json")
     need(candidate in FROZEN_LEDGERS and candidate == pins.get("producer_candidate"), "unapproved frozen-prefix source producer")
     path, checksum = FROZEN_LEDGERS[candidate]
     ledger = read(path)
@@ -166,7 +172,7 @@ def _sources(candidate, pins, source):
     declared = pins.get("producer_codec_sources") or [
         {"revision": candidate, "path": path, "sha256": checksum} for path, checksum in CONTROL_CODECS.items()
     ]
-    if pins.get("prefix_adapter"):
+    if pins.get("prefix_adapter") or pins.get("final_suite"):
         ledger = _frozen_source_ledger(candidate, pins)
     elif "shared_delivery_helpers" in pins:
         ledger = read(DELIVERY_SOURCE_PINS)
@@ -187,12 +193,15 @@ def _sources(candidate, pins, source):
     return declared, ledger.loc() if ledger else None
 
 
-def _binding(archive, result):
+def _binding(archive, result, registration_sha=None):
     original_bundle = archive.file("evidence-bundle.json", original=True)
-    need(original_bundle.sha256 in APPROVED, "unapproved original G1 bundle", original_bundle)
-    source_path, source_hash = APPROVED[original_bundle.sha256]
-    source = read(source_path)
-    need(source.sha256 == source_hash, "unapproved actual G1 input pins", source)
+    if registration_sha is None:
+        need(original_bundle.sha256 in APPROVED, "unapproved original G1 bundle", original_bundle)
+        source_path, source_hash = APPROVED[original_bundle.sha256]
+        source = read(source_path)
+        need(source.sha256 == source_hash, "unapproved actual G1 input pins", source)
+    else:
+        source = _local_decoder("final_binding").approved(archive, original_bundle, registration_sha)
     pins = source.json()
     official = {"evidence-bundle.json": original_bundle}
     for entry in pins["input_files"]:
@@ -251,11 +260,16 @@ def _binding(archive, result):
     profile, scenario = profile_file.json(), scenario_file.json()
     schema_check(profile, validated["input_schema"].json(), "actual G1 profile", "SuiteProfile")
     schema_check(scenario, validated["input_schema"].json(), "actual G1 scenario", "ScenarioInput")
+    batches = scenario["fault_batches"]
+    if pins.get("final_suite"):
+        policy = _local_decoder("final_binding")
+        policy.validate_original(archive, pins, manifest, outer, files, scenario)
+        batches = policy.expected_faults(archive, bundle, scenario, files, outer)
     need(profile_file.sha256 == manifest["config_hash"] and profile == scenario["profile"]
          and scenario["provenance"] == "scenario" and scenario["case_id"] == outer["case_id"] == pins.get("case_id", "K4")
          and scenario["seeds"] == manifest["seeds"] and scenario["run_id"] == manifest["run_id"]
          and profile["limits"] == manifest["limits"] and profile["backend_kind"] == manifest["backend_kind"]
-         and scenario["end"] == outer["end"] and len(scenario["fault_batches"]) == outer["fault_batch_count"],
+         and scenario["end"] == outer["end"] and len(batches) == outer["fault_batch_count"],
          "scenario/profile/outer identity and limits", scenario_file)
     referenced = {}
     for role in ("registry", "public_config", "policy_history", "dep", "workload", "clock_and_links"):
@@ -273,7 +287,7 @@ def _binding(archive, result):
         input_indexes[field] = {"index": blob.loc(), "files": list(children.values())}
     result["binding"].update(input_files=archived, input_package_references=referenced, input_indexes=input_indexes,
                              case_id=scenario["case_id"])
-    return bundle, scenario, files, native_proto, pins
+    return bundle, {**scenario, "fault_batches": batches}, files, native_proto, pins
 
 
 def _trace(tape, archive, manifest, hard_end):
@@ -319,7 +333,8 @@ def _trace(tape, archive, manifest, hard_end):
 def _espresso(files):
     entries = []
     source = b"M1/healthy/espresso/v1"
-    for blob in files.values():
+    # FileRef indexes use lexical ordering; q is an integer and can exceed four digits.
+    for _, blob in sorted(files.items(), key=lambda pair: int(Path(pair[0]).stem)):
         raw = blob.raw
         need(10 <= len(raw) <= 1_048_576 and raw[:6] == b"PELG\x01\x00", "PELG header/version", blob)
         start = 10 + int.from_bytes(raw[6:10], "little")
@@ -415,8 +430,10 @@ def _l1(files):
                 mines.append(envelope)
             elif method == "eth_sendRawTransaction":
                 hex_bytes(value, 32)
-                need(value not in sends and len(req["params"]) == 1, "duplicate or malformed recorded raw L1 send", envelope)
-                sends[value] = hex_bytes(req["params"][0]), envelope
+                need(len(req["params"]) == 1, "malformed recorded raw L1 send", envelope)
+                sent = hex_bytes(req["params"][0])
+                first = sends.setdefault(value, (sent, envelope))
+                need(first[0] == sent, "same transaction hash observed for different raw bytes", envelope)
             elif method == "eth_getTransactionReceipt" and isinstance(value, dict):
                 need(req["params"] == [value["transactionHash"]], "receipt request hash identity", envelope)
                 position = [_quantity(value["blockNumber"]), _quantity(value["transactionIndex"])]
@@ -472,21 +489,58 @@ def _observations(events):
     return {"status": "PRODUCER_OBSERVATIONS", "counts": {k: len(v) for k, v in output.items()}, "events": output}
 
 
-def _consume(archive, result, final_build=None):
-    bundle, scenario, input_refs, native_proto, pins = _binding(archive, result)
+def _consume(archive, result, final_build=None, registration_sha=None):
+    with ExitStack() as opened:
+        _consume_open(archive, result, final_build, registration_sha, opened)
+
+
+def _consume_open(archive, result, final_build, registration_sha, opened):
+    bundle, scenario, input_refs, native_proto, pins = _binding(archive, result, registration_sha)
     manifest, streams = bundle["manifest"], bundle["streams"]
     hard_end = scenario["end"]["hard_end_us"]
     completed = result["runtime"]["status"] == "COMPLETED"
     need(hard_end == pins.get("hard_end_us", hard_end), "scenario differs from pinned virtual end")
-    refs = {key: archive.ref(ref) for key, ref in streams.items() if ref is not None}
-    indexes = {key: archive.index(ref) for key, ref in refs.items() if key not in ("trace", "frames")}
+    long_run = bool(pins.get("final_suite") and scenario["case_id"] == "long")
+    stream = _local_decoder("long_archive") if long_run else None
+    refs = {}
+    for key, spec in streams.items():
+        if spec is None:
+            continue
+        if long_run and key in ("trace", "frames"):
+            loc = archive.ref(spec, contents=False)
+            descriptor = stream.FileRef(Path(loc["absolute_original_path"]), loc["sha256"], loc["byte_length"])
+            refs[key] = opened.enter_context(stream.mapped(descriptor))
+        else:
+            refs[key] = archive.ref(spec)
+    indexes = {key: archive.index(ref, contents=not long_run) for key, ref in refs.items() if key not in ("trace", "frames")}
+    if long_run:
+        for index in indexes.values():
+            for path, loc in index.items():
+                index[path] = stream.FileRef(Path(loc["absolute_original_path"]), loc["sha256"], loc["byte_length"])
     result["streams"] = {key: None if ref is None else {"file": refs[key].loc(),
                         **({"index_entries": len(indexes[key]), "known_empty": not indexes[key]} if key in indexes else {})}
                          for key, ref in streams.items()}
     result["missing_facts"].extend(f"stream unavailable: {key}" for key, ref in streams.items() if ref is None)
     result["missing_facts"].extend(f"bundle field unavailable: {key}" for key in ("snapshot", "frozen_prefix", "check_report") if bundle[key] is None)
-    events, trace = _trace(refs["trace"], archive, manifest, hard_end)
-    terminal = [e for e in events if e["row"]["kind"] in ("RunFailed", "ForceRuntimeStopped")]
+    events, trace = (stream.trace(refs["trace"], archive, manifest, hard_end, EVENTS)
+                     if long_run else _trace(refs["trace"], archive, manifest, hard_end))
+    terminal_events = events.select("RunFailed", "ForceRuntimeStopped") if long_run else events
+    terminal = [e for e in terminal_events if e["row"]["kind"] in ("RunFailed", "ForceRuntimeStopped")]
+    status = result["runtime"]["status"]
+    if pins.get("final_suite") and not completed:
+        if status == "WAIT_AT_END":
+            need(len(terminal) == 1 and terminal[0]["row"]["kind"] == "ForceRuntimeStopped"
+                 and manifest["stop_reason"] == "WAIT_AT_END" and trace["last"]["tick_us"] == hard_end,
+                 "WAIT_AT_END differs from actual terminal record", refs["trace"].loc())
+        if terminal:
+            need(terminal[-1]["row"]["seq"] == trace["last"]["seq"], "failure endpoint differs from terminal trace",
+                 terminal[-1]["loc"])
+        result["runtime"].update(trace_endpoint=trace["last"], stop_reason=manifest["stop_reason"])
+        result["checked_prefix"]["trace"] = trace
+        result["case_acceptance"] = {"case_id":scenario["case_id"], "local_verdict":"INCONCLUSIVE",
+                                     "longest_verified_prefix":None,"runtime_status":status}
+        result["missing_facts"].append(f"runtime ended at {trace['last']} with {status}; full original prefix and case guards unresolved")
+        return
     expected = ("ForceRuntimeStopped", "COMMITTED", "END_CONDITION") if completed else ("RunFailed", "REJECT", "REJECT")
     need(len(terminal) == 1 and (terminal[0]["row"]["kind"], terminal[0]["row"]["outcome"], manifest["stop_reason"]) == expected
          and terminal[0]["row"]["seq"] == trace["last"]["seq"] == pins.get("last_seq", trace["last"]["seq"])
@@ -503,24 +557,35 @@ def _consume(archive, result, final_build=None):
         result["uncovered_virtual_interval"] = None
     facts = result["checked_prefix"]
     facts["trace"] = trace
-    result["producer_observations"] = _observations(events)
+    result["producer_observations"] = _observations(events.select(*OBSERVATIONS) if long_run else events)
     run = manifest["run_id"]
-    facts["native"] = check_native(refs["frames"], streams["frames"]["path"], indexes["identity_journals"], events,
-                                   None if completed else end, wire, wire.NativeProto(native_proto.path), run)
+    if long_run and completed:
+        facts["native"] = stream.native_joins(refs["frames"], streams["frames"]["path"], indexes["identity_journals"],
+                                              events, wire, wire.NativeProto(native_proto.path), run, _local_decoder("native"))
+    else:
+        facts["native"] = check_native(refs["frames"], streams["frames"]["path"], indexes["identity_journals"], events,
+                                       None if completed else end, wire, wire.NativeProto(native_proto.path), run)
     if any(root["head"] is None or root["witness"] is None or root["witness"]["head"] is None for root in facts["native"]["roots"]):
         result["missing_facts"].append("some final worker root heads or witness files are unindexed")
     if facts["native"]["other_identity_material_hash_bound_only"]:
         result["missing_facts"].append("semantic checks for other hash-bound identity material such as install, descriptor and probe Ack bytes")
-    facts["probes"] = check_probes(indexes["probe_rounds"], archive.ref(input_refs["registry"]), events, run, manifest["config_hash"], wire)
+    facts["probes"] = check_probes(indexes["probe_rounds"], archive.ref(input_refs["registry"]),
+                                  events.select("ProbeChallenge", "ProbeRoundClosed") if long_run else events, run, manifest["config_hash"], wire)
     facts["espresso"] = _espresso(indexes["public_bytes"])
     facts["l1"], originals = _l1(indexes["l1_transactions_receipts"])
-    facts["faults"] = _faults(indexes["fault_receipts"], scenario, events, run)
+    facts["faults"] = _faults(indexes["fault_receipts"], scenario, events.select("FaultBatchCommitted") if long_run else events, run)
+    if pins.get("final_suite") and completed:
+        need(len(facts["faults"]["receipts"]) == len(scenario["fault_batches"]), "missing required fault injection receipt")
+        result["final_suite_identity"] = {"case_id": pins["case_id"], "variant": pins["variant"],
+                                          "capacity_handoff": pins["capacity_handoff"], "recipe": pins["recipe"]}
     if completed:
         if "signer_decisions" not in indexes:
             raise Missing("completed governance decision index")
-        if pins.get("prefix_adapter"):
+        if pins.get("prefix_adapter") or pins.get("final_suite"):
             _local_decoder("frozen_delivery").check_case(archive, result, pins, input_refs, bundle, scenario,
                                                          indexes, events, refs["trace"], originals, end, final_build)
+            if pins.get("final_suite") and scenario["case_id"] == "K3":
+                _local_decoder("final_cases").finish(result, "K3", facts["frozen"]["height"])
             return
         delivery = _local_decoder("delivery") if "shared_delivery_helpers" in pins else None
         frontier = next((ref["sha256"] for ref in result["binding"]["producer_codec_sources"]
@@ -551,7 +616,7 @@ def _consume(archive, result, final_build=None):
 
 
 def _checker():
-    names = ("intake.py", "native.py", "probes.py", "controls.py", "delivery.py", "final_evidence.py", "prefix.py", "frozen_delivery.py",
+    names = ("intake.py", "final_binding.py", "final_cases.py", "long_archive.py", "native.py", "probes.py", "controls.py", "delivery.py", "final_evidence.py", "prefix.py", "frozen_delivery.py",
              "final_crypto/Cargo.toml", "final_crypto/Cargo.lock", "final_crypto/src/main.rs", "final_crypto/src/tests.rs")
     status = _git("status", "--porcelain", "--", *(str(HERE / name) for name in names))
     return {"revision": _git("rev-parse", "--verify", "HEAD").decode().strip(), "dirty": bool(status),
@@ -559,7 +624,7 @@ def _checker():
             "shared_primitives": [{"source": str(path), "sha256": value} for path, value in SHARED.items()]}
 
 
-def check_prefix(root, *, fixture_overrides=None, final_build=None):
+def check_prefix(root, *, fixture_overrides=None, final_build=None, registration_sha=None):
     """Inspect the exact original, or an explicitly labeled private fixture overlay."""
     result = {"report_version": "fs04-actual-g1-prefix-v1", "verdict": "INCONCLUSIVE", "evidence_integrity": "UNVERIFIED",
               "f1_suite_verdict": "INCONCLUSIVE", "checker": _checker(), "fixture_only": fixture_overrides is not None,
@@ -569,10 +634,12 @@ def check_prefix(root, *, fixture_overrides=None, final_build=None):
               "missing_facts": ["independent Hub released-output proof at native persistence boundaries",
                                 "governance replay and whole F1 conformance"], "first_difference": None}
     try:
-        _consume(Archive(root, fixture_overrides), result, final_build)
+        _consume(Archive(root, fixture_overrides), result, final_build, registration_sha)
         result["evidence_integrity"] = "CHECKED_AVAILABLE_PREFIX"
     except Missing as error:
         result["missing_facts"].append(f"original unavailable: {error}")
+    except (MemoryError, OSError) as error:
+        result["missing_facts"].append(f"offline checker resource or I/O interruption: {type(error).__name__}: {error}")
     except (Rejected, ValueError, TypeError, KeyError, IndexError, AssertionError, struct.error, subprocess.CalledProcessError) as error:
         result["verdict"] = "FAIL"
         result["evidence_integrity"] = "CONTRADICTION"
@@ -586,13 +653,14 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True, help="New companion report outside the original")
     parser.add_argument("--final-build-record", type=Path, help="External provenance record for an audited Final helper")
     parser.add_argument("--final-build-record-sha256", help="Trusted SHA-256 of that external record")
+    parser.add_argument("--final-input-sha256", help="Externally approved per-attempt final-suite FS04 policy SHA-256")
     args = parser.parse_args(argv)
     if bool(args.final_build_record) != bool(args.final_build_record_sha256):
         parser.error("Final build record and its externally supplied SHA-256 must be supplied together")
     final_build = (args.final_build_record, args.final_build_record_sha256) if args.final_build_record else None
     try:
         need(not args.output.resolve().is_relative_to(args.root.resolve()), "report output must be outside the original archive")
-        report = check_prefix(args.root, final_build=final_build)
+        report = check_prefix(args.root, final_build=final_build, registration_sha=args.final_input_sha256)
         with args.output.open("x", encoding="utf-8") as descriptor:
             json.dump(report, descriptor, allow_nan=False, indent=2)
             descriptor.write("\n")

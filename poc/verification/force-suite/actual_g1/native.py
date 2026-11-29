@@ -76,7 +76,7 @@ def _frame_event(event, tape, tape_path, slots, proto, wire, run):
     return key, (obj, detail, payload, info)
 
 
-def _ledger_records(blob, wire, role="root-step"):
+def _ledger_records(blob, wire, role="root-step", *, record_limit=ROOT_LIMIT):
     seq_key = "root_seq" if role == "root-step" else "witness_seq"
     at, seq, previous = 0, 0, bytes(32)
     while at < len(blob.raw):
@@ -85,7 +85,7 @@ def _ledger_records(blob, wire, role="root-step"):
         need(len(blob.raw) - at >= 16, f"truncated {role} record header", header)
         length, complement = struct.unpack_from(">QQ", blob.raw, at)
         end = at + 16 + length
-        need(0 < length <= ROOT_LIMIT and complement == (1 << 64) - 1 - length and end + 32 <= len(blob.raw),
+        need(0 < length <= record_limit and complement == (1 << 64) - 1 - length and end + 32 <= len(blob.raw),
              f"{role} record framed length/complement", header)
         payload, checksum = blob.raw[at + 16:end], blob.raw[end:end + 32]
         loc = blob.loc(at, length + 48, **{seq_key: seq})

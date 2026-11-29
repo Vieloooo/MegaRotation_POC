@@ -307,6 +307,7 @@ def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, 
     first_parent = own_d[1][2].loc()
     parent, physical_parent = public["genesis"], genesis[0]["physical"]
     output, pending_tail, opened = {}, None, 0
+    previous_execution = (-1, -1)
     for batch, report in batches:
         pos, submission = batch["position"], batch["submission"]
         b = pos["block"]
@@ -345,7 +346,10 @@ def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, 
                 break
             if h not in own_d:
                 raise Missing(f"{reader} original independent execution h{h}")
-            row_event, row, blob, _ = own_d.pop(h)
+            row_event, row, blob, execution_event = own_d.pop(h)
+            current_execution = (row_event["tick_us"], execution_event["row"]["seq"])
+            need(current_execution > previous_execution, "reader execution precedes its own verified parent", blob)
+            previous_execution = current_execution
             last = parent["state"]["metadata"]
             ts = genesis[1][1] + (h - genesis[1][0]) * cfg["l2_slot_us"]
             cutoff = min(last["origin"], origin) + window
