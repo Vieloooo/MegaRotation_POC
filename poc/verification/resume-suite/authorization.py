@@ -1,0 +1,322 @@
+"""Join RS04 request material to original signer deliveries and accepted transactions."""
+
+from collections import defaultdict
+import struct
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from archive import decode
+from native_probe import load_old_oracles
+from prefixes import hex_value, projection
+from replay import WIRE, NATIVE
+from rules import motion, recovery_reason, target_height
+
+
+def hex_bytes(value):
+    return bytes.fromhex(hex_value(value))
+
+
+def signer_number(value):
+    return int(str(value).removeprefix("signer").lstrip("-_"))
+
+
+def independently_signed(archive, intent, tx_ref):
+    """Authenticate the released bytes and exact EIP-712 signature pack."""
+    load_old_oracles()
+    import golden_vectors as golden
+    import independent_codec as crypto
+    from receipt_checker import decode_call
+
+    request, signed, context = (intent[k] for k in ("request", "signed", "domain"))
+    name, args = decode_call({"input": signed["calldata"]})
+    if name != "submitResume":
+        raise ValueError("released calldata is not submitResume")
+    rid, seq, policy, target, origin, packed = args
+    if (int.from_bytes(rid, "big"), seq, list(policy), target, origin) != (
+            request["request_id"], request["control_seq"],
+            [request["enabled_mask"], *request["order"], request["signed_floor"]],
+            request["target_height"], request["signed_origin"]):
+        raise ValueError("signed calldata and governed request differ")
+    caller, authority, config = (hex_bytes(x) for x in (
+        context["caller"], context["authority"], intent["config_ref"]))
+    policy_hash = golden.struct("Policy", golden.POLICY, policy)[1]
+    struct = golden.struct("Resume", ["address", "bytes32", "uint64", "bytes32", "uint64", "uint64"],
+                           [caller, rid, seq, policy_hash, target, origin])[1]
+    domain = crypto.domain_separator(golden.NAMES["authority"], "1", context["chain_id"], authority, config)
+    digest = crypto.typed_digest(domain, struct)
+    raw = archive.ref(tx_ref)
+    if (raw.raw != hex_bytes(signed["raw"]) or crypto.keccak256(raw.raw) != hex_bytes(signed["hash"])
+            or digest != hex_bytes(signed["digest"]) or caller != hex_bytes(signed["caller"])):
+        raise ValueError("release intent differs from signed EIP-712 / transaction bytes")
+    members = tuple(hex_bytes(address) for address in context["members"])
+    by_signer = {}
+    for reference in intent["signatures"]:
+        if reference is None:
+            continue
+        original = archive.ref(reference)
+        row = decode(original.raw)
+        proof = row["proof"]
+        index, signature = proof["signer"], hex_bytes(proof["bytes"])
+        member = crypto.recover_address(signature, digest)
+        if (row["kind"] != "signature" or row["request"] != request or not 0 <= index < len(members)
+                or member != members[index] or member != hex_bytes(proof["address"])
+                or digest != hex_bytes(proof["digest"]) or index in by_signer):
+            raise ValueError("signature is duplicated, wrong signer, domain or request")
+        by_signer[index] = (member, signature, row)
+    ordered = sorted((address, sig) for address, sig, _ in by_signer.values())
+    if len(members) != 3 or len(set(members)) != 3 or len(ordered) != 2 or packed != b"".join(s for _, s in ordered):
+        raise ValueError("calldata must contain the two original signatures in address order")
+    return by_signer, raw, members
+
+
+def delivered_at(evidence, reference, reader, seq):
+    row = evidence[reader].get(reference["sha256"])
+    if row is None or row.row["seq"] > seq:
+        raise FileNotFoundError(f"{reader} prior original delivery: {reference['path']}")
+    return row
+
+
+def registered_keys(blob):
+    scanner = WIRE.canonical(blob.raw, blob.relative)
+    keys = {}
+    for _ in range(scanner.count(15)):
+        pid = scanner.uint(1)
+        keys[pid] = Ed25519PublicKey.from_public_bytes(scanner.take(32))
+        scanner.take(96 + 48)
+    scanner.finish(None)
+    if set(keys) != set(range(15)):
+        raise ValueError("not the bound 15-worker probe registry")
+    return keys
+
+
+def probe_round(raw, observed, keys, run, config):
+    number, region = raw["round"], raw["region"]
+    start, close = number * 1_000_000, number * 1_000_000 + 300_000
+    if (observed["number"], observed["region"], observed["close_us"]) != (number, region, close):
+        raise ValueError("probe summary does not identify the original round")
+    base = int.from_bytes(NATIVE.h("PoC/ForceSuite/ProbeNonce/v1", run, config)[:8], "big")
+    originals = {}
+    for request in raw["requests"]:
+        pid = request["pid"]
+        nonce = (base + number*15 + pid) % 2**64
+        wire = (b"PoC/ForceSuite/ProbeChallenge/v1" + run + config + bytes((region, pid))
+                + struct.pack(">QQQQ", number, start, close, nonce))
+        if (pid not in range(region * 5, region * 5 + 5) or pid in originals
+                or wire != hex_bytes(request["challenge_bytes"])):
+            raise ValueError("probe original challenge differs from round, run or registry")
+        originals[pid] = wire
+    if len(originals) != 5:
+        raise FileNotFoundError("complete round of five issued probe challenges")
+    counted = set()
+    domain = b"PoC/ForceSuite/ProbeReply/v1"
+    for reply in raw["replies"]:
+        pid, tick = reply["pid"], reply["received_us"]
+        if not start <= tick <= close or originals.get(pid) != hex_bytes(reply["challenge_bytes"]):
+            continue
+        try:
+            keys[pid].verify(hex_bytes(reply["signature"]), bytes((len(domain),)) + domain + originals[pid])
+        except (InvalidSignature, ValueError):
+            continue
+        counted.add(pid)
+    if len(counted) != observed["distinct_replies"]:
+        raise ValueError("committee projection counted different probe replies")
+    return len(counted)
+
+
+def reader_inputs(archive, decision, signer, seq, at, evidence, publications, results, profile, keys, run):
+    reader = f"signer{signer}"
+    observation = decision["observation"]
+    if signer_number(observation["signer_id"]) != signer:
+        raise ValueError("signer observed another reader's inputs")
+    g = next((row for row in reversed(results.g_history[reader]) if row[0] <= seq), None)
+    d = next((row for row in reversed(results.d_history[reader]) if row.event_seq <= seq), None)
+    if g is None or d is None:
+        raise FileNotFoundError(f"{reader} independently replayed its G and D observation positions")
+    services = decision["services"]
+    original = services["d_prefix_ref"]
+    delivered_at(evidence, original, reader, seq)
+    projected = observation["d_head_ref"]
+    claimed = projection(archive, original, projected, reader)
+    dh = [d.by_height[h]["native_hash"] for h in sorted(d.by_height)]
+    if [hex_value(row["native_hash"]) for row in claimed] != dh:
+        raise ValueError("signer D prefix differs from independently re-executed original")
+    reason = recovery_reason(g[2], [g[2][0], *dh], g[3])
+    if reason is None or reason[0] != decision["reason"]["kind"]:
+        raise ValueError("claimed RESUME reason differs from same-reader G/D")
+    origin = d.by_height[len(dh)]["metadata"][2]
+    if (services["d_height"], services["d_origin"]["height"]) != (len(dh), origin):
+        raise ValueError("signer expected height/origin differs from D replay")
+
+    clock_ref = observation["clock_sample_and_lease_ref"]
+    delivery = delivered_at(evidence, clock_ref, reader, seq)
+    clock = decode(archive.ref(clock_ref).raw)
+    sample = clock["sample"]
+    local = sample["node_time_at_as_of_us"] + at - sample["as_of_tick_us"]
+    uncertainty = sample["uncertainty_us"]
+    if not (0 <= uncertainty <= 1000 and abs(at-local) <= 1000
+            and clock["received_us"] == delivery.tick <= at < sample["lease_end_tick_us"]):
+        raise ValueError("signer original clock lease or receipt position is invalid")
+    seen = []
+    for record in decision["sorting"]:
+        clock_ref = record["clock_ref"]
+        poll = delivered_at(evidence, clock_ref, reader, seq)
+        pos = record["tip"]
+        original = pos["prefix_ref"]
+        deliver = delivered_at(evidence, original, reader, seq)
+        block = publications.get(original["sha256"])
+        sample = decode(archive.ref(clock_ref).raw)["sample"]
+        tick = deliver.tick
+        if block is None:
+            raise FileNotFoundError(f"{reader} sortable original PELG bytes")
+        if (block["q"], block["key_us"], tick) != (
+                pos["q"], pos["theta_us"], record["delivery"]["delivered_tick_us"]):
+            raise ValueError("governance sorting view differs from original PELG receipt")
+        if poll.tick > tick or tick >= sample["lease_end_tick_us"]:
+            raise ValueError("sorting sample was not available to signer at observation")
+        node = sample["node_time_at_as_of_us"] + tick - sample["as_of_tick_us"]
+        seen.append((tick, block["q"], block["key_us"], node, sample["uncertainty_us"]))
+    if not motion(seen, local, uncertainty):
+        raise ValueError("three fresh strictly advancing original observations were absent")
+    # Verify against every actually received PELG successor through the decision, including freeze.
+    all_q = sorted(((row.tick, publications[row.raw.sha256]) for row in evidence[reader].values()
+                    if row.row["seq"] <= seq and row.raw.sha256 in publications), key=lambda row: row[0])
+    for tick, block in all_q:
+        if seen and tick > seen[-1][0] and (block["q"] > seen[-1][1]
+                                           and block["key_us"] <= seen[-1][2]):
+            raise ValueError("observed frozen theta cleared signer readiness before broadcast")
+    if decision["region"] not in range(3):
+        raise ValueError("invalid target region")
+    path = next((p for p in decision["paths"] if p["region"] == decision["region"] and p["ready"]), None)
+    if path is None:
+        raise FileNotFoundError("same-reader usable Publisher path")
+    endpoint = delivered_at(evidence, path["evidence_ref"], reader, seq)
+    endpoint_blob = archive.ref(path["evidence_ref"])
+    proof = decode(endpoint_blob.raw)
+    detail = proof.get("detail", {})
+    probe = detail.get("probe")
+    if not (detail.get("ready") and probe and detail.get("endpoint_ref")
+            and endpoint.tick == path["received_tick_us"] and probe["region"] == path["region"]):
+        raise FileNotFoundError("original successful Publisher endpoint round trip")
+    response = decode(archive.ref(detail["endpoint_ref"]).raw)
+    if (response["basis"] != probe or response["publisher_id"] != path["publisher_id"]
+            or response["endpoint_id"] != path["endpoint_id"]):
+        raise ValueError("Publisher path projection is not the delivered endpoint probe")
+    for key in ("batcher_ready_ref", "certifier_ready_ref", "da_ready_ref", "write_ready_ref",
+                "jobs_ref"):
+        if not services.get(key):
+            raise FileNotFoundError(f"{reader} observable {key}")
+        delivered_at(evidence, services[key], reader, seq)
+        archive.ref(services[key])
+    rounds = [r for r in decision["rounds"] if r["region"] == decision["region"]]
+    eligible_count = False
+    for round in rounds:
+        delivered_at(evidence, round["raw_ref"], reader, seq)
+        original = decode(archive.ref(round["raw_ref"]).raw)
+        count = probe_round(original, round, keys, run, bytes.fromhex(profile["config_ref"]))
+        eligible_count |= count >= 4 and 0 <= at - round["close_us"] <= 2_300_000
+    if not eligible_count:
+        raise ValueError("no fresh eligible recovered region round")
+    budget = decision["budget"]
+    delivered_at(evidence, budget["commitment_ref"], reader, seq)
+    lower, upper = (budget[key] * 1_000_000 for key in ("inclusion_min_s", "inclusion_max_s"))
+    h = len(g[2]) - 1
+    b_hi, window = upper // 2_000_000, profile["sequence_window_blocks"]
+    epoch = max(0, b_hi - window + 1)
+    inbox = services["inbox_cursor"]
+    if services["bound_through"] < b_hi or services["pending_bound"] < inbox:
+        raise ValueError("upper bound does not cover actual inclusion interval")
+    if d.controls:
+        # For a later recovery, the last cursor can also be written by a RESUME.
+        inbox = max([inbox, *(r.target for r in d.resumes)])
+    observed_inbox = max([0, *(r.target for r in d.resumes), *(b.records[-1]["height"] for b in d.batches)])
+    if inbox != observed_inbox:
+        raise ValueError("signer cursor conflicts with successful receipts")
+    g_max = h if g[3] is not None else max(h, upper // 1_000_000 - 10)
+    d_max = max(len(dh), services["pending_bound"], 2*epoch-10) + max(0, epoch-origin) + 1
+    guard = max(g_max, d_max, services["pending_bound"])
+    target = target_height(lower, upper, guard, 500_000)
+    if (target, lower // 2_000_000, guard) != (
+            decision["intent"]["target_height"], decision["intent"]["signed_origin"], decision["solution"]["h_guard"]):
+        raise ValueError("governance solve disagrees with original frontier and minimum target")
+    return reason
+
+
+def verify_releases(events, results, archive, publications, profile, materials):
+    delivered = defaultdict(dict)
+    owners = {}
+    keys = None
+    for event in events:
+        if event.row["outcome"] != "COMMITTED" or event.raw is None:
+            continue
+        delivered[event.reader].setdefault(event.raw.sha256, event)
+        kind = event.row["kind"]
+        if kind == "governance_frontier":
+            original = decode(event.raw.raw)
+            if (original.get("run_id") == event.row["run_id"] and original.get("through_tick_us") == event.tick
+                    and original.get("releases") == list(owners)):
+                results.release_frontier = event.tick
+        if kind not in {"governance_release", "control_release"}:
+            continue
+        release = decode(event.raw.raw)
+        raw_intent = release.get("request_or_job_ref")
+        raw_tx = release.get("raw_tx_ref")
+        if not raw_intent or not raw_tx:
+            continue  # v1 lightweight observation vector, handled by rules.py.
+        try:
+            intent = decode(archive.ref(raw_intent).raw)
+            by_signer, raw, committee = independently_signed(archive, intent, raw_tx)
+            tx_hash = intent["signed"]["hash"]
+            if (hex_value(release["tx_hash"]) != tx_hash.removeprefix("0x")
+                    or release["nonce"] != intent["signed"]["nonce"]):
+                raise ValueError("same nonce and released transaction bytes differ")
+            if tx_hash in owners:
+                if owners[tx_hash] != raw.sha256:
+                    raise ValueError("reconcile replaced original transaction")
+                continue
+            owners[tx_hash] = raw.sha256
+            verified = next(((d, r) for d in results.d_frontiers.values() for r in d.resumes
+                             if r.tx_hash == tx_hash), None)
+            if verified is None or tx_hash not in results.l1_send_ticks:
+                raise FileNotFoundError("successful exact L1 receipt for released transaction")
+            frontier, receipt = verified
+            if (set(receipt.signers) != {"0x" + row[0].hex() for row in by_signer.values()}
+                    or set(frontier.committee) != {member.hex() for member in committee}
+                    or results.l1_send_ticks[tx_hash] < event.tick):
+                raise ValueError("actual receipt authorizes a different signer packet")
+            rechecks = [decode(archive.ref(ref).raw) for ref in intent["rechecks"]]
+            if {x["signer"] for x in rechecks} != set(by_signer) or len(rechecks) != len(by_signer):
+                raise ValueError("original broadcast recheck from each contributing signer")
+            reasons = []
+            if keys is None:
+                keys = registered_keys(materials["registry"])
+            for item in rechecks:
+                signer = item["signer"]
+                signed = by_signer[signer][2]
+                if (item["request"] != intent["request"] or item["kind"] != "broadcast_recheck"
+                        or not signed["delivery"]["delivered_tick_us"] <= item["delivery"]["delivered_tick_us"] <= event.tick):
+                    raise ValueError("same request was not rechecked after actual signature")
+                for witness in (signed, item):
+                    ts = witness["delivery"]["delivered_tick_us"]
+                    at_seq = max((row.row["seq"] for row in events
+                                  if (row.tick, row.row["seq"]) <= (ts, event.row["seq"])),
+                                 default=-1)
+                    reasons.append(reader_inputs(archive, witness["decision"], signer, at_seq, ts,
+                                                 delivered, publications, results, profile, keys,
+                                                 bytes.fromhex(event.row["run_id"])))
+            eligible = intent["eligible_at"]
+            if not 0 <= event.tick - eligible <= 120_000:
+                raise ValueError("broadcast exceeded 120 ms from both signer eligibility")
+            results.releases[tx_hash] = dict(tick_us=event.tick, reason=reasons[-1][0],
+                                            original=event.raw.loc(), target=receipt.target)
+            results.ok(event, "governance/eligible-release", "governance")
+        except FileNotFoundError as error:
+            results.add(event, "INCONCLUSIVE", "governance/original-release", "governance",
+                        "independent eligibility and real receipt", tx_ref(raw_tx), str(error), event.raw)
+        except (ValueError, TypeError, KeyError) as error:
+            results.add(event, "FAIL", "governance/original-release", "governance",
+                        "independent eligibility and same signed release", tx_ref(raw_tx), str(error), event.raw)
+
+
+def tx_ref(ref):
+    return {"raw_transaction": ref}

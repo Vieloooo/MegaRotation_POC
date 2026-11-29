@@ -1,0 +1,167 @@
+"""Independent public execution from admitted native witnesses and receipt-bound cuts."""
+
+from collections import defaultdict
+
+from archive import decode
+from native_probe import load_old_oracles
+from prefixes import hex_value
+from replay import WIRE
+from rules import DRIVER_READER, G_READERS, SIGNERS
+
+
+def plan(descriptor, label):
+    """The historical decoder predates cause 3. Decode its unchanged v1 body."""
+    head = WIRE.canonical(descriptor, label)
+    head.take(16)
+    cause = head.uint(1)
+    if cause == 3:
+        # The independent native verifier has already checked the original descriptor.
+        # The legacy Python parser accepts the equivalent historic rule shape for Force.
+        offset = head.offset - 1
+        parsed = WIRE.decode_descriptor(descriptor[:offset] + b"\x02" + descriptor[offset + 1:], label)
+        parsed["cause"] = 3
+        return parsed
+    return WIRE.decode_descriptor(descriptor, label)
+
+
+def verify_g(events, results, public, archive, profile, materials, manifest):
+    if "derivation_inputs" not in manifest:
+        return
+    load_old_oracles()
+    from derive_oracle import genesis_from_bytes
+    from independent_reference import execute
+
+    inputs = manifest["derivation_inputs"]
+    config = WIRE.decode_config(materials["public_config"].raw, materials["public_config"].relative)
+    if config["ref"] != profile["config_ref"]:
+        raise ValueError("public G execution requires bound native config")
+    dep = materials["dep"]
+    if WIRE.domain_hash("PoC/DepFixture/v1", dep.raw) != config["dep_fixture_hash"]:
+        raise ValueError("public G DEP does not bind to the configuration")
+    credits = WIRE.decode_dep(dep.raw, dep.relative)
+    genesis = genesis_from_bytes(archive.ref(inputs["genesis"]).raw, WIRE)
+    genesis_meta = [genesis["state"]["metadata"][key] for key in ("height", "timestamp_us", "origin")]
+    base = (genesis_meta, genesis["state"]["accounts"], hex_value(genesis["native_hash"]),
+            hex_value(genesis["anchor"]["block"]["block_id"]))
+    branches = defaultdict(lambda: (base, None, None, [hex_value(genesis["native_hash"])]))
+    tips = defaultdict(dict)
+    witness_by_seq = {event.row["seq"]: (original, first) for event, original, first in results.g_witnesses}
+    blocked, halted = set(), set()
+    for event in events:
+        reader = event.reader
+        if reader in blocked or reader not in G_READERS | SIGNERS:
+            continue
+        if event.raw is not None and event.raw.sha256 in public and event.row["outcome"] == "COMMITTED":
+            block = public[event.raw.sha256]
+            tips[reader][block["q"]] = block["key_us"]
+        if event.row["outcome"] != "COMMITTED" or event.position is None:
+            continue
+        previous, duty, resume, hashes = branches[reader]
+        meta, accounts, native, physical = previous
+        key, kind, index = event.position
+        observations = results.l1_read.get(DRIVER_READER[reader], {})
+        view = max((h for h, tick in observations.items() if tick <= event.tick), default=-1)
+        if event.row["kind"] in {"gfr_resume", "g_replace"} and kind == "resume":
+            named_d = {"gfr_a": "d_a", "gfr_b": "d_b"}.get(reader, reader)
+            raw_cut = results.d_cuts.get((named_d, index))
+            if raw_cut is None or view < index[0] or max(tips[reader].values(), default=-1) < key:
+                results.add(event, "INCONCLUSIVE", "G/resume-original", "g", "RESUME eligible at public key",
+                            "named historical cut and same-reader Espresso watermark", None, event.outcome)
+                blocked.add(reader)
+                continue
+            seq, anchor, actual_resume = raw_cut
+            if key != actual_resume.act_us or seq > event.row["seq"]:
+                results.add(event, "FAIL", "G/resume-original", "g", "atomic apply only after original verified cut",
+                            {"act": actual_resume.act_us, "cut_available_seq": seq}, event.position, event.raw)
+                blocked.add(reader)
+                continue
+            parts = anchor["metadata"], anchor["accounts"], anchor["native_hash"], anchor["derived_anchor_id"]
+            derived = next(entry for entry in results.d_history[named_d] if entry.event_seq == seq)
+            hashes = [hex_value(genesis["native_hash"])] + [
+                derived.by_height[h]["native_hash"] for h in range(1, actual_resume.target + 1)]
+            branches[reader] = parts, None, actual_resume, hashes
+            halted.discard(reader)
+            results.g_history[reader].append((event.row["seq"], event.tick, hashes, None, None))
+            results.ok(event, "G/resume-original", "g")
+            continue
+        if kind == "expire" and event.row["kind"] in {"gfr_expire", "g_expire"}:
+            height, = index
+            expected = (10 + height) * 1_000_000 + profile["expire_us"]
+            if (height == meta[0] + 1 and key == expected
+                    and max(tips[reader].values(), default=-1) >= key and view >= max(0, (key-10_000_000)//2_000_000)):
+                halted.add(reader)
+                results.g_history[reader].append((event.row["seq"], event.tick, hashes.copy(), meta[0], None))
+                results.ok(event, "G/public-halt", "g")
+            continue
+        if event.row["kind"] != "g_append":
+            continue
+        if event.row["seq"] not in witness_by_seq:
+            blocked.add(reader)
+            continue
+        original, complete = witness_by_seq[event.row["seq"]]
+        block, descriptor, original_event = original
+        p = plan(descriptor, original_event.raw.relative)
+        h = block["height"]
+        if view < max(block["origin"], (key-10_000_000)//2_000_000):
+            results.add(event, "INCONCLUSIVE", "G/l1-frontier", "g", "same-reader original finalized L1 read",
+                        {"reader": DRIVER_READER[reader], "origin": block["origin"], "key": key}, view,
+                        original_event.raw)
+            blocked.add(reader)
+            continue
+        current = p["beta"], p["session"]
+        registered = p["cid"] == hex_value(decode(event.outcome.raw)["cid"])
+        active = duty is None or current == duty["session"] or (
+            current == (duty["session"][0], duty["session"][1] + 1)
+            and meta[0] == duty["last"] and p["cause"] == 1 and p["anchor"]["physical"] == physical
+            and p["source_region"] == duty["region"])
+        if duty is None:
+            if resume is None:
+                active = current == (0, 0) and p["cause"] == 0 and p["region"] == 0
+            else:
+                expected_region = next(r for r in resume.policy["order"]
+                                       if resume.policy["enabled_mask"] & (1 << r))
+                active = p["cause"] == 3 and current[1] == 0 and p["region"] == expected_region
+        elif current != duty["session"] and resume is not None:
+            order = resume.policy["order"]
+            start = order.index(duty["region"])
+            expected_region = next(order[(start+i) % len(order)] for i in range(1, len(order)+1)
+                                   if resume.policy["enabled_mask"] & (1 << order[(start+i) % len(order)]))
+            active &= p["region"] == expected_region
+        earliest_expire = (11 + meta[0]) * 1_000_000 + profile["expire_us"]
+        session_end = (11 + p["window"][1]) * 1_000_000 + profile["session_end_grace_us"]
+        if (reader in halted or not registered or not active or kind != "espresso" or tips[reader].get(index[0]) != key
+                or index[0] < complete[0][0] or complete[1] >= session_end or key >= earliest_expire
+                or block["parent"] != physical or not p["window"][0] <= h <= p["window"][1]
+                or h <= meta[0] or block["timestamp_us"] != (10+h)*1_000_000):
+            results.add(event, "FAIL", "G/eligibility", "g", "public CID, parent, watermark and deadline",
+                        "selected native extension before all open deadlines",
+                        {"position": event.position, "body": block, "plan": current}, event.outcome)
+            blocked.add(reader)
+            continue
+        current_hashes = hashes.copy()
+        for height in range(meta[0] + 1, h + 1):
+            basis = p["anchor"]
+            origin = min(basis["origin"] + height - basis["height"], max(basis["origin"], (height+5)//2))
+            transfers = [tuple(tx[k] for k in ("from", "to", "nonce", "amount"))
+                         for tx in block["transactions"]] if height == h else ()
+            next_meta = [height, (10+height)*1_000_000, origin]
+            out = execute(meta, accounts, native, next_meta,
+                          [(row["to"], row["amount"]) for row in credits[height]], transfers)
+            out.update(tick_us=event.tick, position=event.position, session=current, cid=p["cid"],
+                       reader=reader, region=p["region"], physical=(height == h))
+            current_hashes.append(out["native_hash"])
+            meta, accounts, native = next_meta, out["accounts"], out["native_hash"]
+            results.g_verified[reader, height] = out
+        actual = decode(event.outcome.raw)
+        seen = (block["origin"], block["pre_state_root"], hex_value(actual["native_hash"]),
+                hex_value(actual.get("post_state_root", actual.get("state_root"))))
+        wanted = (meta[2], out["pre_state_root"], native, out["post_state_root"])
+        if seen != wanted:
+            results.add(event, "FAIL", "G/native-row", "g", "independently executed physical row",
+                        wanted, seen, event.outcome)
+            blocked.add(reader)
+        else:
+            duty = dict(session=current, last=p["window"][1], region=p["region"])
+            branches[reader] = (meta, accounts, native, block["physical"]), duty, resume, current_hashes
+            results.g_history[reader].append((event.row["seq"], event.tick, current_hashes, None, out))
+            results.ok(event, "G/native-row", "g")

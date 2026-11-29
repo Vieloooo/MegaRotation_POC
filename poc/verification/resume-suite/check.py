@@ -10,8 +10,12 @@ import sys
 from jsonschema import ValidationError
 
 from archive import Archive, HERE, HASH, REPO, decode, digest, event_row, scenario_files, uint
+from authorization import verify_releases
+from capture_adapter import archived_component
+from case_replay import verify_g
 from replay import compare_g_anchors, final_and_public, positioned_g, public_inputs, replay_d
 from rules import Results, governance_checks, issue, ordered_public
+from suite import Case, capture, faults, scenario_boundary, terminal, wall_pair
 
 EXPECTATIONS = "051f1867ad92ead813f64b30ce45e0b4e54ab656"
 SPEC = "c8a923427f7778fef7885f4af2cc53f73ab308aa"
@@ -75,8 +79,8 @@ def evidence_key(item):
 def make_report(manifest, scenario, manifest_blob, input_sha, argv, results, scope, reason):
     differences = sorted(results.differences, key=evidence_key)
     gaps = sorted(results.gaps, key=evidence_key)
-    status, reason = (("FAIL", "contradiction") if differences else ("INCONCLUSIVE", reason)
-                      if gaps else ("PASS", "verified"))
+    status, reason = (("FAIL", "contradiction") if differences else ("NOT_RUN", "not_run")
+                      if reason == "not_run" else ("INCONCLUSIVE", reason) if gaps else ("PASS", "verified"))
     failures = {row["check_id"]: "FAIL" for row in differences}
     missing = {row["check_id"]: "INCONCLUSIVE" for row in gaps}
     coverage = {**dict.fromkeys(results.passed, "PASS"), **missing, **failures}
@@ -98,12 +102,8 @@ def make_report(manifest, scenario, manifest_blob, input_sha, argv, results, sco
         "verified_prefix": prefix, "first_difference": differences[0] if differences else None,
         "first_gap": gaps[0] if gaps else None,
         "coverage": [{"check_id": key, "status": value} for key, value in sorted(coverage.items())],
-        "limitations": [
-            "接口模式仅证明证据封套和公共位置形状。",
-        ] if scope == "interface" else [
-            "最小候选覆盖原始位置、已接线的部分治理与 G/D/Final 证据。",
-            "完整资格、真实故障命中、恢复整窗及 N64 套件判定待接真实包。",
-        ],
+        "limitations": (["接口模式仅核对证据封套和公共位置形状。"] if scope == "interface"
+                        else ["此报告以本次归档的虚拟时间、角色和实际原始证据为限。"]),
     }
 
 
@@ -123,12 +123,20 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
                        for value in manifest["binary_sha256"].values())
             or not isinstance(manifest["capture_argv"], list)
             or not all(isinstance(arg, str) and arg for arg in manifest["capture_argv"])
-            or manifest["termination"] not in ("complete", "truncated", "infrastructure_error")):
+            or manifest["termination"] not in ("complete", "truncated", "infrastructure_error", None)):
         raise ValueError("invalid RS05 manifest provenance")
     scenario, profile, materials, input_sha = scenario_files(archive, manifest["scenario"])
+    if any(k in manifest and manifest[k] != scenario[k] for k in ("case_id", "run_id", "end", "seeds", "profile")):
+        raise ValueError("manifest identity or endpoint does not bind the scenario")
     results = Results()
+    if scope == "case" and manifest["termination"] is None and manifest.get("execution") == "NOT_RUN":
+        return make_report(manifest, scenario, manifest_blob, input_sha, argv, results, scope, "not_run")
+    if manifest["termination"] is None:
+        raise ValueError("termination is unset for an executed run")
     reason = "missing_evidence"
     try:
+        if not manifest.get("events"):
+            raise FileNotFoundError("captured events.jsonl")
         event_blob = archive.ref(manifest["events"])
         events = evidence_events(archive, event_blob, scenario["run_id"], results)
     except (OSError, ValueError, KeyError) as error:
@@ -143,10 +151,14 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
     if scope == "case":
         public = public_inputs(events, results)
         stages = (
+            ("schedule", lambda: archived_component(archive, manifest, results)
+             if manifest.get("execution") == "ARCHIVED_EXISTING" else None),
             ("governance", lambda: governance_checks(events, results, public)),
             ("g", lambda: final_and_public(events, results, public, archive, profile, materials, manifest, helper)),
             ("d", lambda: replay_d(events, results, archive, profile, materials, manifest)),
             ("g", lambda: compare_g_anchors(events, results)),
+            ("g", lambda: verify_g(events, results, public, archive, profile, materials, manifest)),
+            ("governance", lambda: verify_releases(events, results, archive, public, profile, materials)),
         )
         for stream, run in stages:
             try:
@@ -158,12 +170,22 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
         end = manifest.get("last_tick_us")
         if end is not None and not uint(end):
             raise ValueError("invalid stop tick")
-        # The candidate exposes subchecks before the case matrix is integrated.
-        # Never promote a shape-only or first-block run to a complete case PASS.
         reason = stop if stop != "complete" else "missing_evidence"
-        results.gaps.append(issue("suite/required-terminal", "schedule", "RS05 frozen case endpoint",
-                                  "fault receipts, verified full endpoint and required coverage", stop,
-                                  [manifest_blob.loc("termination")], {"hub_tick_us": end} if end is not None else None))
+        case = Case(results, manifest)
+        try:
+            reached = capture(archive, manifest, scenario, case)
+            if reached:
+                hits = faults(archive, manifest, scenario, case)
+                terminal(case, scenario)
+                scenario_boundary(archive, manifest, scenario, events, public, case, hits)
+                wall_pair(archive, manifest, case)
+        except ERRORS as error:
+            case.check(None, "suite/endpoint-input", "schedule", "raw required endpoint inputs",
+                       "usable independently verifiable originals", str(error), manifest_blob.loc())
+        if reason == "missing_evidence" and any(row["check_id"] == "suite/fault-not-hit" for row in results.gaps):
+            reason = "fault_not_hit"
+        if reason == "missing_evidence" and any(row["check_id"] == "long/quota" for row in results.gaps):
+            reason = "coverage_insufficient"
     return make_report(manifest, scenario, manifest_blob, input_sha, argv, results, scope, reason)
 
 
@@ -191,7 +213,7 @@ def main():
     first = report["first_difference"] or report["first_gap"]
     if first:
         print(f'{first["check_id"]} {first["rule"]} {first["evidence"][0]}')
-    return {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 2}[report["status"]]
+    return {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 2, "NOT_RUN": 2}[report["status"]]
 
 
 if __name__ == "__main__":
