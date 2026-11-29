@@ -33,3 +33,11 @@ RS01_ATTEMPT="$(mktemp -d "$RS01_DATA/native-probe.XXXXXX")"
 flock /tmp/megaroation-poc-heavy.lock "$CARGO_TARGET_DIR/debug/m1-smoke" \
   --resume-suite-native-probe --output "$RS01_ATTEMPT/runtime"
 ```
+
+## RS06 canonical 入场与上游接线
+
+正式入口以 `RESUME_SUITE_INVOCATION` 指定归档根内的启动文档。Rust 校验其中的 run_id、七个 profile 物料 FileRef 及明确的 genesis FileRef，分别解码 canonical PublicConfig 和 ExecutionAnchor，核对 descriptor、native hash、执行状态根和可选 JSON 投影。RS06 默认场景 schema 保留。上一节描述探针冻结时的物料形状。
+
+`m1-smoke --resume-suite-check-native --scenario FILE --input-root ROOT --material-manifest MANIFEST --output NEW_FILE` 可验发布语料 catalog、RS06 归档 manifest 或 runtime-invocation。原 `--resume-suite-check` 继续提供结构收据。
+
+`--resume-suite-upstream-probe` 复用同一场景和调用文档，验证 native Hub、真实 Anvil、RS02 及 GFR 的受控上游链路。运行域截止于最后一个上游故障窗口后 1 秒，产物 scope 为 `upstream_native_probe`。探针接受 Espresso 和 Publisher 上游操作。工具路径由 invocation 与同名环境变量绑定，使用 `RESUME_SUITE_PYTHON`、`RESUME_SUITE_L1_PORT`、`RESUME_SUITE_ANVIL` 和 `RESUME_SUITE_AUTHORITY_ARTIFACT`。Authority 工件取编译产物文件，单一 Anvil 的部署、挖块、最终化、逐读者读取均经现有 Rust driver。正式模式在待验收 RS03/04 接入前停在启动闸门。

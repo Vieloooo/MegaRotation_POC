@@ -141,6 +141,32 @@ impl SuiteL1 {
         let contracts=PathBuf::from(tool("FORCE_SUITE_CONTRACTS")?);
         let contract=contracts.join("CommitteeControlAuthority.sol/CommitteeControlAuthority.json");
         verify_launch_artifacts(root,[&python,&script,&anvil,&contract])?;
+        Self::boot(root, inputs, expected_finality_us, &python, &script, &anvil, &contracts)
+    }
+
+    pub fn start_resume(root: &Path, inputs: &PublicInputs, tools: &std::collections::BTreeMap<String, PathBuf>) -> M1Result<Self> {
+        let tool = |key: &str| -> M1Result<PathBuf> {
+            let declared = tools.get(key).ok_or_else(|| problem(format!("missing bound runtime tool {key}")))?;
+            let env_path = env::var_os(key).map(PathBuf::from)
+                .ok_or_else(|| problem(format!("missing runtime tool environment {key}")))?;
+            let path = declared.canonicalize()?;
+            check(path == env_path.canonicalize()? && path.is_file(), format!("RESUME invocation path mismatch for {key}"))?;
+            Ok(path)
+        };
+        let (python, script, anvil, artifact) = (
+            tool("RESUME_SUITE_PYTHON")?, tool("RESUME_SUITE_L1_PORT")?,
+            tool("RESUME_SUITE_ANVIL")?, tool("RESUME_SUITE_AUTHORITY_ARTIFACT")?,
+        );
+        let contracts = artifact.parent().and_then(Path::parent)
+            .filter(|path| path.join("CommitteeControlAuthority.sol/CommitteeControlAuthority.json") == artifact)
+            .ok_or_else(|| problem("invalid bound Authority artifact path"))?;
+        Self::boot(root, inputs, FINALITY_US, &python, &script, &anvil, contracts)
+    }
+
+    fn boot(
+        root: &Path, inputs: &PublicInputs, expected_finality_us: u64,
+        python: &Path, script: &Path, anvil: &Path, contracts: &Path,
+    ) -> M1Result<Self> {
         let directory = root.join("l1");
         let mut child = Command::new(python)
             .arg("-B").arg(script)

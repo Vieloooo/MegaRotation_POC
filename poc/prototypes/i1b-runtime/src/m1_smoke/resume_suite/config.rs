@@ -55,7 +55,7 @@ pub struct ReaderDelays {
     pub certifier: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Materials {
     pub registry: FileRef,

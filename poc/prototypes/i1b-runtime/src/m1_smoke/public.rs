@@ -413,7 +413,13 @@ impl Public {
         ))?;
         inputs.deliver_l1(&setup, &mut l1, START_US)?;
         let capacity = suite.as_ref().map_or(LogCapacity::STANDARD, |suite| suite.capacity);
-        let reader = checked(ReaderState::with_capacity(SOURCE.to_vec(), READER.to_vec(), capacity))?;
+        let resume_expiry = suite.as_ref().and_then(|suite| suite.resume_expiry_us);
+        let reader_id = if resume_expiry.is_some() {
+            super::resume_suite::upstream::Upstream::publisher_reader_id()
+        } else {
+            READER
+        };
+        let reader = checked(ReaderState::with_capacity(SOURCE.to_vec(), reader_id.to_vec(), capacity))?;
         let espresso = checked(SimEspresso::with_capacity(
             SOURCE.to_vec(),
             TimestampPolicy::Offset {
@@ -433,7 +439,6 @@ impl Public {
             parameters.expiry_us = 30 * SECOND;
         }
         if m5 { parameters.expiry_us = super::m5::EXPIRY_US; }
-        let resume_expiry = suite.as_ref().and_then(|suite| suite.resume_expiry_us);
         if let Some(suite) = &suite { parameters.grace_us = suite.grace_us; }
         if let Some(expiry_us) = resume_expiry { parameters.expiry_us = expiry_us; }
         let anvil_l1 = force.then(|| if resume_expiry.is_some() { super::l1::Reader::resume_suite() }
@@ -502,7 +507,7 @@ impl Public {
             parameters: parameters,
             espresso_source: SOURCE.to_vec(),
             l1_source: reader_l1.source_id().to_vec(),
-            publisher_reader: READER.to_vec(),
+            publisher_reader: reader_id.to_vec(),
             owner_reference: OWNER.to_vec(),
         }, capacity)?;
         for (name, bytes) in [
@@ -548,6 +553,35 @@ impl Public {
 
     pub fn deliver_resume_ordering(&mut self, row: FinalizedBlock, tick_us: u64) -> M1Result<()> {
         receive_ordering(&mut self.reader, row, tick_us)
+    }
+
+    pub fn resume_upstream_config(&self, run_id: String, publisher_link_us: u64) -> super::resume_suite::upstream::UpstreamConfig {
+        super::resume_suite::upstream::UpstreamConfig {
+            run_id,
+            source_id: SOURCE.to_vec(),
+            public_config: self.inputs.config.clone(),
+            verification: self.verification.clone(),
+            parameters: self.parameters,
+            capacity: self.ordering_capacity(),
+            start_tick_us: 10 * SECOND,
+            publisher_link_us,
+            resume_backlog_delay_us: 0,
+        }
+    }
+
+    pub fn resume_bridge<T>(
+        &self, l1: &dyn L1ControlReader,
+        step: impl FnOnce(&BridgeInputs<'_>, &StopLedger) -> M1Result<T>,
+    ) -> M1Result<T> {
+        let context = Context { replay: &self.replay, finality: &self.finality };
+        step(&BridgeInputs {
+            finality: Some(VerifierBinding {
+                verifier: &self.finality, basis: &self.finality, profile: self.verification.clone(),
+            }),
+            context: &context,
+            l1,
+            dep: self.setup.dep(),
+        }, &self.stops)
     }
 
     pub fn attach_resume_cut(&mut self, cut: &HistoricalCut, bytes: Vec<u8>, receipt: &Value) -> M1Result<bool> {

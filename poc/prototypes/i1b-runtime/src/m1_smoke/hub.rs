@@ -463,7 +463,19 @@ struct RouteAttempts {
     held: bool,
 }
 
+use super::resume_suite::{
+    api::{Delivery as ResumeDelivery, PublisherStage, RegionalResult as ResumeRegional, UpstreamInput, UpstreamOutput},
+    config::{FaultBatch as ResumeFaultBatch, FaultOperation as ResumeFaultOperation, ServiceRole as ResumeService, Trigger as ResumeTrigger},
+    runtime::{UpstreamRun, UpstreamRuntime},
+};
+
 enum Event {
+    ResumeUpstream(UpstreamInput),
+    ResumeFault(ResumeFaultBatch, Option<super::resume_suite::api::FileRef>),
+    ResumeOrder(FinalizedBlock),
+    ResumeMine(u64),
+    ResumeFinalize(u64),
+    ResumeL1(u64),
     Actions(u32),
     ApplyRecords(u32, Arc<[(u64, RecordDelivery)]>),
     Grant(u32, p::input::Kind),
@@ -561,31 +573,40 @@ struct Hub {
     m5_eligibility: Option<(u64, gov::Request)>,
     m5_solution: Option<m5::Solution>,
     suite: Option<g1::Runtime>,
+    upstream: Option<UpstreamRuntime>,
+    upstream_polls: BTreeSet<u64>,
 
 }
 
 pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Option<Scenario>, resume:bool, m5: Option<m5::Mode>) -> M1Result<()> {
-    run_mode(root, force, wall_pause_ms, scenario, resume, m5, None, false).await
+    run_mode(root, force, wall_pause_ms, scenario, resume, m5, None, false, None).await
 }
 
 pub(crate) async fn run_suite(root: PathBuf, input: RunInput, package: PathBuf) -> M1Result<()> {
-    run_mode(root, true, 0, None, false, None, Some((input, package)), false).await
+    run_mode(root, true, 0, None, false, None, Some((input, package)), false, None).await
 }
 
 pub(crate) async fn run_resume_probe(root: PathBuf) -> M1Result<()> {
-    run_mode(root, true, 0, None, true, None, None, true).await
+    run_mode(root, true, 0, None, true, None, None, true, None).await
+}
+
+pub(crate) async fn run_resume_upstream(root: PathBuf, input: UpstreamRun) -> M1Result<()> {
+    run_mode(root, true, 0, None, false, None, None, false, Some(input)).await
 }
 
 async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Option<Scenario>, resume:bool, m5: Option<m5::Mode>,
-    args: Option<(RunInput, PathBuf)>, resume_probe: bool) -> M1Result<()> {
+    args: Option<(RunInput, PathBuf)>, resume_probe: bool, upstream: Option<UpstreamRun>) -> M1Result<()> {
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
-    let (public, suite) = if let Some((input, package)) = args {
+    let (public, suite, upstream) = if let Some(run) = upstream {
+        let (public, runtime) = run.start(&root)?;
+        (public, None, Some(runtime))
+    } else if let Some((input, package)) = args {
         let public=Public::new_suite(&root, &input)?;
         let suite=g1::Runtime::new(&root,&input,&package,&public)?;
-        (public,Some(suite))
+        (public,Some(suite),None)
     } else {
-        (Public::new_mode(&root, force, scenario.is_some(),resume,m5.is_some())?, None)
+        (Public::new_mode(&root, force, scenario.is_some(),resume,m5.is_some())?, None, None)
     };
     let governors = if m5.is_some() {
         (0..3).map(|id|gov::Signer::resumable(id, &public.replay)).collect::<M1Result<_>>()?
@@ -595,7 +616,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         Vec::new()
     };
     let source = Hash32::new(hash_parts(b"PoC/M1/GFR/source/v1", &[SOURCE, public.public_l1().source_id()]));
-    let l1 = if force && suite.is_none() {
+    let l1 = if force && suite.is_none() && upstream.is_none() {
         Some(l1::Port::start(&root, Hash32::new(*public.inputs.config.reference()?.as_bytes()))?)
     } else {
         None
@@ -643,8 +664,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         contrast_complete: false,
         resume, resume_probe, derived_head:None, conflict_seen:false, included_cursor:0,
         m5, m5_held:None, m5_eligibility:None, m5_solution:None,
-        suite,
-
+        suite, upstream, upstream_polls: BTreeSet::new(),
     };
     let execution = hub.run_inner().await;
     let exits = hub.reap(execution.is_ok()).await;
@@ -666,6 +686,9 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
             else { "REJECT" };
         let sealed = evidence.seal(stopped);
         return result.and(finished).and(sealed);
+    }
+    if let Some(upstream) = hub.upstream.take() {
+        return result.and(upstream.l1.finish());
     }
     result
 }
@@ -692,7 +715,10 @@ impl Hub {
     }
 
     fn schedule(&mut self, tick: u64, event: Event) -> M1Result<()> {
-        let max = self.suite.as_ref().map_or(MAX_EVENTS, |suite| suite.max_events);
+        let max = self.upstream.as_ref().map_or_else(
+            || self.suite.as_ref().map_or(MAX_EVENTS, |suite| suite.max_events),
+            |run| run.input.profile.limits.max_events,
+        );
         check(
             tick >= self.now.tick && self.next_id < max,
             "M1 scheduler bound or time regression",
@@ -702,13 +728,16 @@ impl Hub {
             tick,
             wave: if tick == self.now.tick {
                 self.now.wave + 1
+            } else if !matches!(&event, Event::ResumeFault(..)) && self.upstream.as_ref().is_some_and(|run|
+                run.input.scenario.fault_batches.iter().any(|batch| matches!(batch.trigger, ResumeTrigger::Tick { tick_us } if tick_us == tick))) {
+                1
             } else if !matches!(&event, Event::SuiteFault(_)) && self.suite.as_ref().is_some_and(|suite|
                 suite.fault_input.iter().any(|input| input.batch.tick_us == tick)) {
                 1
             } else {
                 0
             },
-            tie: if matches!(&event, Event::SuiteFault(_)) { [0; 32] } else { wire::tie_hash(SEED, self.next_id) },
+            tie: if matches!(&event, Event::SuiteFault(_) | Event::ResumeFault(..)) { [0; 32] } else { wire::tie_hash(SEED, self.next_id) },
             id: self.next_id,
         };
         self.events.insert(key, event);
@@ -1112,7 +1141,7 @@ impl Hub {
                         .ok_or_else(|| problem("unknown Prepare cid"))?
                         .descriptor
                         .clone();
-                    let install = if self.resume_probe {
+                    let install = if self.resume_probe || self.upstream.is_some() {
                         self.public.install_resume_lineage(descriptor, self.history.clone(), self.now.tick)?
                     } else {
                         self.public.install(descriptor, self.history.clone(), self.now.tick)?
@@ -1225,11 +1254,17 @@ impl Hub {
     }
 
     fn multi_cid(&self) -> bool {
-        self.suite.is_some() || self.resume_probe
+        self.suite.is_some() || self.resume_probe || self.upstream.is_some()
     }
 
     fn suite_binding(&self) -> Option<SuiteRun> {
         self.suite.as_ref().map(|suite| SuiteRun { run_id: suite.run_id, profile_hash: suite.profile_hash, cutoff_us: suite.end.condition.hard_end_us })
+            .or_else(|| self.upstream.as_ref().map(|run| SuiteRun {
+                run_id: run.run_id,
+                profile_hash: super::force_suite::config::decode_sha(&run.input.scenario.profile.sha256)
+                    .expect("already validated profile digest"),
+                cutoff_us: run.input.scenario.end.hard_end_us,
+            }))
             .or_else(|| self.resume_probe.then(|| SuiteRun {
                 run_id: hash_parts(b"PoC/RS01/native-probe/run/v1", &[self.source.as_bytes()]),
                 profile_hash: hash_parts(b"PoC/RS01/native-probe/profile/v1", &[&SEED.to_be_bytes()]),
@@ -1238,7 +1273,7 @@ impl Hub {
     }
 
     fn long_install(&self) -> bool {
-        self.suite.is_some() && self.public.ordering_capacity() == sim_espresso::LogCapacity::LONG
+        self.multi_cid() && self.public.ordering_capacity() == sim_espresso::LogCapacity::LONG
     }
 
     fn install_frame_limit(&self) -> usize {
@@ -1828,16 +1863,19 @@ impl Hub {
     }
 
     fn maybe_publish(&mut self, node: u32, ack: &p::Ack) -> M1Result<()> {
-        if self.publication_pending || self.workers[node as usize].terminal {
+        if (self.publication_pending && self.upstream.is_none()) || self.workers[node as usize].terminal {
             return Ok(());
         }
         let selected = match &self.public.replay.public_state().tail {
             poc_viewer_gfr::Tail::Next(descriptor) => descriptor.clone(),
-            _ if self.scenario.is_some() || self.resume || self.suite.is_some() => return Ok(()),
+            _ if self.scenario.is_some() || self.resume || self.multi_cid() => return Ok(()),
             _ => return Err(problem("M1 expected an assigned session")),
         };
-        let minimum = (self.public.replay.public_state().entries.len() as u64 + 1)
+        let mut minimum = (self.public.replay.public_state().entries.len() as u64 + 1)
             .max(selected.plan.window.h_min);
+        if let Some(height) = self.upstream.as_ref().and_then(|r| r.enqueued_through.get(&selected.cid)) {
+            minimum = minimum.max(*height + 1);
+        }
         let worker = &self.workers[node as usize];
         let Some(cfg) = &worker.config else {
             return Ok(());
@@ -1879,11 +1917,23 @@ impl Hub {
             .find(|action| matches!(action.kind, ActionKind::Publish { key: current, .. } if current == key))
             .ok_or_else(|| problem("Manager Publish action was not dispatchable"))?;
         let id = action.id;
-        self.publication_pending = true;
+        if self.upstream.is_none() { self.publication_pending = true; }
         self.log("PublishScheduled", Some(node), json!({
             "action": action_id(id), "height": height, "cid": key.cid, "physical_id": key.block_hash,
             "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
         }))?;
+        if let Some(run) = &mut self.upstream {
+            let inner = result.result();
+            let input = ResumeRegional {
+                key, height, delivered_by: Pid::new(u8::try_from(node)?)?,
+                final_ref: run.bytes(&inner.final_proof)?,
+                body_ref: run.bytes(&inner.block.encode_checked()?)?,
+                ancestry_ref: run.bytes(&bytes)?,
+                ack_ref: run.bytes(&ack.encode_to_vec())?,
+            };
+            run.enqueued_through.insert(key.cid, height);
+            return self.schedule(self.now.tick, Event::ResumeUpstream(UpstreamInput::Regional(input)));
+        }
         let due = if self.force && self.suite.is_none() && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0 && height == 11 {
             self.log("LatePublicationHeld", Some(node), json!({
                 "cid": key.cid, "physical_id": key.block_hash, "height": height, "until_us": l1::ACT_US,
@@ -1908,7 +1958,14 @@ impl Hub {
     fn replay(&mut self, finalized: Option<&BridgeResult>) -> M1Result<()> {
         let old = if self.resume {self.public.replay.public_state().entries.iter()
             .map(|row|row.block.native_hash).collect::<Vec<_>>()} else {vec![]};
-        let (mut before, records) = self.public.advance()?;
+        let (before, records) = self.public.advance()?;
+        self.record_committed_replay(before, old, records, finalized)
+    }
+
+    fn record_committed_replay(
+        &mut self, mut before: usize, old: Vec<Hash32>, records: Vec<(u64, RecordDelivery)>,
+        finalized: Option<&BridgeResult>,
+    ) -> M1Result<()> {
         if let Some(effect)=records.iter().flat_map(|(_,event)| &event.record().effects)
             .find(|effect|matches!(effect,ReplayEffect::Reset{..})) {
             let ReplayEffect::Reset{resume_position,target_height,cut_digest}=effect else {unreachable!()};
@@ -1981,14 +2038,42 @@ impl Hub {
             check(genesis_height.checked_add(self.public.replay.public_state().entries.len() as u64) == Some(committed),
                 "Force authoritative record heights disagree with G")?;
         }
-        if (self.scenario.is_some() || self.resume || self.suite.is_some()) && records.is_empty() {
+        if (self.scenario.is_some() || self.resume || self.suite.is_some() || self.upstream.is_some()) && records.is_empty() {
             return Ok(());
         }
-        let records: Arc<[_]> = records.into();
-        for node in 0..15 {
-            self.schedule(self.now.tick, Event::ApplyRecords(node, Arc::clone(&records)))?;
+        if self.upstream.is_some() {
+            for node in 0..15 {
+                self.apply_manager_records(node, &records)?;
+            }
+        } else {
+            let records: Arc<[_]> = records.into();
+            for node in 0..15 {
+                self.schedule(self.now.tick, Event::ApplyRecords(node, Arc::clone(&records)))?;
+            }
         }
         Ok(())
+    }
+
+    fn apply_manager_records(&mut self, node: u32, records: &[(u64, RecordDelivery)]) -> M1Result<()> {
+        let mut assigned = false;
+        for (sequence, delivery) in records {
+            assigned |= delivery.record().events.iter().any(|event| {
+                matches!(&event.body, LifecycleBody::SessionAssigned { descriptor }
+                    if descriptor.plan.region == self.workers[node as usize].pid.region())
+            });
+            let verified = VerifiedReplayInput {
+                source: self.source, seq: *sequence, record: delivery.record().clone(),
+                validation_ref: delivery.id(),
+            };
+            let input = if verified.record.position.kind == ReplayKind::Resume {
+                ManagerInput::ConsumeResume { input: verified, material: delivery.resume_material().cloned() }
+            } else {
+                ManagerInput::ConsumeRecord(verified)
+            };
+            self.commit_manager(node, input)?;
+        }
+        let delay = if assigned { 1_000 + u64::from(node % 5) * STARTUP_SKEW_US } else { 0 };
+        self.schedule(self.now.tick + delay, Event::Actions(node))
     }
 
     fn freeze_suite_prefix(&mut self, tick_us:u64, position:&ReplayPosition, height:u64, boundary:&Value) -> M1Result<()> {
@@ -2069,7 +2154,7 @@ impl Hub {
                 "cut_digest":basis.digest,"target":basis.target});
         }
         self.log("GfrReplayRecord", None, detail)?;
-        if self.resume_probe {
+        if self.resume_probe || self.upstream.is_some() {
             return self.record_resume_probe(delivery, finalized);
         }
         if let Some(basis)=delivery.resume_material() {
@@ -2270,9 +2355,161 @@ impl Hub {
         Ok(())
     }
 
+    fn resume_upstream_start(&mut self) -> M1Result<()> {
+        let run = self.upstream.as_ref().expect("RESUME upstream");
+        let timed = run.input.scenario.fault_batches.iter().filter_map(|batch| match batch.trigger {
+            ResumeTrigger::Tick { tick_us } => Some((tick_us, batch.clone())),
+            ResumeTrigger::PublisherBeforeSubmit { .. } => None,
+        }).collect::<Vec<_>>();
+        let slots = run.cutoff / l1::L1_SLOT_US;
+        let finality = run.clock.l1_finality_us;
+        for (tick, batch) in timed {
+            self.schedule(tick, Event::ResumeFault(batch, None))?;
+        }
+        self.schedule(0, Event::ResumeL1(0))?;
+        for slot in 1..=slots {
+            let tick = slot * l1::L1_SLOT_US;
+            self.schedule(tick, Event::ResumeMine(slot))?;
+            self.schedule(tick + finality, Event::ResumeFinalize(slot))?;
+        }
+        self.resume_poll_at(10 * SECOND)
+    }
+
+    fn resume_poll_at(&mut self, tick: u64) -> M1Result<()> {
+        if self.upstream_polls.insert(tick) {
+            self.schedule(tick, Event::ResumeUpstream(UpstreamInput::Poll))?;
+        }
+        Ok(())
+    }
+
+    fn resume_upstream_fault(
+        &mut self, batch: ResumeFaultBatch, hit: Option<super::resume_suite::api::FileRef>,
+    ) -> M1Result<()> {
+        let run = self.upstream.as_mut().expect("RESUME upstream");
+        if run.facts.contains_key(&batch.id) { return Ok(()); }
+        let operations = serde_json::to_vec(&batch.operations)?;
+        let operations_ref = run.bytes(&operations)?;
+        let receipt = json!({"run_id":run.input.scenario.run_id,"batch_id":batch.id,"trigger":batch.trigger,
+            "resolved_tick_us":self.now.tick,"status":"committed","operations_ref":operations_ref,"hit_ref":hit});
+        let raw_ref = run.bytes(&serde_json::to_vec(&receipt)?)?;
+        run.facts.insert(batch.id, self.now.tick);
+        self.log("ResumeFaultCommitted", None, json!({"receipt":receipt,"raw_ref":raw_ref}))?;
+        for operation in batch.operations {
+            let input = match operation {
+                ResumeFaultOperation::Espresso { mode } => UpstreamInput::OrderingMode(mode),
+                ResumeFaultOperation::Service { role: ResumeService::Publisher, running } => UpstreamInput::PublisherRunning(running),
+                _ => return Err(problem("upstream probe received a downstream fault")),
+            };
+            self.resume_upstream_step(input)?;
+        }
+        Ok(())
+    }
+
+    fn resume_upstream_step(&mut self, input: UpstreamInput) -> M1Result<()> {
+        let run = self.upstream.as_mut().expect("RESUME upstream");
+        check(self.next_id < run.input.profile.limits.max_events, "RESUME scheduler bound")?;
+        self.next_id += 1;
+        let at = ResumeDelivery {
+            event_id: self.next_id, producer_seq: self.next_id, produced_tick_us: self.now.tick,
+            delivered_tick_us: self.now.tick, causal_wave: self.now.wave,
+        };
+        let outputs = run.step(&self.public, at, input)?;
+        for output in outputs {
+            match output {
+                UpstreamOutput::WakeAt(tick) => self.resume_poll_at(tick)?,
+                UpstreamOutput::Finalized(row, raw_ref) => {
+                    self.log("ResumeEspressoFinalized", None, json!({"q":row.proposal.q,
+                        "theta_us":row.proposal.theta_us.0,"raw_ref":raw_ref}))?;
+                    self.schedule(self.now.tick, Event::ResumeOrder(row))?;
+                }
+                UpstreamOutput::Publication(row) => {
+                    self.log("ResumePublisherProgress", None, json!({"stage":row.stage,"height":row.height,
+                        "key":row.key,"raw_ref":row.raw_ref}))?;
+                    if row.stage == PublisherStage::Queued {
+                        let run = self.upstream.as_ref().expect("RESUME upstream");
+                        let tick = self.now.tick;
+                        let matches = run.input.scenario.fault_batches.iter().filter(|batch|
+                            !run.facts.contains_key(&batch.id)
+                                && matches!(batch.trigger, ResumeTrigger::PublisherBeforeSubmit {
+                                    height, armed_tick_us, deadline_tick_us,
+                                } if height == row.height && (armed_tick_us..=deadline_tick_us).contains(&tick)))
+                            .cloned().collect::<Vec<_>>();
+                        for batch in matches {
+                            self.schedule(tick, Event::ResumeFault(batch, Some(row.raw_ref.clone())))?;
+                        }
+                    }
+                }
+                UpstreamOutput::Path(path) => self.log("ResumePublisherPath",None,json!({"region":path.region,
+                    "ready":path.ready,"publisher_id":path.publisher_id,"endpoint_id":path.endpoint_id,
+                    "observed_tick_us":path.observed_tick_us,"raw_ref":path.evidence_ref}))?,
+                UpstreamOutput::Complete(row) => self.log("ResumePublicComplete",None,json!({"key":row.key,
+                    "q":row.first_complete.q,"message_index":row.first_complete.message_index,
+                    "theta_us":row.theta_us,"raw_ref":row.provenance_ref}))?,
+            }
+        }
+        Ok(())
+    }
+
+    fn resume_upstream_mine(&mut self, slot: u64) -> M1Result<()> {
+        let l1 = &mut self.upstream.as_mut().expect("RESUME upstream").l1;
+        l1::ready(&l1.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?)?;
+        let deployment = slot == l1.config.genesis_origin;
+        if deployment { l1.deploy(slot)?; }
+        let result = l1.apply(l1_adapter::Action::Mine { slot })?;
+        let block = &l1::ready(&result)?["included_block"];
+        if deployment { l1.verify_deployment(block)?; }
+        self.log("L1Included", None, json!({"height":slot,"block":block}))
+    }
+
+    fn resume_upstream_finalize(&mut self, slot: u64) -> M1Result<()> {
+        let l1 = &mut self.upstream.as_mut().expect("RESUME upstream").l1;
+        l1::ready(&l1.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?)?;
+        l1::ready(&l1.apply(l1_adapter::Action::Finalize { through_height: slot })?)?;
+        self.log("L1Finalized", None, json!({"height":slot}))?;
+        self.schedule(self.now.tick, Event::ResumeL1(slot))
+    }
+
+    fn resume_upstream_l1(&mut self, slot: u64) -> M1Result<()> {
+        let run = self.upstream.as_mut().expect("RESUME upstream");
+        let block = run.l1.deliver("public-a", slot)?;
+        self.public.deliver_anvil(block.verified_block())?;
+        // A second named gateway cursor gives Publisher its own verified prefix.
+        let publisher = run.l1.deliver("slow-gfr-control", slot)?;
+        run.publisher_l1.receive(publisher.verified_block(), &self.public.inputs)?;
+        self.log("L1ReaderVisible", None, json!({"reader":"public-a","height":slot}))?;
+        self.replay_upstream_prefix()
+    }
+
+    fn replay_upstream_prefix(&mut self) -> M1Result<()> {
+        loop {
+            let (status, next) = self.public.plan_resume_position()?;
+            let Some(next) = next else {
+                if let poc_viewer_gfr::ReplayStatus::Wait { next_position, missing } = status {
+                    self.log("ResumePublicWait", None, json!({"next_position":next_position,
+                        "missing":missing.iter().map(|value|format!("{value:?}")).collect::<Vec<_>>()}))?;
+                }
+                return Ok(());
+            };
+            let before = self.public.replay.public_state();
+            let sequence = before.records.len();
+            let before_height = before.entries.len();
+            let was_halted = matches!(before.tail, poc_viewer_gfr::Tail::Halt { .. });
+            let old = before.entries.iter().map(|row| row.block.native_hash).collect::<Vec<_>>();
+            let delivery = RecordDelivery::from_replay(&next, sequence)?;
+            self.public.commit_resume_position(next, &delivery)?;
+            self.record_committed_replay(before_height, old, vec![(sequence as u64, delivery)], None)?;
+            let state = self.public.replay.public_state();
+            if !was_halted && matches!(state.tail, poc_viewer_gfr::Tail::Halt { .. }) {
+                self.log("ResumePublicHalt", None, json!({"height":state.entries.len(),"position":state.pc}))?;
+            }
+        }
+    }
+
     async fn run_inner(&mut self) -> M1Result<()> {
         self.spawn().await?;
-        if let Some(suite) = &self.suite {
+        if self.upstream.is_some() {
+            self.resume_upstream_start()?;
+        } else if let Some(suite) = &self.suite {
             let fault_input = suite.fault_input.clone();
             let slot_us = self.public.inputs.config.l1_block_us;
             let end = suite.end.condition.hard_end_us;
@@ -2337,7 +2574,21 @@ impl Hub {
         loop {
             let next=self.events.first_key_value().map(|(&key,_)|key);
             let height = self.public.replay.public_state().entries.len();
-            if self.suite.is_some() {
+            if let Some(run) = self.upstream.as_mut() {
+                if next.is_none_or(|key| key.tick > run.cutoff) {
+                    let cutoff = run.cutoff;
+                    if !cutoff_scheduled {
+                        run.stopped = true;
+                        self.now = Key { tick: cutoff, wave: 0, tie: [0; 32], id: 0 };
+                        let active = self.workers.iter().filter(|worker| worker.launched && !worker.terminal)
+                            .map(|worker| u32::from(worker.pid.get())).collect::<Vec<_>>();
+                        for node in active { self.schedule(cutoff, Event::CutoffRetire(node))?; }
+                        cutoff_scheduled = true;
+                        continue;
+                    }
+                    break;
+                }
+            } else if self.suite.is_some() {
                 if cutoff_scheduled {
                     if !self.events.first_key_value().is_some_and(|(key,event)| key.tick==self.now.tick && matches!(event,Event::CutoffRetire(_))) {break;}
                 } else if let Some(stop)=self.suite_end_boundary(next.map(|key|key.tick))? {
@@ -2353,7 +2604,7 @@ impl Hub {
                 }
             }
             let Some(next)=next else {break};
-            if self.suite.is_none() && self.reached_cutoff() && next.tick > self.now.tick {
+            if self.upstream.is_none() && self.suite.is_none() && self.reached_cutoff() && next.tick > self.now.tick {
                 if cutoff_scheduled {
                     break;
                 }
@@ -2374,7 +2625,7 @@ impl Hub {
                 continue;
             }
             let (key, event) = self.events.pop_first().expect("peeked M1 next event");
-            if self.suite.is_none() && key.tick > if self.scenario.is_some() || self.resume { 60 * SECOND } else { CUT_US } {
+            if self.upstream.is_none() && self.suite.is_none() && key.tick > if self.scenario.is_some() || self.resume { 60 * SECOND } else { CUT_US } {
                 return Err(problem(format!("M1 virtual cutoff at G height {height}")));
             }
             self.now = key;
@@ -2387,30 +2638,20 @@ impl Hub {
                 }
             }
             match event {
-                Event::Actions(node) => self.manager_actions(node).await?,
-                Event::ApplyRecords(node, records) => {
-                    let mut assigned = false;
-                    for (sequence, delivery) in records.iter() {
-                        assigned |= delivery.record().events.iter().any(|event| {
-                            matches!(&event.body,
-                                LifecycleBody::SessionAssigned { descriptor }
-                                    if descriptor.plan.region == self.workers[node as usize].pid.region())
-                        });
-                        let input=VerifiedReplayInput {
-                            source:self.source,seq:*sequence,record:delivery.record().clone(),validation_ref:delivery.id(),
-                        };
-                        let input=if input.record.position.kind==ReplayKind::Resume {
-                            ManagerInput::ConsumeResume{input,material:delivery.resume_material().cloned()}
-                        } else {ManagerInput::ConsumeRecord(input)};
-                        self.commit_manager(node,input)?;
-                    }
-                    let delay = if assigned {
-                        1_000 + u64::from(node % 5) * STARTUP_SKEW_US
-                    } else {
-                        0
-                    };
-                    self.schedule(self.now.tick + delay, Event::Actions(node))?;
+                Event::ResumeUpstream(input) => {
+                    if matches!(input, UpstreamInput::Poll) { self.upstream_polls.remove(&self.now.tick); }
+                    self.resume_upstream_step(input)?;
                 }
+                Event::ResumeFault(batch, hit) => self.resume_upstream_fault(batch, hit)?,
+                Event::ResumeOrder(row) => {
+                    self.public.deliver_resume_ordering(row, self.now.tick)?;
+                    self.replay_upstream_prefix()?;
+                }
+                Event::ResumeMine(slot) => self.resume_upstream_mine(slot)?,
+                Event::ResumeFinalize(slot) => self.resume_upstream_finalize(slot)?,
+                Event::ResumeL1(slot) => self.resume_upstream_l1(slot)?,
+                Event::Actions(node) => self.manager_actions(node).await?,
+                Event::ApplyRecords(node, records) => self.apply_manager_records(node, &records)?,
                 Event::Grant(node, kind) => {
                     if self.workers[node as usize].offline { continue; }
                     if self.workers[node as usize].terminal
@@ -2816,6 +3057,9 @@ impl Hub {
                     )?;
                 }
             }
+        }
+        if let Some(run) = &self.upstream {
+            return check(run.stopped, "RESUME upstream probe missed its endpoint");
         }
         if let Some(suite)=&self.suite { return check(suite.end.stopped.is_some(),"Force run ended without an observed stop boundary"); }
         if self.m5.is_some() {return check(self.reached_cutoff(),"M5 acceptance cutoff not reached");}
@@ -3800,6 +4044,15 @@ impl Hub {
     }
 
     fn complete(&mut self) -> M1Result<()> {
+        if let Some(run) = &self.upstream {
+            let state = self.public.replay.public_state();
+            let summary = json!({"scope":"upstream_native_probe","run_id":run.input.scenario.run_id,
+                "virtual_cutoff_us":run.cutoff,"height":state.entries.len(),"branch":state.branch,
+                "pc":state.pc,"halted":matches!(state.tail,poc_viewer_gfr::Tail::Halt{..}),
+                "fault_batches": run.facts});
+            durable_file(&self.root.join("summary.json"), &serde_json::to_vec_pretty(&summary)?)?;
+            return Ok(());
+        }
         if let Some(suite) = &self.suite {
             let state = self.public.replay.public_state();
             let heads=suite.delivery_inputs.leaf.as_ref().map(|leaf| [leaf.head(DReaderSide::A),leaf.head(DReaderSide::B)]);
