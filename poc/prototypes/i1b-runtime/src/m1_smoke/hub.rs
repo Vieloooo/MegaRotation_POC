@@ -492,7 +492,7 @@ use super::resume_suite::{
 enum Event {
     ResumeUpstream(UpstreamInput),
     ResumeFault(ResumeFaultBatch, Option<super::resume_suite::api::FileRef>),
-    ResumeFaultEffects(Vec<DownstreamOutput>, bool),
+    ResumeFaultEffects(Vec<DownstreamOutput>, bool, bool),
     ResumeReleaseSigner(ResumeReader),
     ResumeDirectedOrdering(boundary::OrderingChange),
     ResumeDirectedReconcile,
@@ -529,6 +529,7 @@ enum Event {
         super::resume_suite::live_governance::anchor_path::Request,
         super::resume_suite::live_governance::anchor_path::Work, ResumeFileRef),
     ResumeBatchPoll,
+    ResumeDrainBatchWork,
     ResumeCertifierOrder(FinalizedBlock),
     Actions(u32),
     ApplyRecords(u32, Arc<[(u64, RecordDelivery)]>),
@@ -812,6 +813,13 @@ struct LiveBoundary {
     reconcile_ordering: bool,
     reconcile_intent: Option<super::resume_suite::api::TxIntent>,
     x02: Option<LiveX02>,
+    old_batch_drain: Option<OldBatchDrain>,
+}
+
+struct OldBatchDrain {
+    arm: ResumeFileRef,
+    commitment: Option<Hash32>,
+    signer_samples: BTreeMap<ResumeReader, (u64, Arc<super::resume_suite::downstream::live::capability::CapabilitySample>)>,
 }
 
 struct LiveX02 {
@@ -937,7 +945,7 @@ impl LiveBoundary {
             gfr_b_stream, finalized_l1: BTreeMap::new(), held_reader_inputs: BTreeMap::new(),
             recorded_reader_hold: false, material_phase, gate_da:input.scenario.case_id == "DA-reader-wait",
             gate_ordering:matches!(input.scenario.case_id.as_str(), "E3b" | "E3b-reconcile"),
-            reconcile_ordering:input.scenario.case_id == "E3b-reconcile", reconcile_intent:None,x02:None }))
+            reconcile_ordering:input.scenario.case_id == "E3b-reconcile", reconcile_intent:None,x02:None,old_batch_drain:None }))
     }
 
     fn write_receipts(&mut self, receipts: &[boundary::Receipt]) -> M1Result<()> {
@@ -3692,9 +3700,12 @@ impl Hub<'_> {
 
     fn resume_da_outputs(&mut self, request: &DaRequest, at: ResumeDelivery, outputs: Vec<DownstreamOutput>)
         -> M1Result<()> {
+        let mut drain_proof_arrived = false;
         for item in &outputs {
-            if self.capture.is_some() && let DownstreamOutput::Evidence(reference) = item
-                && reference.path.starts_with("rs03/live-da-delivery/") {
+            if let DownstreamOutput::Evidence(reference) = item && reference.path.starts_with("rs03/live-da-delivery/") {
+                drain_proof_arrived |= RESUME_SIGNERS.contains(&request.reader)
+                    && self.resume_old_batch_drain_commitment() == Some(request.commitment);
+                if self.capture.is_none() { continue; }
                 let root = self.root.parent().ok_or_else(|| problem("missing attempt root"))?;
                 let value: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(root, reference)?)?;
                 let raw: ResumeFileRef = serde_json::from_value(value["raw_body_ref"].clone())?;
@@ -3705,7 +3716,16 @@ impl Hub<'_> {
                 self.resume_d_b_after_first_batch(request, at, raw, reference.clone())?;
             }
         }
-        self.resume_batch_outputs(outputs)
+        self.resume_batch_outputs(outputs)?;
+        if drain_proof_arrived {
+            let sample = self.live.as_ref().and_then(|live| live.boundary.as_ref())
+                .and_then(|boundary| boundary.old_batch_drain.as_ref())
+                .and_then(|drain| drain.signer_samples.get(&request.reader)).cloned();
+            if let Some((produced, sample)) = sample {
+                self.schedule(self.now.tick, Event::ResumeCapability(request.reader, produced, sample))?;
+            }
+        }
+        Ok(())
     }
 
     fn resume_d_b_after_first_batch(&mut self, da: &DaRequest, origin: ResumeDelivery, body: ResumeFileRef,
@@ -4048,6 +4068,13 @@ impl Hub<'_> {
 
     fn resume_capability_at(&mut self, reader: ResumeReader, at: ResumeDelivery,
         sample: Arc<super::resume_suite::downstream::live::capability::CapabilitySample>) -> M1Result<()> {
+        if let Some(drain) = self.live.as_mut().filter(|live| live.applied_resume.is_none())
+            .and_then(|live| live.boundary.as_mut()).and_then(|boundary| boundary.old_batch_drain.as_mut()) {
+            let produced = at.produced_tick_us;
+            if drain.signer_samples.get(&reader).is_none_or(|(previous, _)| produced >= *previous) {
+                drain.signer_samples.insert(reader, (produced, Arc::clone(&sample)));
+            }
+        }
         let output=self.upstream.as_mut().expect("resume").delivery.as_mut().expect("batch relay")
             .live.deliver_capabilities(at,reader,&sample)?;
         self.capture_resume_event(at,"batch-services",resume_capture_reader(reader),
@@ -4723,13 +4750,14 @@ impl Hub<'_> {
         let mut applied = Vec::new();
         let mut outputs = Vec::new();
         let mut l1_changed = false;
+        let mut drain_reopened = false;
         let mut failure = self.resume_check_fault_dispatch(&batch, hit.as_ref()).err()
             .map(|error| (error,json!({"phase":"dispatch_preconditions"})));
         for (index, operation) in batch.operations.iter().cloned().enumerate() {
             if failure.is_some() { break; }
             let prior = self.resume_fault_snapshot();
             let queued = outputs.len();
-            let result = self.resume_apply_fault_operation(batch.id, operation, &mut outputs, &mut l1_changed);
+            let result = self.resume_apply_fault_operation(batch.id, operation, &mut outputs, &mut l1_changed, &mut drain_reopened);
             let after = self.resume_fault_snapshot();
             match result {
                 Ok(()) => {
@@ -4744,8 +4772,8 @@ impl Hub<'_> {
                 }
             }
         }
-        if failure.is_none() && (!outputs.is_empty() || l1_changed)
-            && let Err(error) = self.schedule(self.now.tick, Event::ResumeFaultEffects(outputs, l1_changed)) {
+        if failure.is_none() && (!outputs.is_empty() || l1_changed || drain_reopened)
+            && let Err(error) = self.schedule(self.now.tick, Event::ResumeFaultEffects(outputs, l1_changed, drain_reopened)) {
             failure = Some((error, json!({"phase":"deferred_effects"})));
         }
         let after = self.resume_fault_snapshot();
@@ -4807,6 +4835,42 @@ impl Hub<'_> {
         boundary.x02=Some(LiveX02 {target,hit:None,continued:false});
         let source = self.resume_raw(&json!({"target":target,"after_actual_reopen":receipt}))?;
         self.capture_resume_event(at,"hub","batcher","batch_x02_armed",source,None,None)
+    }
+
+    fn resume_arm_old_batch_drain(&mut self, batch_id: u64, role: ResumeService) -> M1Result<bool> {
+        let Some(boundary) = self.live.as_ref().and_then(|live| live.boundary.as_ref()) else { return Ok(false); };
+        let Some(authorization) = boundary.selector.old_batch_drain_authorization(batch_id, role).cloned()
+            else { return Ok(false); };
+        check(boundary.old_batch_drain.is_none(), "old batch drain armed twice")?;
+        let at = self.resume_delivery()?;
+        let receipt = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+            .live.arm_old_batch_drain(at, authorization.clone())?;
+        self.live.as_mut().expect("live").boundary.as_mut().expect("boundary").old_batch_drain =
+            Some(OldBatchDrain { arm: receipt.clone(), commitment: None, signer_samples: BTreeMap::new() });
+        let raw = self.resume_raw(&json!({
+            "delivery":at,"authorization_ref":authorization,"reopen_fault_batch":batch_id,"service":role,
+            "arm_receipt":receipt,
+        }))?;
+        self.capture_resume_event(at, "hub", "batcher", "old_batch_drain_armed", raw, None, Some(receipt))?;
+        for reader in RESUME_SIGNERS {
+            let view = self.upstream.as_ref().expect("RESUME").delivery.as_ref().expect("batch relay")
+                .live.view(reader).ok_or_else(|| problem("missing named signer view after drain arm"))?;
+            self.resume_signer_input(reader, self.now.tick, SignerInput::DeliveryView(Box::new(view)))?;
+        }
+        let prior_releases = self.live.as_ref().expect("live").batch_releases.values()
+            .filter_map(|release| release.batch_range.as_ref().map(|range| (release.release_ref.clone(), range.clone())))
+            .collect::<Vec<_>>();
+        for (reference, range) in prior_releases {
+            self.resume_observe_old_batch_drain_release(at, &reference, &range)?;
+        }
+        self.resume_capability_source_changed()?;
+        Ok(true)
+    }
+
+    fn resume_old_batch_drain_commitment(&self) -> Option<Hash32> {
+        let live = self.live.as_ref()?;
+        if live.applied_resume.is_some() { return None; }
+        live.boundary.as_ref()?.old_batch_drain.as_ref()?.commitment
     }
 
     fn resume_x02_waiting(&self) -> bool {
@@ -4896,7 +4960,7 @@ impl Hub<'_> {
 
     fn resume_fault_snapshot(&self) -> Value {
         let driver = &self.upstream.as_ref().expect("RESUME upstream").l1;
-        json!({"hub_seq":self.trace_seq,"tick_us":self.now.tick,"causal_wave":self.now.wave,
+        let mut snapshot = json!({"hub_seq":self.trace_seq,"tick_us":self.now.tick,"causal_wave":self.now.wave,
             "mining":self.resume_l1_gates.mining,"finality":self.resume_l1_gates.finality,
             "included":driver.included_slot,"finalized":driver.finalized_slot,
             "next_nonce":driver.next_nonce,
@@ -4904,12 +4968,17 @@ impl Hub<'_> {
             "reachability":self.resume_fault_gates.reachability,
             "participation":self.resume_fault_gates.participation,
             "worker_anchors":self.resume_fault_gates.worker_anchors,
-            "publisher_paths":self.resume_fault_gates.publisher_paths})
+            "publisher_paths":self.resume_fault_gates.publisher_paths});
+        if let Some(drain) = self.live.as_ref().and_then(|live| live.boundary.as_ref())
+            .and_then(|boundary| boundary.old_batch_drain.as_ref()) {
+            snapshot["old_batch_drain_arm"] = json!(drain.arm);
+        }
+        snapshot
     }
 
     fn resume_apply_fault_operation(
         &mut self, batch_id:u64, operation:ResumeFaultOperation,
-        staged:&mut Vec<DownstreamOutput>, l1_changed:&mut bool,
+        staged:&mut Vec<DownstreamOutput>, l1_changed:&mut bool, drain_reopened:&mut bool,
     ) -> M1Result<()> {
         let input = match operation {
                 ResumeFaultOperation::Espresso { mode } => UpstreamInput::OrderingMode(mode),
@@ -4979,6 +5048,8 @@ impl Hub<'_> {
                     return Ok(());
                 }
                 ResumeFaultOperation::Service { role, running } => {
+                    let drain = running && matches!(role, ResumeService::Batcher | ResumeService::Certifier)
+                        && self.resume_arm_old_batch_drain(batch_id, role)?;
                     let input = match role {
                         ResumeService::Batcher => ResumeDeliveryInput::BatcherRunning(running),
                         ResumeService::Certifier => ResumeDeliveryInput::CertifierRunning(running),
@@ -4996,6 +5067,7 @@ impl Hub<'_> {
                         .ok_or_else(|| problem("downstream fault requires a batch relay"))?.live.feedback(at, input)?;
                     self.resume_capability_source_changed()?;
                     staged.extend(outputs);
+                    *drain_reopened |= drain;
                     return Ok(());
                 }
                 _ => return Err(problem("upstream probe received a downstream fault")),
@@ -5642,9 +5714,12 @@ impl Hub<'_> {
 
     fn resume_batch_l1_at(&mut self, reader: Option<ResumeReader>, slot: u64, at: ResumeDelivery) -> M1Result<()> {
         let service_lane = reader.is_none() || reader == Some(ResumeReader::Certifier);
+        let drain_commitment = reader.is_none().then(|| self.resume_old_batch_drain_commitment()).flatten();
         let name = reader.map_or(BATCHER_L1_READER, l1_reader_name);
         let run = self.upstream.as_mut().expect("RESUME runtime");
         let (block, commands) = run.l1.deliver_with_commands(name, slot)?;
+        let drain_finalized = drain_commitment.is_some_and(|commitment|
+            block.accepted().iter().any(|row| row.commitment() == commitment));
         let relay = run.delivery.as_mut().expect("batch relay");
         let before_cut = if reader == Some(ResumeReader::DB) && self.live.as_ref().and_then(|live| live.x05.as_ref())
             .is_some_and(|x05| x05.case_id == "B1-x05-before-cut" && x05.d_b.target.is_none()) {
@@ -5694,6 +5769,7 @@ impl Hub<'_> {
         for request in report.da_requests {
             self.schedule(self.now.tick, Event::ResumeDa(request))?;
         }
+        if drain_finalized { self.schedule(self.now.tick, Event::ResumeDrainBatchWork)?; }
         self.resume_apply_cuts()?;
         if reader == Some(ResumeReader::Certifier) { self.resume_certifier_replay()?; }
         Ok(())
@@ -6007,9 +6083,10 @@ impl Hub<'_> {
                     self.resume_upstream_step(input)?;
                 }
                 Event::ResumeFault(batch, hit) => self.resume_upstream_fault(batch, hit)?,
-                Event::ResumeFaultEffects(outputs, l1_changed) => {
+                Event::ResumeFaultEffects(outputs, l1_changed, drain_reopened) => {
                     self.resume_batch_outputs(outputs)?;
                     if l1_changed { self.resume_drain_mines()?; }
+                    if drain_reopened { self.resume_poll_batch(true)?; }
                 }
                 Event::ResumeReleaseSigner(reader) => self.resume_release_signer_inputs(reader)?,
                 Event::ResumeDirectedOrdering(change) => self.resume_directed_ordering(change)?,
@@ -6084,16 +6161,11 @@ impl Hub<'_> {
                 Event::ResumeAnchorCommit(reader,region,branch,request,work,raw) =>
                     self.resume_anchor_commit(reader,region,branch,request,work,raw)?,
                 Event::ResumeBatchPoll => {
-                    let at = self.resume_delivery()?;
-                    let run = self.upstream.as_mut().expect("RESUME runtime");
-                    let period = run.clock.governance_poll_us;
-                    let relay = run.delivery.as_mut().expect("batch relay");
-                    let outputs = relay.poll(at, &mut run.l1)?;
-                    let reached = relay.live.batcher_boundary().cloned();
-                    if let Some(hit) = reached { self.resume_observe_x02_hit(hit)?; }
-                    self.resume_batch_outputs(outputs)?;
+                    self.resume_poll_batch(false)?;
+                    let period = self.upstream.as_ref().expect("RESUME runtime").clock.governance_poll_us;
                     self.schedule(self.now.tick + period, Event::ResumeBatchPoll)?;
                 }
+                Event::ResumeDrainBatchWork => self.resume_poll_batch(true)?,
                 Event::Actions(node) => self.manager_actions(node).await?,
                 Event::ApplyRecords(node, records) => self.apply_manager_records(node, &records)?,
                 Event::Grant(node, kind) => {
@@ -6542,6 +6614,37 @@ impl Hub<'_> {
         Ok(())
     }
 
+    fn resume_poll_batch(&mut self, drain_work: bool) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let run = self.upstream.as_mut().expect("RESUME runtime");
+        let relay = run.delivery.as_mut().expect("batch relay");
+        let outputs = relay.poll(at, &mut run.l1)?;
+        let reached = relay.live.batcher_boundary().cloned();
+        if let Some(hit) = reached { self.resume_observe_x02_hit(hit)?; }
+        let reconciled = drain_work && outputs.iter().any(|output| matches!(output,
+            DownstreamOutput::Evidence(reference) if reference.path.starts_with("rs03/batch-terminal/")));
+        self.resume_batch_outputs(outputs)?;
+        if reconciled { self.schedule(self.now.tick, Event::ResumeDrainBatchWork)?; }
+        Ok(())
+    }
+
+    fn resume_observe_old_batch_drain_release(
+        &mut self, at: ResumeDelivery, release_ref: &ResumeFileRef, range: &SignedBatchRange,
+    ) -> M1Result<()> {
+        let armed = self.live.as_ref().and_then(|live| live.boundary.as_ref())
+            .and_then(|boundary| boundary.old_batch_drain.as_ref())
+            .is_some_and(|drain| drain.commitment.is_none());
+        if !armed { return Ok(()); }
+        let observed = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+            .live.observe_old_batch_drain_release(at, release_ref.clone())?;
+        if let Some(reference) = observed {
+            self.live.as_mut().expect("live").boundary.as_mut().expect("boundary")
+                .old_batch_drain.as_mut().expect("armed old batch drain").commitment = Some(range.commitment);
+            self.capture_resume_event(at, "anvil", "batcher", "old_batch_drain_released", reference, None, None)?;
+        }
+        Ok(())
+    }
+
     fn resume_broadcast_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
         let hide_reply = self.resume_lost_reply_armed(L1Lane::Batch);
         let x02_waiting = self.resume_x02_waiting();
@@ -6573,6 +6676,7 @@ impl Hub<'_> {
             self.capture_resume_event(at, "batcher", "anvil", "batch_release", release_ref.clone(), None,
                 Some(driver.command_reply_ref.clone()))?;
             if hide_reply { self.resume_record_lost_reply(at, &action, &release_ref, &driver)?; }
+            self.resume_observe_old_batch_drain_release(at, &release_ref, &range)?;
             self.live.as_mut().expect("live").batch_releases.insert(action.tx_hash, ReleasedGovernanceTx {
                 action, release_ref, command_id: driver.command_id, status: receipt.status,
                 last_reconcile_tick: None, finalized_control: None, batch_range: Some(range),
@@ -6588,11 +6692,21 @@ impl Hub<'_> {
     fn resume_offer_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
         if self.upstream.as_ref().expect("RESUME").l1.was_queued(intent.tx_hash) {
             if self.live.is_some() {
-                if let Some((at, receipt)) = self.resume_reconcile_driver(&intent)? {
+                let reconciled = self.resume_reconcile_driver(&intent)?;
+                if let Some((at, receipt)) = reconciled {
                     let outputs = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
                         .live.feedback(at, BatchFeedback::Enqueue(receipt))?;
                     self.resume_capability_source_changed()?;
                     self.resume_batch_outputs(outputs)?;
+                }
+                let pending_drain = self.live.as_ref().and_then(|live| live.boundary.as_ref())
+                    .and_then(|boundary| boundary.old_batch_drain.as_ref())
+                    .is_some_and(|drain| drain.commitment.is_none());
+                if pending_drain && let Some(release) = self.live.as_ref().expect("live").batch_releases.get(&intent.tx_hash)
+                    && let Some(range) = release.batch_range.clone() {
+                    let reference = release.release_ref.clone();
+                    let at = self.resume_delivery()?;
+                    self.resume_observe_old_batch_drain_release(at, &reference, &range)?;
                 }
                 return Ok(());
             }
