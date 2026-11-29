@@ -613,7 +613,9 @@ impl Public {
         Ok(q)
     }
 
-    fn open_publisher(&self) -> M1Result<Publisher<NativePublicationVerifier, BridgeStateCodec>> {
+    fn open_publisher<'inputs>(
+        &self,
+    ) -> M1Result<Publisher<NativePublicationVerifier<'inputs>, BridgeStateCodec>> {
         Ok(Publisher::open_with_capacity(
             self.root.join("publisher"),
             self.store_binding.clone(),
