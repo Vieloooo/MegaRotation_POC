@@ -114,6 +114,7 @@ pub(super) struct SuiteL1 {
     pub finalized_slot: u64,
     deployment_verified: bool,
     batch_reservation: Option<batch_services::transaction::LegacyTerms>,
+    boundary_reservation: Option<(L1Lane, Hash32, u64)>,
     queued: Vec<(L1Enqueue, L1EnqueueReceipt, u64)>,
     submit_records: std::collections::BTreeMap<Hash32, (l1_adapter::Command, l1_adapter::Reply)>,
     caller_frontier: std::collections::BTreeMap<u64, u64>,
@@ -223,7 +224,7 @@ impl SuiteL1 {
         let mut host = Self { gateway, config, signers, signing: Rc::new(RefCell::new(port)),
             deployment: string(&bootstrap,"deployment_raw")?, deployment_hash: string(&bootstrap,"deployment_hash")?,
             next_id: 1, directory, next_nonce:0, included_slot:0, finalized_slot:0,
-            deployment_verified:false, batch_reservation:None, queued:Vec::new(),
+            deployment_verified:false, batch_reservation:None, boundary_reservation:None, queued:Vec::new(),
             submit_records: std::collections::BTreeMap::new(),
             caller_frontier: std::collections::BTreeMap::from([(0, 0)]),
         };
@@ -474,9 +475,23 @@ impl SuiteL1 {
 
     pub fn lane_available(&self, lane: super::force_suite::types::L1Lane) -> bool {
         self.deployment_verified
+            && self.boundary_reservation.is_none()
             && !(lane == super::force_suite::types::L1Lane::Governance
                 && self.batch_reservation.is_some_and(|terms|terms.nonce == self.next_nonce))
             && !self.queued.iter().any(|(action,_,slot)|*slot == self.included_slot + 1 && action.lane == lane)
+    }
+
+    pub fn hold_boundary_nonce(&mut self, lane: L1Lane, hash: Hash32, nonce: u64) -> M1Result<()> {
+        check(self.lane_available(lane) && nonce == self.next_nonce, "boundary cannot reserve this caller nonce")?;
+        self.boundary_reservation = Some((lane, hash, nonce));
+        Ok(())
+    }
+
+    pub fn release_boundary_nonce(&mut self, lane: L1Lane, hash: Hash32, nonce: u64) -> M1Result<()> {
+        check(self.boundary_reservation == Some((lane, hash, nonce)) && nonce == self.next_nonce,
+            "boundary changed the original caller nonce reservation")?;
+        self.boundary_reservation = None;
+        Ok(())
     }
 
     pub fn batch_reservation(&mut self, terms: Option<batch_services::transaction::LegacyTerms>) -> M1Result<()> {

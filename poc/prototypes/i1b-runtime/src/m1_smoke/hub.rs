@@ -673,6 +673,68 @@ struct LiveBoundary {
     selector: boundary::Boundary,
     receipt_stream: File,
     controls: BTreeMap<L1Position, super::resume_suite::api::ResumePair>,
+    held_tx: Option<BoundaryTx>,
+    batch_sources: Option<BoundaryBatchSources>,
+}
+
+#[derive(Default)]
+struct BoundaryBatchSources {
+    positions: BTreeMap<String, (u64, u64)>,
+    rows: BTreeMap<(u64, u64), (Hash32, Hash32)>,
+}
+
+impl BoundaryBatchSources {
+    fn record_g(&mut self, prior: &PublicReplayState, state: &PublicReplayState, commit: &GCommit) -> M1Result<()> {
+        let tag = poc_types::hex(&checked(poc_viewer_gfr::encode_position(&commit.position))?);
+        let height = state.entries.last().map_or(state.genesis.anchor.block.height, |row| row.block.state.metadata.height);
+        check(self.positions.insert(tag, (commit.after_branch, height)).is_none(), "duplicate batch source position")?;
+        let begin = if prior.branch == state.branch { prior.entries.len() } else { 0 };
+        for (index, entry) in state.entries.iter().enumerate().skip(begin) {
+            let parent = index.checked_sub(1).map_or(state.genesis.native_hash, |i| state.entries[i].block.native_hash);
+            self.rows.insert((state.branch, entry.block.state.metadata.height), (entry.block.native_hash, parent));
+        }
+        Ok(())
+    }
+
+    fn classify(&self, root: &Path, intent: &super::resume_suite::api::TxIntent) -> M1Result<boundary::TxClass> {
+        let read = |reference| super::force_suite::config::reference_bytes(root, reference);
+        let bytes = read(&intent.raw_tx_ref)?;
+        let job: Value = serde_json::from_slice(&read(&intent.request_or_job_ref)?)?;
+        let archived = &job["job"];
+        let raw = &archived["raw"];
+        let cert = &archived["certified"];
+        let gpos = job["gpos"].as_str().ok_or_else(|| problem("missing signed batch G position"))?;
+        let first = job["first"].as_u64().ok_or_else(|| problem("missing signed batch first height"))?;
+        let last = job["last"].as_u64().ok_or_else(|| problem("missing signed batch last height"))?;
+        check(raw["nonce"] == intent.nonce && raw["hash"] == json!(intent.tx_hash)
+            && serde_json::from_value::<Vec<u8>>(raw["raw"].clone())? == bytes
+            && batch_services::frame::commitment(&bytes) == intent.tx_hash
+            && cert["first_height"] == first && cert["last_height"] == last
+            && cert["gpos"] == format!("0x{gpos}"), "boundary batch differs from the original signed job")?;
+        let &(branch, coverage) = self.positions.get(gpos).ok_or_else(|| problem("signed batch has no committed G position"))?;
+        let &(native_hash, parent_native_hash) = self.rows.get(&(branch, first))
+            .ok_or_else(|| problem("signed batch has no committed first row"))?;
+        check(first <= last && last <= coverage && archived["audit"][0]["height"] == first
+            && archived["audit"][0]["native_hash"] == json!(native_hash),
+            "signed batch has a different first row or G prefix");
+        Ok(boundary::TxClass::Batch(boundary::BatchRange { branch, first, last, parent_native_hash }))
+    }
+}
+
+struct BoundaryTx {
+    origin: ResumeDelivery,
+    release_block: u64,
+    class: boundary::TxClass,
+    intent: super::resume_suite::api::TxIntent,
+}
+
+impl BoundaryTx {
+    fn matches(&self, intent: &super::resume_suite::api::TxIntent) -> bool {
+        self.intent.lane == intent.lane && self.intent.action_id == intent.action_id
+            && self.intent.tx_hash == intent.tx_hash && self.intent.nonce == intent.nonce
+            && self.intent.raw_tx_ref == intent.raw_tx_ref
+            && self.intent.request_or_job_ref == intent.request_or_job_ref
+    }
 }
 
 impl LiveBoundary {
@@ -685,7 +747,9 @@ impl LiveBoundary {
         let selector = boundary::Boundary::load(attempt, &invocation, input)?;
         let receipt_stream = File::options().write(true).create_new(true)
             .open(root.join("boundary-receipts.jsonl"))?;
-        Ok(Some(Self { selector, receipt_stream, controls: BTreeMap::new() }))
+        let batch_sources = matches!(input.scenario.case_id.as_str(),
+            "B1-recovery-b60" | "B1-recovery-b61" | "B1-recovery-b62").then(BoundaryBatchSources::default);
+        Ok(Some(Self { selector, receipt_stream, controls: BTreeMap::new(), held_tx: None, batch_sources }))
     }
 
     fn write_receipts(&mut self, receipts: &[boundary::Receipt]) -> M1Result<()> {
@@ -3347,7 +3411,69 @@ impl Hub<'_> {
         if live.releases.contains_key(&intent.tx_hash) {
             return self.resume_governance_reconcile(intent);
         }
+        if let Some(held) = live.boundary.as_ref().and_then(|boundary| boundary.held_tx.as_ref())
+            && held.intent.lane == L1Lane::Governance {
+            return check(held.matches(&intent), "governance changed the held original transaction");
+        }
         check(live.active_control.is_none(), "second active governance transaction")?;
+        if live.boundary.is_some() {
+            let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+            let evidence: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(
+                root, &intent.request_or_job_ref)?)?;
+            let request: super::resume_suite::governance::ControlRequest = serde_json::from_value(evidence["request"].clone())?;
+            let class = match request.intent {
+                super::resume_suite::governance::ControlIntent::Resume(request) =>
+                    boundary::TxClass::VerifiedResume { target_height: request.target_height },
+                super::resume_suite::governance::ControlIntent::Force(_) => boundary::TxClass::Other,
+            };
+            return self.resume_boundary_offer_tx(intent, class);
+        }
+        self.resume_broadcast_governance(intent)
+    }
+
+    fn resume_boundary_offer_tx(&mut self, intent: super::resume_suite::api::TxIntent, class: boundary::TxClass)
+        -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let driver = &mut self.upstream.as_mut().expect("resume").l1;
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("boundary");
+        let next_block = driver.included_slot + 1;
+        let decision = boundary.observe(at, boundary::Observation::Tx { next_block, origin: at, intent: &intent, class })?;
+        match decision.route {
+            boundary::Route::Pass => self.resume_dispatch_boundary_tx(intent),
+            boundary::Route::HoldUntilBlock { block } => {
+                check(boundary.held_tx.is_none() && block > next_block, "invalid boundary transaction hold")?;
+                driver.hold_boundary_nonce(intent.lane, intent.tx_hash, intent.nonce)?;
+                boundary.held_tx = Some(BoundaryTx { origin: at, release_block: block, intent, class });
+                Ok(())
+            }
+            boundary::Route::HoldUntilTick { .. } => Err(problem("transaction boundary requires an L1 slot")),
+        }
+    }
+
+    fn resume_boundary_before_mine(&mut self, slot: u64) -> M1Result<()> {
+        let Some(boundary) = self.live.as_mut().and_then(|live| live.boundary.as_mut()) else { return Ok(()); };
+        if boundary.held_tx.as_ref().is_none_or(|held| slot < held.release_block) { return Ok(()); }
+        let held = boundary.held_tx.take().expect("boundary original transaction");
+        let at = self.resume_delivery()?;
+        let driver = &mut self.upstream.as_mut().expect("resume").l1;
+        check(slot == driver.included_slot + 1, "boundary release is outside the driver's actual next slot")?;
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("boundary");
+        let decision = boundary.observe(at, boundary::Observation::Tx {
+            next_block: slot, origin: held.origin, intent: &held.intent, class: held.class,
+        })?;
+        check(matches!(decision.route, boundary::Route::Pass), "boundary did not release the original at its slot")?;
+        driver.release_boundary_nonce(held.intent.lane, held.intent.tx_hash, held.intent.nonce)?;
+        self.resume_dispatch_boundary_tx(held.intent)
+    }
+
+    fn resume_dispatch_boundary_tx(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        match intent.lane {
+            L1Lane::Governance => self.resume_broadcast_governance(intent),
+            L1Lane::Batch => self.resume_broadcast_batch(intent),
+        }
+    }
+
+    fn resume_broadcast_governance(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
         let at = self.resume_delivery()?;
         let run = self.upstream.as_mut().expect("resume");
         let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
@@ -3377,6 +3503,10 @@ impl Hub<'_> {
     }
 
     fn resume_governance_reconcile(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        if let Some(held) = self.live.as_ref().and_then(|live| live.boundary.as_ref())
+            .and_then(|boundary| boundary.held_tx.as_ref()).filter(|held| held.intent.lane == L1Lane::Governance) {
+            return check(held.matches(&intent), "governance reconciliation changed the unbroadcast original");
+        }
         let release = self.live.as_mut().expect("live").releases.get_mut(&intent.tx_hash)
             .ok_or_else(|| problem("governance reconciliation has no original driver release"))?;
         let action = &release.action;
@@ -3834,6 +3964,7 @@ impl Hub<'_> {
     }
 
     fn resume_upstream_mine(&mut self, slot: u64) -> M1Result<()> {
+        self.resume_boundary_before_mine(slot)?;
         let l1 = &mut self.upstream.as_mut().expect("RESUME upstream").l1;
         l1::ready(&l1.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?)?;
         let deployment = slot == l1.config.genesis_origin;
@@ -4056,13 +4187,7 @@ impl Hub<'_> {
     fn resume_batch_outputs(&mut self, outputs: Vec<DownstreamOutput>) -> M1Result<()> {
         for output in outputs {
             match output {
-                DownstreamOutput::Batch(intent) => {
-                    let at = self.resume_delivery()?;
-                    let run = self.upstream.as_mut().expect("RESUME runtime");
-                    let released = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, intent)?;
-                    self.resume_capability_source_changed()?;
-                    self.resume_batch_outputs(released)?;
-                }
+                DownstreamOutput::Batch(intent) => self.resume_offer_batch(intent)?,
                 DownstreamOutput::View(view) => {
                     let tip = view.d.as_ref().map(|d| json!({"height":d.height,"native_hash":d.native_hash,
                         "origin":d.origin,"post_state_root":d.post_state_root,"prefix_ref":d.prefix_ref}));
@@ -4142,6 +4267,10 @@ impl Hub<'_> {
                     let rec = self.resume_native_record(ResumeReader::GfrA, &delivery, prior.branch,&next)?;
                     if let Some(mut commit) = outputs.commit {
                         commit.replay_ref = rec.clone();
+                        if let Some(sources) = self.live.as_mut().expect("live").boundary.as_mut()
+                            .and_then(|boundary| boundary.batch_sources.as_mut()) {
+                            sources.record_g(&prior, &next, &commit)?;
+                        }
                         self.resume_applied_control(&commit, &delivery)?;
                     }
                 }
@@ -4812,6 +4941,40 @@ impl Hub<'_> {
             self.schedule(inclusion + l1::FINALITY_US, Event::L1(l1::Event::Finalize(height)))?;
         }
         Ok(())
+    }
+
+    fn resume_broadcast_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let run = self.upstream.as_mut().expect("RESUME runtime");
+        let first = !run.l1.was_queued(intent.tx_hash);
+        let packet = first.then(|| json!({
+            "lane":intent.lane, "action_id":intent.action_id, "tx_hash":intent.tx_hash,
+            "nonce":intent.nonce, "raw_tx_ref":intent.raw_tx_ref, "request_or_job_ref":intent.request_or_job_ref,
+            "release_seq":at.event_id, "delivery":at,
+        }));
+        let released = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, intent)?;
+        if self.capture.is_some() && let Some(packet) = packet {
+            let raw = self.resume_raw(&packet)?;
+            self.capture_resume_event(at, "batcher", "anvil", "batch_release", raw, None, None)?;
+        }
+        self.resume_capability_source_changed()?;
+        self.resume_batch_outputs(released)
+    }
+
+    fn resume_offer_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        if self.upstream.as_ref().expect("RESUME").l1.was_queued(intent.tx_hash) {
+            return self.resume_broadcast_batch(intent);
+        }
+        let boundary = self.live.as_ref().and_then(|live| live.boundary.as_ref());
+        if let Some(held) = boundary.and_then(|boundary| boundary.held_tx.as_ref()) {
+            return check(held.matches(&intent), "batch changed the held original caller transaction");
+        }
+        if let Some(sources) = boundary.and_then(|boundary| boundary.batch_sources.as_ref()) {
+            let root = self.root.parent().ok_or_else(|| problem("missing batch archive root"))?;
+            let class = sources.classify(root, &intent)?;
+            return self.resume_boundary_offer_tx(intent, class);
+        }
+        self.resume_broadcast_batch(intent)
     }
 
     fn run_l1(&mut self, event: l1::Event) -> M1Result<()> {
