@@ -611,7 +611,10 @@ def bind_fault_timing(root, manifest):
 
 def index_runtime(archive, manifest):
     root = archive.root
-    prefixes = [root / name for name in ("runtime", "raw", "gfr-evidence", "evidence/pair") if (root / name).is_dir()]
+    # The Hub and its services persist raw evidence at the attempt root as well as in runtime/.
+    evidence_roots = ("runtime", "raw", "gfr-evidence", "rs04-governance", "live-governance",
+                      "rs03", "delivery", "evidence")
+    prefixes = [root / name for name in evidence_roots if (root / name).is_dir()]
     if not prefixes:
         return
     total = archive.used + sum(

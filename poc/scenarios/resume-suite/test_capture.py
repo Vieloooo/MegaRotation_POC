@@ -257,6 +257,24 @@ class CaptureTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "receipt binding"):
                 bundle.bind_boundary_receipts(root, manifest)
 
+    def test_runtime_budget_counts_attempt_root_service_evidence(self):
+        archive = force.Archive(self.root)
+        archive.put("bound_input", "inputs/example", b"input")
+        names = ("runtime/trace.jsonl", "rs04-governance/state.json", "live-governance/view.json",
+                 "rs03/prefix.json", "delivery/receipt.json", "gfr-evidence/cut.bin",
+                 "raw/espresso.bin", "evidence/pair/controls.jsonl")
+        for name in names:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"original")
+        archive.limit = 50
+        manifest = {"pending": [], "termination": "complete"}
+        bundle.index_runtime(archive, manifest)
+        index = bundle.checked_ref(self.root, manifest["runtime_files"])
+        self.assertEqual({row["path"] for _, _, row in bundle.event_rows(index)}, set(names))
+        self.assertEqual(manifest["indexed_payload_bytes"], len(b"input") + len(names) * len(b"original"))
+        self.assertEqual(manifest["termination"], "truncated")
+
     def test_bad_optional_sidecar_keeps_committed_events_for_rs05(self):
         archive = force.Archive(self.root)
         ref, scenario, profile, original = bundle.make_interface(archive)
