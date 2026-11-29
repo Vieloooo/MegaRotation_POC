@@ -364,16 +364,14 @@ impl Capture {
             )?;
         }
         self.checkpoint()?;
-        if let Some(receipt) = &self.wall_pause_receipt {
-            check(
-                end.artifacts
-                    .wall_pause_receipt
-                    .as_ref()
-                    .is_none_or(|provided| provided == receipt),
-                "wall pause receipt disagrees with the captured first Grant",
-            )?;
-            end.artifacts.wall_pause_receipt = Some(receipt.clone());
-        }
+        check(
+            end.artifacts
+                .wall_pause_receipt
+                .as_ref()
+                .is_none_or(|provided| self.wall_pause_receipt.as_ref() == Some(provided)),
+            "wall pause receipt must come from the captured first Grant measurement",
+        )?;
+        end.artifacts.wall_pause_receipt = self.wall_pause_receipt.clone();
         end.artifacts.verify(&self.root)?;
         if let Some(inputs) = &self.final_inputs {
             verify_ref(&self.root, &inputs.package_registry)?;
@@ -623,6 +621,23 @@ mod tests {
         assert!(capture.finalize(end(11)).is_err());
         assert!(attempt.0.join(EVENTS).is_file());
         assert!(attempt.0.join(FAULTS).is_file());
+        assert!(!attempt.0.join(INDEX).exists());
+    }
+
+    #[test]
+    fn rs06_capture_rejects_caller_only_pause_receipt() {
+        let attempt = Attempt::new();
+        let capture = Capture::open(&attempt.0, RUN).unwrap();
+        let row = publish(
+            &attempt.0,
+            "runtime/unmeasured.json",
+            &json!({"elapsed_us":PAUSE_US}),
+        )
+        .unwrap();
+        let mut terminal = end(11);
+        terminal.termination = Termination::Truncated;
+        terminal.artifacts.wall_pause_receipt = Some(row);
+        assert!(capture.finalize(terminal).is_err());
         assert!(!attempt.0.join(INDEX).exists());
     }
 
