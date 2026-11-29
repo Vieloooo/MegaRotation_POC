@@ -9,7 +9,7 @@
     "interval_minutes": 20,
     "timezone": "Asia/Shanghai",
     "mode": "independent 20-minute status snapshots; idle coordinator wake enabled",
-    "last_event": "2026-11-30T04:06:58.328491+08:00",
+    "last_event": "2026-11-30T04:26:59.867747+08:00",
     "enabled": true,
     "worker_pid": 1400200,
     "live_file": ".build/commander-jobs/resume-suite-20261130/coordinator/monitor-live.json",
@@ -38,8 +38,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T03:55:37.667508+08:00",
-      "next_check_at": "2026-11-30T04:15:37.667508+08:00",
+      "last_checked_at": "2026-11-30T04:15:39.164679+08:00",
+      "next_check_at": "2026-11-30T04:35:39.164679+08:00",
       "start": "2026-11-30T00:55:19+08:00",
       "created_via": "codex exec --worktree; persisted thread.started and turn.started",
       "settings_evidence": {
@@ -74,13 +74,15 @@
       "e2_dev_through_79": ".build/commander-jobs/resume-suite-20261130/coordinator/55d95c8-E2-through-h79.json",
       "e2_control": ".build/commander-jobs/resume-suite-20261130/coordinator/55d95c8-control-prefix.json",
       "corrected_candidate": "a0309c305a7d759c9163d88ced3ebba205fdcf0d",
-      "pending": "verify four independently staggered Enter in corrected run; controlled release vs reconciliation; real boundary routes",
+      "pending": "integrated boundary/multi-fault and N64 runtime verification",
       "debug_end": {
         "termination": "truncated",
         "stop_reason": "wall_time_limit",
         "last_tick_us": 112310001,
         "events": 71229
-      }
+      },
+      "completed_fix_ref": "47549a3adf0f2fe1ed6e3f18a55343ce8fe93e3d",
+      "work_in_progress": "1e1d846"
     },
     "RS02": {
       "state": "X05_component_verified_wait_integrated_runs",
@@ -89,8 +91,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T03:52:07.139300+08:00",
-      "next_check_at": "2026-11-30T04:12:07.139300+08:00",
+      "last_checked_at": "2026-11-30T04:12:08.579128+08:00",
+      "next_check_at": "2026-11-30T04:32:08.579128+08:00",
       "start": "2026-11-30T01:11:57+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -115,14 +117,14 @@
       "accepted_x05": "a43993ecc88146ed8d6dc7bb2502b44bcdf7e4d8"
     },
     "RS03": {
-      "state": "directed_T11_verified_and_X05_context_integrated",
+      "state": "verifying_three_positioned_X05_reader_restores",
       "thread_id": "01a2284a-b1dc-74b3-bf4f-ab5de2c418a6",
       "worktree": "/home/jy/.codex/worktrees/91e2/megaroation_poc",
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T03:52:07.139300+08:00",
-      "next_check_at": "2026-11-30T04:12:07.139300+08:00",
+      "last_checked_at": "2026-11-30T04:12:08.579128+08:00",
+      "next_check_at": "2026-11-30T04:32:08.579128+08:00",
       "start": "2026-11-30T01:11:53+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -154,7 +156,8 @@
       "capability_evidence": ".build/commander-jobs/resume-suite-20261130/coordinator/9ebd48d-capability.json",
       "t11_candidate": "66b6edce34150aec468317ff2df866cd17a4c8e7",
       "source_scope": "T11 preset authorized controls explicitly permitted by specification section 5 line 169",
-      "evidence_t11": ".build/commander-jobs/resume-suite-20261130/coordinator/T11-66b6edc-state-machine.json"
+      "evidence_t11": ".build/commander-jobs/resume-suite-20261130/coordinator/T11-66b6edc-state-machine.json",
+      "x05_leaf_candidate": "de649b8"
     },
     "RS04": {
       "state": "component_accepted",
@@ -163,8 +166,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T03:52:17.460228+08:00",
-      "next_check_at": "2026-11-30T04:12:17.460228+08:00",
+      "last_checked_at": "2026-11-30T04:12:18.968427+08:00",
+      "next_check_at": "2026-11-30T04:32:18.968427+08:00",
       "start": "2026-11-30T01:12:00+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -182,14 +185,14 @@
       "evidence": ".build/commander-jobs/resume-suite-20261130/rs04/handoff.json"
     },
     "RS05": {
-      "state": "verifying_live_E2_originals",
+      "state": "independent_formal_release_replay",
       "thread_id": "01a2283b-bcb7-7830-904e-96c3a21af59a",
       "worktree": "/home/jy/.codex/worktrees/9119/megaroation_poc",
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T03:55:47.938808+08:00",
-      "next_check_at": "2026-11-30T04:15:47.938808+08:00",
+      "last_checked_at": "2026-11-30T04:15:49.475375+08:00",
+      "next_check_at": "2026-11-30T04:35:49.475375+08:00",
       "start": "2026-11-30T00:55:33+08:00",
       "created_via": "codex exec --worktree; persisted thread.started and turn.started",
       "settings_evidence": {
@@ -206,7 +209,7 @@
       "review": "schema and declared examples validated; five 11-height traces independently recomputed",
       "last_checkpoint_at": "2026-11-30T01:05:47+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
-      "checker_candidate": "5fc32e3eeb5c5899c519e4f9e07b97a5a7194ff1",
+      "checker_candidate": "9d18289d0a3389ee6db3b1712d3de055a128dd46",
       "component_evidence": "coordinator reran seven lightweight tests, all passed; complete native case verdict still open",
       "evidence": ".build/commander-jobs/resume-suite-20261130/coordinator/6795931-rs04-checkpoints.json",
       "pending": "first integrated E2 archive for full independent replay",
@@ -225,8 +228,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T04:06:58.328491+08:00",
-      "next_check_at": "2026-11-30T04:26:58.328491+08:00",
+      "last_checked_at": "2026-11-30T04:26:59.867747+08:00",
+      "next_check_at": "2026-11-30T04:46:59.867747+08:00",
       "start": "2026-11-30T01:26:47+08:00",
       "depends_on": "afcb41ad68ef38ce88122904c9258cbba021471e",
       "settings_evidence": {
@@ -255,7 +258,7 @@
     }
   },
   "release_sha": null,
-  "integration_sha": "c7e3cda19c49ca2f194ddccb8f811ac47a7ea2a4",
+  "integration_sha": "e53fc6a06414f3986b39a2fdcf9245b9ede22410",
   "interface_release_sha": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
   "formal_case_passes": [],
   "release_under_test": {
@@ -268,6 +271,8 @@
     "batcher_sha256": "fa77c9c8a2dce1bd7a8a614151a2c96cda1f377a59ab224dcdecd4fd15f04087",
     "review_card_sha256": "52fe608b6ac3e795dcdf8bc1425ef12815c08d6be28f9ae2eaafb3be1091db53",
     "current_e2_attempt": ".build/commander-jobs/resume-suite-20261130/rs06/formal-47549a3-E2-20261129T200627150759796Z-001",
-    "status": "EXECUTING"
+    "status": "EXECUTING",
+    "verified_behavior_prefix": ".build/commander-jobs/resume-suite-20261130/coordinator/47549a3-corrected-E2-prefix.json",
+    "verified_window": ".build/commander-jobs/resume-suite-20261130/coordinator/47549a3-e2-timeline.json"
   }
 }
