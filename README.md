@@ -1,5 +1,7 @@
 # MegaETH Sequencer Rotation PoC v2
 
+**2026-11-29 · Force 四个短场景和 K2 墙钟暂停对照已通过独立验收。** [中文测试报告](poc/docs/milestones/results/Force四个短场景测试报告.md) · [Force 交互总览](poc/web/force-overview/index.html)
+
 > **2026-11-17 · `main` 已合入 M1–M5 主场景和离线回放。** [架构与实验报告](poc/docs/PoC架构与阶段工作报告.md) · [回放入口](poc/web/index.html) · [打开方式](poc/web/README.md)
 
 这是 Sequencer Rotation PoC 的独立 Git checkout。目标是在单机运行三个地区、每区五个等权 replica，并用可重放的场景验证 regular、Force 和 RESUME。先看 [PoC v2 设计](formalization_v10/poc_design_zh_v2.md) 和 [v10 协议规范](formalization_v10/README.md)。
