@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod config;
+pub mod downstream;
 pub mod runtime;
 pub mod upstream;
 

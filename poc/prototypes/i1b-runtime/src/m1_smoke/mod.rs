@@ -31,12 +31,12 @@ pub fn run_m4_driver(args:&[String])->M1Result<()> {m4::run_driver(args)}
 pub fn run(args: &[String]) -> M1Result<()> {
     match args {
         [mode, scenario_flag, scenario, root_flag, root, output_flag, output]
-            if matches!(mode.as_str(), "--resume-suite" | "--resume-suite-upstream-probe")
+            if matches!(mode.as_str(), "--resume-suite" | "--resume-suite-upstream-probe" | "--resume-suite-delivery-probe")
                 && scenario_flag == "--scenario" && root_flag == "--input-root" && output_flag == "--output" =>
         {
             let root = Path::new(root);
             let input = resume_suite::config::BoundInput::load(Path::new(scenario), root)?;
-            let input = resume_suite::runtime::UpstreamRun::load(input, root, mode == "--resume-suite-upstream-probe")?;
+            let input = resume_suite::runtime::UpstreamRun::load(input, root, mode == "--resume-suite-upstream-probe", mode == "--resume-suite-delivery-probe")?;
             tokio::runtime::Builder::new_current_thread().enable_all().build()?
                 .block_on(hub::run_resume_upstream(PathBuf::from(output), input))
         }

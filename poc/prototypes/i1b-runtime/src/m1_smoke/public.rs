@@ -213,6 +213,10 @@ impl DeliveryPublicReader {
         self.espresso.tip().map(|(q, theta)| (q, theta.0))
     }
 
+    pub fn l1_coverage(&self) -> Option<L1BlockRef> {
+        self.l1.finalized_tip()
+    }
+
     pub fn plan_resume_position(&self, public: &Public) -> M1Result<(ReplayStatus, Option<ReplayState>)> {
         public.next_resume_position(&self.replay, &self.espresso, &self.l1)
     }
