@@ -42,6 +42,29 @@
 
 本表基于未封存的旧候选前缀。后续 `prefix-000067199` 到 seq 67199 / 109.007500 s，SHA-256 `5571ecebb0ee26464c13909051ff60415e1c42cc629cf1b1cce15032470fc3df`，由 Authority 目标与调用选择子从原 driver RPC 独立枚举治理发送，仍只见命令 1236。独立原件和逐高值见 [RS05 前缀报告](/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/live-e2/formal-e2-55d95c8/attempt-01/prefix-000067199/review.json)。修订候选的错时覆盖及真实封存终点待其新命名运行。
 
+## 旧候选封存与复验状态
+
+生产封存的 manifest SHA-256 为 `df2a69e7ac8725ff87bdc68a9b56c88f543d2ec7d83f5cbdff061def58872bb2`。墙钟上限退出码 124，记录 `truncated/wall_time_limit`。终点为 seq 71229 / 虚拟 112.310001 s，EventRecord SHA-256 为 `c3a28261bd46a09a81625287a9801bd5e36b8932ca499354c3008ce326a4f881`。正式整案判为 **INCONCLUSIVE（truncated）**，记录的第一缺项在 seq 1330 的持久 Grant/Ack 绑定。旧 manifest 顶层没有 `native_roots`、`derivation_inputs` 和 `runtime_capture`。 [生产 manifest](/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/formal-e2-55d95c8/attempt-01/E2/manifest.json) · [RS05 整案报告](/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/live-e2/55d95c8-truncated-checker.json)
+
+同一封存 EventRecord 的专项复算确认 23,710 对原始 Grant/Ack 线格式、353 个 D 快照及一笔原始 RESUME。h69–79 的原生 Final、权威 G、双 D 逐高执行相符。GFR-A/B 的 11 个具名提交均绑定对应原 PELG，旧封套仍缺各自执行后状态字段。最终可证 D-A/B 均读至 b55、执行至 h99。两处独立结论分别保留同一摘要及适用范围。 [封存 EventRecord 专项复算](/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/live-e2/sealed/formal-e2-55d95c8/attempt-01/prefix-000071229/review.json)
+
+对错时反例额外用封存 `runtime-files.jsonl` 索引的五组 `runtime/worker-{10..14}/root-step[.head]` 原件复核。EventRecord seq 32710、32712、32714、32716、32718 的原始 `started` Ack 对应 pid 14、13、11、10、12，分别匹配各自 root-step 第 4 条和原 Grant。五条持久化 Grant tick 均为 74,001,500µs。 [原始 Enter 摘录](/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/live-e2/sealed/formal-e2-55d95c8/attempt-01/prefix-000071229/recovered-enter.jsonl)
+
+修订后的统一候选 `47549a3adf0f2fe1ed6e3f18a55343ce8fe93e3d` 已取共用锁开始 RS06 release 构建。构建、独立 review/run card、具名实跑与终端封存依次由统一流程产生。当前无该候选的命名 E2 EventRecord。 [构建日志](/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs06/release-e2-47549a3/build.log)
+
+```sh
+J=/mnt/reth/jy/megaroation_poc/.build/commander-jobs
+ROOT="$J/resume-suite-20261130"
+SRC="$ROOT/rs01/formal-e2-55d95c8/attempt-01/E2"
+PIN=df2a69e7ac8725ff87bdc68a9b56c88f543d2ec7d83f5cbdff061def58872bb2
+HELPER="$J/force-suite-20261128/fs04/actual-g1-009/final-builder-01/target/debug/fs04-actual-g1-final"
+FINAL_SHA=aa55dbe100af6d9d3ffc864ff6c39a1616d383cac787128b4088645835cb8e06
+python -B poc/verification/resume-suite/check.py --scope case --bundle "$SRC" --manifest-sha256 "$PIN" \
+  --report "$ROOT/rs05/live-e2/55d95c8-truncated-checker.json" --final-helper "$HELPER" --final-helper-sha256 "$FINAL_SHA"
+python -B poc/verification/resume-suite/live_prefix.py --bundle "$SRC" --manifest-sha256 "$PIN" \
+  --snapshot-parent "$ROOT/rs05/live-e2/sealed" --final-helper "$HELPER" --final-helper-sha256 "$FINAL_SHA"
+```
+
 ## T11 定向臂
 
 [专项 §5 第 169 行](../../milestones/RESUME专项测试规范.md#L169)规定的已授权输入是组件状态机验证。checker 在 `E2-t11-late-expired` 和 `E2-t11-expire-equality` 使用专门终点。保留真实 2/3 合约接纳、原始交易、日志配对、同位置 D cut 和 GFR 生命周期。等号臂另须把 `directed_authorization.raw_tx_sha256` 与 `request_sha256` 关联至实际交易字节和请求 FileRef。h68/b41 对齐后即过期，h67/b40 先 Assign 再执行有效的同键 Expire。低目标仍由独立回滚臂验证。E2 主线走原有自动治理与恢复整窗判据。
