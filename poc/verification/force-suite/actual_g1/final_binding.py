@@ -8,6 +8,7 @@ from evidence import FIXED_SCHEDULE, HASH
 DATA = Path("/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128")
 POLICIES = DATA / "fs04/final-suite/registrations"
 CAPACITY = DATA / "fs01/final-capacity/handoff.json"
+CAPACITY_SHA = "255de5606e91e81f842abf73125880869db1fcbeee52b3339a5e96bcf697874d"
 FINAL_RECORD = DATA / "fs04/actual-g1-009/final-builder-01/build-record.json"
 FINAL_RECORD_HASH = "1097ed17facc4737ad00030961ced4eb00d71eeb3d76d2fa631b31f64ada747c"
 CASE_HASHES = {
@@ -43,12 +44,25 @@ def approved(archive, bundle, external_sha):
         "path":str(bundle.path), "sha256":bundle.sha256, "bytes":len(bundle.raw)}
         and pins["input_files"][1]["path"] == str(archive.root/"manifest.json"),
         "final registration selects a different archive", source)
-    capacity = checked(pins["capacity_handoff"], CAPACITY).json()
-    need(capacity.get("candidate") == pins["producer_candidate"], "producer differs from final-capacity handoff", source)
+    capacity = checked(pins["capacity_handoff"], CAPACITY)
+    need(capacity.sha256 == CAPACITY_SHA, "unapproved final capacity handoff", source)
+    validate_release(pins, capacity.json(), source)
     need(pins["case_sha256"] == CASE_HASHES[pins["case_id"]]
          and pins["final_build_record"] == {"path":str(FINAL_RECORD),"sha256":FINAL_RECORD_HASH},
          "final case/Final executable policy", source)
     return source
+
+
+def validate_release(pins, capacity, loc):
+    need(capacity["status"] == "FINAL_CAPACITY_COMPONENT_ACCEPTED" and capacity["checkout_clean_at_seal"] is True
+         and capacity["candidate"] == pins["producer_candidate"] and capacity["binary"] == capacity["release_binary"]
+         and capacity["binary"]["sha256"] == pins["producer_binary_sha256"],
+         "registered final producer or released binary differs from the approved capacity handoff", loc)
+    recipe = pins["recipe"]
+    expected = {str(CAPACITY): CAPACITY_SHA, capacity["producer_recipe"]["path"]: capacity["producer_recipe"]["sha256"]}
+    need(recipe["path"] in expected and recipe["sha256"] == expected[recipe["path"]],
+         "registered runner recipe differs from approved final release", loc)
+    checked(recipe, Path(recipe["path"]))
 
 
 def validate_original(archive, pins, manifest, outer, files, scenario):
@@ -57,6 +71,13 @@ def validate_original(archive, pins, manifest, outer, files, scenario):
          and outer["binary"]["expected_sha256"] == pins["producer_binary_sha256"], "final case or binary bytes")
     case = archive.ref(files["case"]).json()
     need(scenario == {**case, "profile": scenario["profile"]}, "assembled final scenario differs from pinned original case")
+    capacity = checked(pins["capacity_handoff"], CAPACITY).json()
+    released = {item["runner_archive_path"]: item["sha256"] for item in capacity["runtime_dependencies"]}
+    used = {item["path"]: item["sha256"] for role, item in files.items() if role == "binary" or role.startswith("binary_")}
+    inputs = capacity["input_bindings"]
+    need(len(released) == 19 and used == released and files["profile"]["sha256"] == inputs["profile"]["sha256"]
+         and all(files[k]["sha256"] == v["sha256"] for k, v in inputs["prepared_roles"].items()),
+         "sealed runtime tools or input roles differ from final release")
     pause = {"duration_us":650000, "grant_boundary":"before-first-controlled-grant"} if pins["variant"] == "pause" else None
     need(manifest["wall_pause"] == pause and manifest["seeds"] == {"fault":20261128,"scheduler":42,"workload":42},
          "final suite seed or pause boundary")

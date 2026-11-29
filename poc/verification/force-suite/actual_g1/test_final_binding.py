@@ -11,6 +11,26 @@ from common import read
 
 
 class FinalBinding(unittest.TestCase):
+    def test_mapped_original_and_release_are_independently_pinned(self):
+        stream = _local_decoder("long_archive")
+        policy = _local_decoder("final_binding")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "example"
+            path.write_bytes(b"abc")
+            blob = read(path)
+            path.write_bytes(b"axc")
+            with self.assertRaisesRegex(Rejected, "mapped original differs"), stream.mapped(blob):
+                self.fail("changed middle bytes admitted")
+            release = {"candidate":"a"*40,"status":"FINAL_CAPACITY_COMPONENT_ACCEPTED", "checkout_clean_at_seal": True,
+                       "binary":{"sha256":"b"*64},"release_binary":{"sha256":"b"*64},"producer_recipe":{"path":str(path),"sha256":blob.sha256}}
+            claims = {"producer_candidate":"a"*40,"producer_binary_sha256":"c"*64,"recipe":release["producer_recipe"]}
+            with self.assertRaisesRegex(Rejected, "released binary"):
+                policy.validate_release(claims,release,blob)
+            claims["producer_binary_sha256"] = "b"*64
+            claims["recipe"] = {"path":str(path),"sha256":"d"*64}
+            with self.assertRaisesRegex(Rejected, "recipe differs"):
+                policy.validate_release(claims,release,blob)
+
     def test_unapproved_input_fails_before_reading_external_paths(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

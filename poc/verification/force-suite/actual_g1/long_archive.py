@@ -16,7 +16,12 @@ def mapped(blob):
     """Open a seekable raw byte view of one previously pinned, immutable file."""
     with blob.path.open("rb") as stream:
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as raw:
-            yield Artifact(blob.path, raw, blob.sha256)
+            original = Artifact(blob.path, raw, blob.sha256)
+            need(sha256(raw).hexdigest() == blob.sha256, "mapped original differs from approved bytes", original)
+            try:
+                yield original
+            finally:
+                need(sha256(raw).hexdigest() == blob.sha256, "mapped original changed during verification", original)
 
 
 class FileRef(Artifact):

@@ -644,6 +644,8 @@ def check_prefix(root, *, fixture_overrides=None, final_build=None, registration
         result["verdict"] = "FAIL"
         result["evidence_integrity"] = "CONTRADICTION"
         result["first_difference"] = {"detail": str(error), "original": getattr(error, "locator", None)}
+    if registration_sha and result["evidence_integrity"] != "CHECKED_AVAILABLE_PREFIX":
+        result.setdefault("case_acceptance", {})["local_verdict"] = "FAIL" if result["verdict"] == "FAIL" else "INCONCLUSIVE"
     return result
 
 
