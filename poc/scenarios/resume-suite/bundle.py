@@ -23,7 +23,7 @@ EVENT_FIELDS = {
 REVIEW_FILES = (
     HERE / "schema.json", HERE / "boundary-matrix.json", HERE / "catalog.json", HERE / "schedule.py",
     HERE / "port-plan.json",
-    HERE / "run.py", HERE / "bundle.py", HERE / "inputs.py", HERE / "force_tools.py",
+    HERE / "run.py", HERE / "bundle.py", HERE / "capture.py", HERE / "inputs.py", HERE / "force_tools.py",
     HERE.parent / "force-suite/run.py", HERE.parent / "force-suite/validate_inputs.py",
     force.REPO / "poc/docs/contracts/resume-suite-v1.md",
     force.REPO / "poc/docs/milestones/RESUME专项测试规范.md",
@@ -314,8 +314,8 @@ def bind_fault_timing(root, manifest):
 
 def index_runtime(archive, manifest):
     root = archive.root
-    prefix = root / "runtime"
-    if not prefix.is_dir():
+    prefixes = [root / name for name in ("runtime", "raw", "gfr-evidence") if (root / name).is_dir()]
+    if not prefixes:
         return
     total = archive.used + sum(
         (root / f"runtime.{suffix}").stat().st_size
@@ -323,7 +323,7 @@ def index_runtime(archive, manifest):
     )
     target = root / "runtime-files.jsonl"
     with target.open("xb") as out:
-        for path in sorted(prefix.rglob("*")):
+        for path in sorted(path for prefix in prefixes for path in prefix.rglob("*")):
             if path.is_symlink():
                 raise InputError(f"runtime emitted a symlink: {path.relative_to(root)}")
             if path.is_dir():
