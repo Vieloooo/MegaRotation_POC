@@ -22,6 +22,17 @@
 - 先前 `prefix-000018290/review.json` 将 Ack 的接收方当作 worker。实际是 worker 发布、Hub 接收，seq 1330 就能复现。新版按真实方向复核，`prefix-000023149/review.json` 没有该误报。
 - 权威 gfr_a 的原始旧 trace 已能核验 h1 的执行态。完整同次 G/D 整窗仍需 gfr_b 等具名 `g_append.outcome_ref` 的原生哈希和执行后根，或同一 reader/position 的逐高原件。当前看到该短缺的最早 A/B 源位置是 seq 2053/2058。
 
+## b32 至恢复首块
+
+截至 `prefix-000037564` 已收 37,564 条完整行、26,479,882 字节，到虚拟 80.023 秒，SHA-256 `8cdbe1552b89b53418f1d41127e1c37dbee55e66b7dbb8c2f5923e3eabf21ccf`。原件和报告在该 RS05 快照目录。
+
+- 首次释放是 seq 27221 / 63.530502 s。独立验签成员 0、1，原请求 r1/seq1/target68/signed_origin32。308 条旧 `control_release` 外层行只有一个 `(hash,nonce,raw_SHA,request_SHA)`。driver 命令 1236 在同 tick 只有一次实际 `eth_sendRawTransaction`，持久 slot 只记录该 hash、nonce 2，真实 b32/tx0 成功一笔，ResumeRecorded 为 `(32,0,1)`。同一原交易 `0x97aab861e85de30ed26d975e459dcff91a165941fb628869304114f2df232ec5` 的对账行单列为记账重复。不同已提交原交易仍单独检验。
+- D-A/D-B 由真实配对收据、具名 L1 与 DA 独立复算出同一 h68/b32，cut digest `2682443d364393e0aa745c108eb5333f1085ffdc14a100a4e4759b057fcdebd7`。A/B 在各自 q213 水位后于 seq 32663 / 74.001 s、seq 32720 / 74.006 s 应用同一 act=74 的位置，并分配同一 R2 cid。
+- **错时覆盖缺口**。原始 `Enter` trace seq 33480、33484、33488、33492、33496 分别对应 pid 14、13、11、10、12，五者 Hub tick 均为 74.001500 s。各自 local time 不同，第四名到达仍满足 500 ms。原行保存在快照 `recovered-enter.jsonl`，SHA-256 `feef3055c2f58f7b22be861ac55aae3768fa312960abc6940226dd6d0ccc1550`。修订后的候选需保留同一 cid 上独立错时的原生 `started` Ack 和旧 trace 对照。
+- **四人 Final 与首块协议进展分别成立**。原生 h69/b33 在 seq 36737 / 79.068 s 由 pid 11、14、10、12 满足 4/5，首块接独立 h68 锚且执行了普通交易。A 的原始 q234 在 seq 36779 / 79.074 s 接纳 G，独立执行的 native hash 为 `77a5a0153b1977063670db936a4685c416fe58b4dd5a0254fecd8147a84ae838`，与权威实际 G 行一致。79.074 s 是实测，仍在首块时间预算内。该截点双 D 尚在 h68。
+
+该前缀的证明范围包括一笔有效控制、实际切面、A/B 激活、第一份新 Final 与权威 G 采纳。完整恢复窗、首批/后继交付的实际收据及正式封存由后续前缀或新 attempt 核验。
+
 ## T11 定向臂
 
 [专项 §5 第 169 行](../../milestones/RESUME专项测试规范.md#L169)规定的已授权输入是组件状态机验证。checker 在 `E2-t11-late-expired` 和 `E2-t11-expire-equality` 使用专门终点。保留真实 2/3 合约接纳、原始交易、日志配对、同位置 D cut 和 GFR 生命周期。等号臂另须把 `directed_authorization.raw_tx_sha256` 与 `request_sha256` 关联至实际交易字节和请求 FileRef。h68/b41 对齐后即过期，h67/b40 先 Assign 再执行有效的同键 Expire。低目标仍由独立回滚臂验证。E2 主线走原有自动治理与恢复整窗判据。

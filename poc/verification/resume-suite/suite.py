@@ -435,6 +435,16 @@ def window(case, start, end, resume):
                     case.check(rows[0]["tick_us"] <= included <= rows[0]["tick_us"] + 6_000_000,
                                "case/first-batch-budget", "l1", "actual first ordinary batch included within 6s",
                                (rows[0]["tick_us"], rows[0]["tick_us"]+6_000_000), included)
+            if case.manifest.get("case_id") == "E2":
+                entries = facts.native_enter[rows[0]["cid"]]
+                times = sorted(r["tick_us"] for r in entries.values())
+                actual = [{"pid":pid, **row} for pid,row in sorted(entries.items())]
+                case.check(None if len(times) < 4 else times[3] <= resume.act_us+500_000,
+                           "case/R2-fourth-enter", "regional", "four original ready participants by the health budget",
+                           resume.act_us+500_000, actual)
+                case.check(True if len(set(times[:4])) == 4 else None,
+                           "case/R2-enter-stagger", "regional", "specified Hub-tick Enter stagger",
+                           "separate virtual Enter ticks", actual)
     if resume is not None:
         early, late = (facts.g_verified["gfr_a", h] for h in (start, end))
         case.check(early["cid"] != late["cid"] and early["session"][0] == late["session"][0]

@@ -184,6 +184,11 @@ def ack_effects(events, archive, manifest, results):
                             raise ValueError("signature cache hit differs from prior signature")
                     signatures.setdefault(signature_key, (content, event.row["seq"]))
             effects[event.raw.sha256] = (event.row["seq"], [record["kind"] for record in obj["effects"]])
+            for record in obj["effects"]:
+                lifecycle = record["kind"].get("Lifecycle")
+                if lifecycle and lifecycle["event"] == "started":
+                    cid = bytes(lifecycle["cid"]).hex()
+                    results.native_enter[cid].setdefault(pid, {"tick_us":at,"original":event.raw.loc()})
             results.ok(event, "Final/durable-ack", "regional")
         except FileNotFoundError as error:
             results.add(event, "INCONCLUSIVE", "Final/durable-ack", "regional", "controlled native output",
