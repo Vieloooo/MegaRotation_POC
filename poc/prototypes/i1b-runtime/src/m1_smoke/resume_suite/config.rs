@@ -362,7 +362,7 @@ impl Scenario {
 }
 
 impl FaultOperation {
-    fn destination(&self) -> M1Result<String> {
+    pub(in crate::m1_smoke) fn destination(&self) -> M1Result<String> {
         let key = match self {
             Self::Espresso { .. } => "espresso".to_string(),
             Self::Service { role, .. } => format!("service/{role:?}"),

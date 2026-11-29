@@ -57,7 +57,8 @@ impl RuntimeCapture {
     }
 
     pub(crate) fn fault(&mut self, receipt: &FaultReceipt) -> PortResult<()> {
-        self.capture.fault_receipt(receipt)
+        self.capture.fault_receipt(receipt)?;
+        self.capture.checkpoint()
     }
 
     pub(crate) fn last_seq(&self) -> u64 {

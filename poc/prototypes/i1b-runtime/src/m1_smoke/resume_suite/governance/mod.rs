@@ -72,6 +72,7 @@ pub(crate) struct ControlReplay {
 enum ControlCheck<'a> {
     Resume(Decision<'a>),
     Force(Option<ForceAssessment>),
+    Offline { signer: u8, reason: &'static str },
 }
 
 impl ControlCheck<'_> {
@@ -87,7 +88,7 @@ impl ControlCheck<'_> {
                 row.on_chain_request,
                 row.on_chain_seq,
             ),
-            Self::Force(None) => (None, 0, 0),
+            Self::Force(None) | Self::Offline { .. } => (None, 0, 0),
         }
     }
 
@@ -104,7 +105,7 @@ impl ControlCheck<'_> {
                 row.budget.inclusion_min_s.checked_mul(SECOND)?,
                 row.budget.inclusion_max_s.checked_mul(SECOND)?,
             ]),
-            Self::Force(None) => None,
+            Self::Force(None) | Self::Offline { .. } => None,
         }
     }
 }
@@ -113,6 +114,7 @@ impl ControlCheck<'_> {
 /// A signer cannot read evidence delivered only to another signer.
 pub(crate) trait Host {
     fn read_signer(&self, signer: u8, reference: &FileRef) -> PortResult<Vec<u8>>;
+    fn signer_running(&self, _signer: u8) -> bool { true }
     /// Command/value protocol implemented by ports/governance.py.
     fn authority(&mut self, command: Value) -> PortResult<Value>;
     /// Query the passive Force observer after applying this signer's released inputs.
@@ -353,6 +355,9 @@ impl<'a, H: Host> Committee<'a, H> {
         request: ControlRequest,
         digest: Hash32,
     ) -> PortResult<Signature> {
+        if !self.host.signer_running(signer) {
+            return Err(problem("offline signer cannot receive an Authority sign command"));
+        }
         let value = self
             .host
             .authority(json!({"op":"sign","signer":signer,"request":request}))?;
@@ -452,6 +457,7 @@ impl<'a, H: Host> Committee<'a, H> {
         send_in_us: u64,
         floor: Option<&ReplayPosition>,
     ) -> PortResult<Option<ForceAssessment>> {
+        if !self.host.signer_running(signer) { return Ok(None); }
         let assessment = self.host.force_assessment(signer, now, send_in_us)?;
         Ok(
             assessment
@@ -468,6 +474,9 @@ impl<'a, H: Host> Committee<'a, H> {
         send_in_us: u64,
         floor: Option<&ReplayPosition>,
     ) -> PortResult<ControlCheck<'s>> {
+        if !self.host.signer_running(id) {
+            return Ok(ControlCheck::Offline { signer: id, reason: "signer_offline" });
+        }
         Ok(match intent {
             ControlIntent::Resume(_) => {
                 ControlCheck::Resume(signer.decide(&self.config, now, send_in_us))
@@ -493,6 +502,7 @@ impl<'a, H: Host> Committee<'a, H> {
         let mut candidate = None;
         let mut resume_reason = false;
         for (index, signer) in signers.iter_mut().enumerate() {
+            if !self.host.signer_running(index as u8) { continue; }
             let check = signer.decide(&self.config, now, SIGN_US + BROADCAST_US);
             id = id.max(check.on_chain_request);
             seq = seq.max(check.on_chain_seq);
