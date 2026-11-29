@@ -479,7 +479,7 @@ use super::resume_suite::{
     api::{Delivery as ResumeDelivery, DeliveryInput as ResumeDeliveryInput, DownstreamOutput, EventRecord, FaultReceipt, FaultStatus, FileRef as ResumeFileRef, GChange, GCommit, GovernanceOutput, L1Enqueue, L1Stage, L1Transaction, PublisherStage, ReaderId as ResumeReader, RegionalResult as ResumeRegional, UpstreamInput, UpstreamOutput},
     capture::Termination as CaptureTermination,
     config::{FaultBatch as ResumeFaultBatch, FaultOperation as ResumeFaultOperation, ReaderStream as ResumeReaderStream, ServiceRole as ResumeService, Trigger as ResumeTrigger},
-    downstream::live::{BatchFeedback, BatchService, DaFetch, DaRequest},
+    downstream::live::{BatchFeedback, BatchService, BatcherBoundary, BatcherBoundaryPhase, BatcherBoundaryTarget, DaFetch, DaRequest},
     live_governance::{DriverReceipt, LiveConfig, LiveGovernance, SignerInput},
     runtime::{BATCHER_L1_READER, DELIVERY_READERS, UpstreamRun, UpstreamRuntime, l1_reader_name},
     runtime_capture::RuntimeCapture,
@@ -492,6 +492,7 @@ enum Event {
     ResumeReleaseSigner(ResumeReader),
     ResumeDirectedOrdering(boundary::OrderingChange),
     ResumeDirectedReconcile,
+    ResumeX02Batcher(X02BatcherStep),
     ResumeOrder(FinalizedBlock, ResumeFileRef),
     ResumeMine(u64),
     ResumeFinalize(u64),
@@ -795,7 +796,16 @@ struct LiveBoundary {
     gate_ordering: bool,
     reconcile_ordering: bool,
     reconcile_intent: Option<super::resume_suite::api::TxIntent>,
+    x02: Option<LiveX02>,
 }
+
+struct LiveX02 {
+    target: BatcherBoundaryTarget,
+    hit: Option<ResumeFileRef>,
+    continued: bool,
+}
+
+enum X02BatcherStep { Exit, Reopen, Continue }
 
 struct T14Delivery {
     object: boundary::ReaderObject,
@@ -895,7 +905,7 @@ impl LiveBoundary {
             gfr_b_stream, finalized_l1: BTreeMap::new(), held_reader_inputs: BTreeMap::new(),
             recorded_reader_hold: false, material_phase, gate_da:input.scenario.case_id == "DA-reader-wait",
             gate_ordering:matches!(input.scenario.case_id.as_str(), "E3b" | "E3b-reconcile"),
-            reconcile_ordering:input.scenario.case_id == "E3b-reconcile", reconcile_intent:None }))
+            reconcile_ordering:input.scenario.case_id == "E3b-reconcile", reconcile_intent:None,x02:None }))
     }
 
     fn write_receipts(&mut self, receipts: &[boundary::Receipt]) -> M1Result<()> {
@@ -4710,6 +4720,7 @@ impl Hub<'_> {
         let raw_ref = self.resume_raw(&bound)?;
         if status == FaultStatus::Committed {
             self.upstream.as_mut().expect("resume").facts.insert(batch.id, self.now.tick);
+            self.resume_arm_x02(&bound)?;
         }
         self.log(if status == FaultStatus::Committed { "ResumeFaultCommitted" } else { "ResumeFaultRejected" },
             None, json!({"receipt":bound,"raw_ref":raw_ref}))?;
@@ -4734,6 +4745,88 @@ impl Hub<'_> {
             "two fault batches changed the same target at the same actual tick")?;
         self.resume_fault_destinations.extend(keys);
         Ok(())
+    }
+
+    fn resume_arm_x02(&mut self, receipt: &FaultReceipt) -> M1Result<()> {
+        let Some(boundary) = self.live.as_mut().and_then(|live| live.boundary.as_mut()) else { return Ok(()); };
+        let Some(arm) = boundary.selector.take_x02_arm(receipt)? else { return Ok(()); };
+        let phase = match arm.phase {
+            boundary::X02Phase::DaBytesWithoutReceipt => BatcherBoundaryPhase::DaBytesWithoutReceipt,
+            boundary::X02Phase::IncludedBeforeReconcile => BatcherBoundaryPhase::IncludedBeforeReconcile,
+        };
+        let target = BatcherBoundaryTarget {phase,first_height:arm.first_height};
+        let at = self.resume_delivery()?;
+        self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+            .live.arm_batcher_boundary(at,target)?;
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("X02 boundary");
+        check(boundary.x02.is_none(),"X02 armed twice")?;
+        boundary.x02=Some(LiveX02 {target,hit:None,continued:false});
+        let source = self.resume_raw(&json!({"target":target,"after_actual_reopen":receipt}))?;
+        self.capture_resume_event(at,"hub","batcher","batch_x02_armed",source,None,None)
+    }
+
+    fn resume_x02_waiting(&self) -> bool {
+        self.live.as_ref().and_then(|live|live.boundary.as_ref()).and_then(|boundary|boundary.x02.as_ref())
+            .is_some_and(|x02|x02.hit.is_none())
+    }
+
+    fn resume_observe_x02_driver(&mut self, command:&l1_adapter::Command, reply:&l1_adapter::Reply)
+        -> M1Result<()> {
+        let root = self.root.parent().ok_or_else(|| problem("missing X02 driver evidence root"))?;
+        let run = self.upstream.as_ref().expect("RESUME");
+        let command_ref = run.l1.command_reply_ref(root,command.id)?;
+        let rpc_ref = run.l1.command_rpc_ref(root,command.id)?;
+        let at = self.resume_delivery()?;
+        let hit = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+            .live.observe_batcher_l1_boundary(at,command,reply,&command_ref,&rpc_ref)?;
+        if let Some(hit)=hit { self.resume_observe_x02_hit(hit)?; }
+        Ok(())
+    }
+
+    fn resume_observe_x02_hit(&mut self, hit:BatcherBoundary) -> M1Result<()> {
+        let x02 = self.live.as_mut().expect("live").boundary.as_mut().expect("X02 boundary")
+            .x02.as_mut().ok_or_else(|| problem("Batcher reached an unarmed X02 boundary"))?;
+        check(x02.target==hit.target,"actual Batcher hit another X02 target")?;
+        if let Some(previous)=&x02.hit {
+            return check(previous==&hit.evidence_ref,"X02 original hit changed while held");
+        }
+        x02.hit=Some(hit.evidence_ref.clone());
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at,"batcher","hub","batch_x02_hit",hit.evidence_ref,None,None)?;
+        self.schedule(self.now.tick,Event::ResumeX02Batcher(X02BatcherStep::Exit))
+    }
+
+    fn resume_x02_batcher_step(&mut self, step:X02BatcherStep) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let relay = &mut self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay").live;
+        match step {
+            X02BatcherStep::Exit => {
+                let outputs = relay.feedback(at,BatchFeedback::BatcherRunning(false))?;
+                self.resume_capability_source_changed()?;
+                self.resume_batch_outputs(outputs)?;
+                self.schedule(self.now.tick,Event::ResumeX02Batcher(X02BatcherStep::Reopen))
+            }
+            X02BatcherStep::Reopen => {
+                let outputs = relay.feedback(at,BatchFeedback::BatcherRunning(true))?;
+                self.resume_capability_source_changed()?;
+                self.resume_batch_outputs(outputs)?;
+                self.schedule(self.now.tick,Event::ResumeX02Batcher(X02BatcherStep::Continue))
+            }
+            X02BatcherStep::Continue => {
+                let continuation = relay.resume_batcher_boundary(at)?;
+                let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("X02 boundary");
+                let x02 = boundary.x02.as_mut().expect("X02 arm");
+                check(!x02.continued,"X02 original process resumed twice")?;
+                let hit = x02.hit.as_ref().ok_or_else(|| problem("X02 continuation has no process hit"))?.clone();
+                let Some(receipt)=boundary.selector.record_x02_restart(at,&hit,&continuation)? else {
+                    return Err(problem("X02 continuation was not associated with its declared plan"));
+                };
+                x02.continued=true;
+                boundary.write_receipts(&[receipt])?;
+                self.resume_capability_source_changed()?;
+                self.capture_resume_event(at,"batcher","hub","batch_x02_release",continuation,None,Some(hit))
+            }
+        }
     }
 
     fn resume_record_unhit_faults(&mut self, drained: bool) -> M1Result<()> {
@@ -5072,6 +5165,10 @@ impl Hub<'_> {
         if deployment { l1.verify_deployment(block)?; }
         l1.note_mined_caller(slot,block)?;
         self.log("L1Included", None, json!({"height":slot,"block":block}))?;
+        if self.resume_x02_waiting() {
+            let command = l1_adapter::Command {id:result.id,action:l1_adapter::Action::Mine {slot}};
+            self.resume_observe_x02_driver(&command,&result)?;
+        }
         self.resume_batch_transactions(block, result.id, L1Stage::Included)?;
         self.resume_governance_transaction(block, None)
     }
@@ -5853,6 +5950,7 @@ impl Hub<'_> {
                 }
                 Event::ResumeReleaseSigner(reader) => self.resume_release_signer_inputs(reader)?,
                 Event::ResumeDirectedOrdering(change) => self.resume_directed_ordering(change)?,
+                Event::ResumeX02Batcher(step) => self.resume_x02_batcher_step(step)?,
                 Event::ResumeDirectedReconcile => {
                     let original = self.live.as_ref().and_then(|live|live.boundary.as_ref())
                         .and_then(|boundary|boundary.reconcile_intent.clone())
@@ -5926,7 +6024,10 @@ impl Hub<'_> {
                     let at = self.resume_delivery()?;
                     let run = self.upstream.as_mut().expect("RESUME runtime");
                     let period = run.clock.governance_poll_us;
-                    let outputs = run.delivery.as_mut().expect("batch relay").poll(at, &mut run.l1)?;
+                    let relay = run.delivery.as_mut().expect("batch relay");
+                    let outputs = relay.poll(at, &mut run.l1)?;
+                    let reached = relay.live.batcher_boundary().cloned();
+                    if let Some(hit) = reached { self.resume_observe_x02_hit(hit)?; }
                     self.resume_batch_outputs(outputs)?;
                     self.schedule(self.now.tick + period, Event::ResumeBatchPoll)?;
                 }
@@ -6380,6 +6481,7 @@ impl Hub<'_> {
 
     fn resume_broadcast_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
         let hide_reply = self.resume_lost_reply_armed(L1Lane::Batch);
+        let x02_waiting = self.resume_x02_waiting();
         let at = self.resume_delivery()?;
         let run = self.upstream.as_mut().expect("RESUME runtime");
         let first = !run.l1.was_queued(intent.tx_hash);
@@ -6393,6 +6495,10 @@ impl Hub<'_> {
             Some(SignedBatchRange::read(root, &action.raw_tx_ref, &action.request_or_job_ref, action.tx_hash, action.nonce)?)
         } else { None };
         let (receipt, released) = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, &action, hide_reply)?;
+        let original_submit = if first && x02_waiting {
+            let (_,command,reply)=run.l1.original_submission(&action)?;
+            Some((command.clone(),reply.clone()))
+        } else { None };
         if let Some(range) = range {
             let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
             let driver = run.l1.submission_receipt(root, &action)?;
@@ -6408,6 +6514,9 @@ impl Hub<'_> {
                 action, release_ref, command_id: driver.command_id, status: receipt.status,
                 last_reconcile_tick: None, finalized_control: None, batch_range: Some(range),
             });
+        }
+        if let Some((command,reply))=original_submit {
+            self.resume_observe_x02_driver(&command,&reply)?;
         }
         self.resume_capability_source_changed()?;
         self.resume_batch_outputs(released)

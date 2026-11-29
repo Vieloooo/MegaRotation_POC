@@ -455,7 +455,7 @@ impl SuiteL1 {
         }))
     }
 
-    fn original_submission(&self, action: &L1Enqueue)
+    pub fn original_submission(&self, action: &L1Enqueue)
         -> M1Result<(&L1EnqueueReceipt, &l1_adapter::Command, &l1_adapter::Reply)> {
         let (_, receipt, _) = self.queued.iter().find(|(row, _, _)| row == action)
             .ok_or_else(|| problem("original release missing from the driver queue"))?;
@@ -476,6 +476,10 @@ impl SuiteL1 {
 
     pub fn command_reply_ref(&self, root: &Path, command_id: u64) -> M1Result<FileRef> {
         self.driver_ref(root, &format!("{command_id:08}-command.json"))
+    }
+
+    pub fn command_rpc_ref(&self, root: &Path, command_id: u64) -> M1Result<FileRef> {
+        self.driver_ref(root, &format!("{command_id:08}-rpc.json"))
     }
 
     pub fn lane_available(&self, lane: super::force_suite::types::L1Lane) -> bool {
