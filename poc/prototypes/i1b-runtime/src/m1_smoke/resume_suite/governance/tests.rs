@@ -1,0 +1,852 @@
+use super::*;
+use commonware_cryptography::{Signer, ed25519::PrivateKey};
+use poc_types::domain::{Cid, L1BlockRef, Pid, RegionId, ReplayIndex};
+use std::{
+    collections::BTreeSet,
+    io::{BufRead, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+};
+
+use crate::{
+    ClockSample, Profile,
+    m1_smoke::{
+        force_suite::{
+            governance::{Duty, ProbeReport},
+            policy::PolicyBasis,
+            probe,
+            types::DeliveredEvent,
+        },
+        profile::PublicInputs,
+        resume_suite::api::{
+            ChainTip, DeliveryView, EspressoTip, L1Tip, ProbeReply, PublisherPath, ReaderId,
+            SignerObservation, SubmissionBudget, TraceOutcome,
+        },
+        worker::durable_file,
+    },
+};
+use policy::{ClockMaterial, HistoryMaterial, NativePrefix, TailMaterial};
+
+const SEC: u64 = 1_000_000;
+
+struct FixtureHost {
+    root: PathBuf,
+    visible: [BTreeSet<PathBuf>; 3],
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl FixtureHost {
+    fn start(root: &Path, config: Hash32, authority: &str) -> Self {
+        fs::create_dir_all(root.join("observed")).unwrap();
+        let python = std::env::var_os("RS04_PYTHON").unwrap_or_else(|| "python3".into());
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scenarios/resume-suite/ports/governance.py");
+        let mut child = Command::new(python)
+            .arg("-B")
+            .arg(script)
+            .arg("--output")
+            .arg(root)
+            .args([
+                "--config-ref",
+                &hex(config.as_bytes()),
+                "--authority",
+                authority,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self {
+            root: root.to_owned(),
+            visible: Default::default(),
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child,
+        }
+    }
+
+    fn publish(&mut self, signer: usize, label: &str, value: impl Serialize) -> FileRef {
+        let raw = serde_json::to_vec(&value).unwrap();
+        let sha256 = poc_types::hex(&Sha256::digest(&raw));
+        let path = format!("observed/s{signer}-{label}-{sha256}.json");
+        let file = self.root.join(&path);
+        if !file.exists() {
+            durable_file(&file, &raw).unwrap();
+        }
+        self.visible[signer].insert(file);
+        FileRef { path, sha256 }
+    }
+}
+
+impl Drop for FixtureHost {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Host for FixtureHost {
+    fn read_signer(&self, signer: u8, reference: &FileRef) -> PortResult<Vec<u8>> {
+        let file = self.root.join(&reference.path);
+        if !self.visible[usize::from(signer)].contains(&file) {
+            return Err(problem(
+                "fixture material was never delivered to this reader",
+            ));
+        }
+        Ok(fs::read(file)?)
+    }
+
+    fn authority(&mut self, command: Value) -> PortResult<Value> {
+        serde_json::to_writer(&mut self.stdin, &command)?;
+        self.stdin.write_all(b"\n")?;
+        self.stdin.flush()?;
+        let mut line = String::new();
+        self.stdout.read_line(&mut line)?;
+        let row: Value = serde_json::from_str(&line)?;
+        row.get("value")
+            .cloned()
+            .ok_or_else(|| problem(format!("Python Authority port: {row}")))
+    }
+
+    fn nonce(&self) -> PortResult<Option<u64>> {
+        Ok(Some(1))
+    }
+
+    fn control_position(
+        &self,
+        tx: &L1Transaction,
+        _: ControlRequest,
+    ) -> PortResult<Option<L1Position>> {
+        Ok(tx.successful.then_some(L1Position {
+            block: tx.block.height,
+            tx: tx.transaction_index,
+            log: 1,
+        }))
+    }
+
+    fn replay_position(&self, reference: &FileRef) -> PortResult<ReplayPosition> {
+        Ok(serde_json::from_slice(&fs::read(
+            self.root.join(&reference.path),
+        )?)?)
+    }
+}
+
+struct Fixture<'a> {
+    port: Committee<'a, FixtureHost>,
+    event: u64,
+    started: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+struct Facts {
+    g: u64,
+    d: u64,
+    halt: bool,
+    min: u64,
+    max: u64,
+    l1: u64,
+    pending: Option<u64>,
+    probe_members: usize,
+    publisher: Option<bool>,
+    uncertainty: u64,
+}
+
+impl Facts {
+    fn halted(min: u64) -> Self {
+        Self {
+            g: 1,
+            d: 2,
+            halt: true,
+            min,
+            max: min + 2,
+            l1: 31,
+            pending: Some(1),
+            probe_members: 4,
+            publisher: Some(true),
+            uncertainty: 0,
+        }
+    }
+}
+
+impl<'a> Fixture<'a> {
+    fn new(fixture: &'a PublicInputs, name: &str, n: u64) -> Self {
+        let archive = std::env::var_os("RS04_EVIDENCE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("rs04-port-{}", std::process::id()))
+            });
+        let started = archive.join(name);
+        fs::create_dir_all(&started).unwrap();
+        let run_id = Hash32::new([42; 32]);
+        let config_hash = Hash32::new(
+            decode_fixed(
+                "0x20708d5ceb552500266afed4fe7bbd0da5162ac91c95b3d718a893b71613b3ee",
+                "fixture config",
+            )
+            .unwrap(),
+        );
+        let config = Config {
+            public: &fixture.config,
+            registry: &fixture.registry,
+            run_id,
+            config_hash,
+            probe_origin_us: 0,
+            sequence_window_blocks: n,
+        };
+        let authority = "0x32dcab0ef3fb2de2fce1d2e0799d36239671f04a";
+        let mut host = FixtureHost::start(&started, config_hash, authority);
+        let identities = host.authority(json!({"op":"identity"})).unwrap();
+        let members = identities["members"].as_array().unwrap();
+        let domain = AuthorityDomain {
+            authority: decode_fixed(authority, "fixture Authority").unwrap(),
+            caller: fixed(&identities["caller"]).unwrap(),
+            members: std::array::from_fn(|i| fixed(&members[i]).unwrap()),
+            chain_id: 31337,
+        };
+        let port = Committee::open(config, domain, host, &started).unwrap();
+        Self {
+            port,
+            event: 0,
+            started,
+        }
+    }
+
+    fn at(&mut self, produced: u64, tick: u64) -> Delivery {
+        self.event += 1;
+        Delivery {
+            event_id: self.event,
+            producer_seq: self.event,
+            produced_tick_us: produced,
+            delivered_tick_us: tick,
+            causal_wave: 0,
+        }
+    }
+
+    fn call(&mut self, at: Delivery, input: GovernanceInput) -> Vec<GovernanceOutput> {
+        let rows = self.port.step(at, input).unwrap();
+        let recorded: Vec<_> = rows
+            .iter()
+            .map(|row| match row {
+                GovernanceOutput::Evidence(evidence) => json!({"evidence":evidence}),
+                GovernanceOutput::Submit(tx) => json!({"submit":tx.action_id,"tx_hash":tx.tx_hash,
+                "nonce":tx.nonce,"raw":tx.raw_tx_ref,"request":tx.request_or_job_ref}),
+                GovernanceOutput::Reconcile(tx) => {
+                    json!({"reconcile":tx.action_id,"tx_hash":tx.tx_hash,
+                "nonce":tx.nonce,"raw":tx.raw_tx_ref,"request":tx.request_or_job_ref})
+                }
+                GovernanceOutput::WakeAt(tick) => json!({"wake_at":tick}),
+                GovernanceOutput::Probe(reply) => json!({"probe":reply}),
+            })
+            .collect();
+        durable_file(
+            &self.started.join(format!("result-{:05}.json", at.event_id)),
+            &serde_json::to_vec(&json!({"delivery":at,"outputs":recorded})).unwrap(),
+        )
+        .unwrap();
+        rows
+    }
+
+    fn poll(&mut self, tick: u64) -> Vec<GovernanceOutput> {
+        let at = self.at(tick, tick);
+        self.call(at, GovernanceInput::Poll)
+    }
+
+    fn observe(
+        &mut self,
+        signer: usize,
+        tick: u64,
+        q: u64,
+        theta: u64,
+        facts: Facts,
+    ) -> Vec<GovernanceOutput> {
+        let at = self.at(theta, tick);
+        let run_id = self.port.config.run_id;
+        let config_hash = self.port.config.config_hash;
+        let genesis = self.port.config.public.genesis_native_hash;
+        let evidence = &mut self.port.host;
+        let mut put = |label: &str, row: Value| evidence.publish(signer, label, row);
+        let node = 100 + signer as u32;
+        let clock = ClockMaterial {
+            sample: ClockSample {
+                run_id: *run_id.as_bytes(),
+                node,
+                incarnation: 1,
+                clock_domain: crate::hash_parts(
+                    b"I1/clock-domain/v1",
+                    &[
+                        run_id.as_bytes(),
+                        config_hash.as_bytes(),
+                        &node.to_be_bytes(),
+                    ],
+                ),
+                rate_profile: Profile::rate_profile(),
+                request_id: at.event_id,
+                sequence: at.event_id,
+                as_of_tick_us: tick - 250,
+                node_time_at_as_of_us: (tick - 250) as i64,
+                uncertainty_us: facts.uncertainty,
+                lease_end_tick_us: tick + 180_000,
+            },
+            received_us: tick,
+        };
+        let l1 = L1BlockRef {
+            height: facts.l1,
+            hash: Hash32::new([facts.l1 as u8; 32]),
+        };
+        let l1_tip = L1Tip {
+            block: l1,
+            prefix_ref: put("l1", json!({"verified_block":l1})),
+        };
+        let ordering = EspressoTip {
+            q,
+            theta_us: theta,
+            prefix_ref: put("ordering", json!({"q":q,"theta_us":theta})),
+        };
+        let pc = Some(ReplayPosition {
+            key_us: theta,
+            kind: ReplayKind::Espresso,
+            index: ReplayIndex::Espresso(q),
+        });
+        let region = RegionId::new(2).unwrap();
+        let cid = Cid::new(Hash32::new([7; 32]));
+        let tail = TailMaterial {
+            pc: pc.clone(),
+            duty: if facts.halt {
+                Duty::Halt
+            } else {
+                Duty::Next {
+                    cid,
+                    region: RegionId::new(0).unwrap(),
+                    h_min: 1,
+                    h_max: 10,
+                    assignment_key_us: 0,
+                }
+            },
+            halted_at: facts.halt.then_some(ReplayPosition {
+                key_us: 24 * SEC,
+                kind: ReplayKind::Expire,
+                index: ReplayIndex::Height(2),
+            }),
+        };
+        let prefix = |g: bool, height: u64| {
+            std::iter::once(genesis)
+                .chain(
+                    (1..=height)
+                        .map(|h| Hash32::new([if h == 2 && g { 0xe2 } else { h as u8 }; 32])),
+                )
+                .collect::<Vec<_>>()
+        };
+        let g = prefix(true, facts.g);
+        let d = prefix(false, facts.d);
+        let g_source = put("g-source", json!({"verified_native_hashes":g,"pc":pc}));
+        let d_source = put("d-source", json!({"verified_native_hashes":d,"l1":l1}));
+        let g_ref = put(
+            "g-prefix",
+            json!(NativePrefix {
+                version: 1,
+                genesis_height: 0,
+                hashes: g,
+                source_ref: g_source
+            }),
+        );
+        let d_hash = *d.last().unwrap();
+        let d_ref = put(
+            "d-prefix",
+            json!(NativePrefix {
+                version: 1,
+                genesis_height: 0,
+                hashes: d,
+                source_ref: d_source
+            }),
+        );
+        let status = put(
+            "service",
+            json!({"verified_at":tick, "service":"fixture-ready"}),
+        );
+        let history = HistoryMaterial {
+            basis: PolicyBasis {
+                authorized_mask: 7,
+                proposer_mask: 7,
+                active_mask: 7,
+                order: [2, 0, 1],
+                floor: 3,
+            },
+            pc: pc.clone(),
+            branch: 0,
+            l1,
+            on_chain_request: 0,
+            on_chain_seq: 0,
+            public_control_pending: false,
+            anchor_ready_refs: [None, None, Some(status.clone())],
+        };
+        let round = (tick - 300_000) / SEC;
+        let requests: Vec<_> = (10..15)
+            .map(|i| probe::challenge(run_id, config_hash, Pid::new(i).unwrap(), round, 0).unwrap())
+            .collect();
+        let replies = requests
+            .iter()
+            .take(facts.probe_members)
+            .map(|request| ProbeReply {
+                pid: request.pid,
+                challenge_bytes: request.challenge_bytes.clone(),
+                signature: probe::sign(
+                    &PrivateKey::from_seed(303_000 + u64::from(request.pid.get())),
+                    request,
+                ),
+                received_us: request.close_us,
+            })
+            .collect();
+        let round_ref = put(
+            "probes",
+            json!(ProbeReport {
+                region,
+                round,
+                requests,
+                replies
+            }),
+        );
+        let budget = SubmissionBudget {
+            as_of_tick_us: tick,
+            broadcast_by_us: facts.min * SEC - 1_000,
+            inclusion_min_s: facts.min,
+            inclusion_max_s: facts.max,
+            valid_until_us: facts.min * SEC,
+            commitment_ref: status.clone(),
+        };
+        let observation = SignerObservation {
+            signer_id: signer as u8,
+            delivered_event: DeliveredEvent {
+                seq: at.event_id,
+                run_id: poc_types::hex(run_id.as_bytes()),
+                event_id: at.event_id,
+                source: "fixture-reader".to_owned(),
+                source_seq: at.producer_seq,
+                produced_us: theta,
+                delivered_us: tick,
+                recipient: format!("signer-{signer}"),
+                kind: "signer_observation".to_owned(),
+                raw_ref: status.clone(),
+                outcome: TraceOutcome::Committed,
+            },
+            clock_sample_and_lease_ref: put("clock", json!(clock)),
+            l1_advertised: Some(l1_tip.clone()),
+            l1_verified: Some(l1_tip.clone()),
+            espresso_advertised: Some(ordering.clone()),
+            espresso_verified: Some(ordering),
+            replay_pc: pc,
+            tail_ref: put("tail", json!(tail)),
+            branch: 0,
+            cid: (!facts.halt).then_some(cid),
+            g_head_ref: g_ref,
+            gprime_head_ref: status.clone(),
+            d_head_ref: d_ref.clone(),
+            q: Some(q),
+            theta_us: Some(theta),
+            x_begin_us: None,
+            x_progress_us: None,
+            probe_round_refs: vec![round_ref],
+            history_policy_ref: put("history", json!(history)),
+            submission_budget_ref: Some(put("budget", json!(budget))),
+            missing: vec![],
+        };
+        let delivery = DeliveryView {
+            reader: [ReaderId::Signer0, ReaderId::Signer1, ReaderId::Signer2][signer],
+            verified_l1: Some(l1_tip),
+            d: Some(ChainTip {
+                height: facts.d,
+                native_hash: d_hash,
+                prefix_ref: d_ref,
+                origin: L1BlockRef {
+                    height: 4,
+                    hash: Hash32::new([4; 32]),
+                },
+                post_state_root: Hash32::new([99; 32]),
+            }),
+            inbox_cursor: Some(1),
+            cursor_written_at: None,
+            pending_advance_bound: facts.pending,
+            pending_bound_through_block: Some(facts.max / 2),
+            pending_jobs_ref: Some(status.clone()),
+            l1_write_ready_ref: Some(status.clone()),
+            batcher_ready_ref: Some(status.clone()),
+            certifier_ready_ref: Some(status.clone()),
+            da_ready_ref: Some(status),
+            missing: vec![],
+        };
+        let publisher_paths = facts
+            .publisher
+            .map(|ready| PublisherPath {
+                region,
+                publisher_id: "shared-publisher".into(),
+                endpoint_id: "fixture-outlet".into(),
+                ready,
+                observed_tick_us: if ready { 30 * SEC } else { tick },
+                evidence_ref: put("publisher", json!({"ready":ready,"probe_tick":tick})),
+            })
+            .into_iter()
+            .collect();
+        self.call(
+            at,
+            GovernanceInput::Signer {
+                observation: Box::new(observation),
+                delivery: Some(Box::new(delivery)),
+                publisher_paths,
+            },
+        )
+    }
+
+    fn pair(&mut self, q: u64, theta: u64, facts: Facts) {
+        for signer in 0..2 {
+            no_submit(&self.observe(
+                signer,
+                theta + 1_000 + signer as u64 * 10_000,
+                q,
+                theta,
+                facts,
+            ));
+        }
+    }
+
+    fn check_release(&mut self, eligible_at: u64, height: u64) -> TxIntent {
+        no_submit(&self.poll(eligible_at + SIGN_US));
+        let rows = self.poll(eligible_at + SIGN_US + BROADCAST_US);
+        let tx = rows
+            .into_iter()
+            .find_map(|row| match row {
+                GovernanceOutput::Submit(tx) => Some(tx),
+                _ => None,
+            })
+            .expect("release after two fresh independent signers");
+        let req = self.port.state.requests.active().unwrap();
+        let ControlIntent::Resume(intent) = req.payload.intent else {
+            panic!("expected RESUME")
+        };
+        assert_eq!(intent.target_height, height);
+        assert_eq!(self.port.state.eligible_at, Some(eligible_at));
+        assert_eq!(req.signatures.keys().copied().collect::<Vec<_>>(), [0, 1]);
+        tx
+    }
+
+    fn decision(&mut self, signer: usize, now: u64) -> Value {
+        json!(self.port.state.signers[signer].decide(&self.port.config, now, 0))
+    }
+}
+
+fn no_submit(rows: &[GovernanceOutput]) {
+    assert!(
+        !rows
+            .iter()
+            .any(|r| matches!(r, GovernanceOutput::Submit(_)))
+    );
+}
+
+#[test]
+fn rs04_p1_publisher_delayed_signer_and_restart_reconcile() {
+    let public = PublicInputs::fixture().unwrap();
+    let mut f = Fixture::new(&public, "p1-publisher-delay", 28);
+    let early = Facts::halted(64);
+    for (q, theta) in [(1, 63_000_000), (2, 63_250_000), (3, 63_500_000)] {
+        let facts = Facts {
+            d: if q < 3 { 1 } else { 2 },
+            ..early
+        };
+        no_submit(&f.observe(0, theta + 1_000, q, theta, facts));
+        no_submit(&f.observe(
+            1,
+            theta + 11_000,
+            q,
+            theta,
+            Facts {
+                publisher: None,
+                ..facts
+            },
+        ));
+    }
+    assert_eq!(
+        f.decision(1, 63_511_000)["wait"],
+        "PUBLISHER_PATH_NOT_READY"
+    );
+    assert_eq!(f.port.state.requests.active().unwrap().signatures.len(), 1);
+    assert_eq!(f.decision(0, 63_511_000)["solution"]["h_guard"], 5);
+    no_submit(&f.poll(64_501_000));
+    assert!(f.port.state.requests.active().is_none());
+    let late = Facts {
+        l1: 32,
+        ..Facts::halted(66)
+    };
+    for (q, theta) in [(4, 65_000_000), (5, 65_250_000), (6, 65_500_000)] {
+        no_submit(&f.observe(0, theta + 1_000, q, theta, late));
+        no_submit(&f.observe(
+            1,
+            theta + 11_000,
+            q,
+            theta,
+            Facts {
+                publisher: None,
+                ..late
+            },
+        ));
+    }
+    no_submit(&f.observe(1, 65_610_000, 6, 65_500_000, late));
+    let tx = f.check_release(65_610_000, 70);
+    no_submit(&f.observe(2, 65_631_000, 6, 65_500_000, late));
+    assert_eq!(f.port.state.requests.last_request_id, 2);
+    assert!(matches!(
+        f.port.state.requests.history[&1].stage,
+        Stage::Abandoned(_)
+    ));
+
+    let config = Config {
+        public: &public.config,
+        registry: &public.registry,
+        run_id: f.port.config.run_id,
+        config_hash: f.port.config.config_hash,
+        probe_origin_us: 0,
+        sequence_window_blocks: 28,
+    };
+    let domain = f.port.binding.domain;
+    let host = FixtureHost::start(&f.started, config.config_hash, &hex(&domain.authority));
+    f.port = Committee::open(config, domain, host, &f.started).unwrap();
+    let rows = f.poll(65_731_000);
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row,GovernanceOutput::Reconcile(x)
+        if x.tx_hash==tx.tx_hash && x.nonce==tx.nonce && x.raw_tx_ref==tx.raw_tx_ref))
+    );
+    no_submit(&rows);
+
+    let block = L1BlockRef {
+        height: 34,
+        hash: Hash32::new([34; 32]),
+    };
+    let receipt_ref = f.port.host.publish(
+        0,
+        "receipt-fixture",
+        json!({"block":block,"tx_hash":tx.tx_hash}),
+    );
+    for (tick, stage) in [
+        (68 * SEC, L1Stage::Included),
+        (69_500_000, L1Stage::Finalized),
+    ] {
+        let at = f.at(tick, tick);
+        no_submit(&f.call(
+            at,
+            GovernanceInput::Transaction(L1Transaction {
+                lane: L1Lane::Governance,
+                tx_hash: tx.tx_hash,
+                nonce: tx.nonce,
+                block,
+                timestamp_s: 68,
+                transaction_index: 0,
+                successful: true,
+                stage,
+                receipt_ref: receipt_ref.clone(),
+            }),
+        ));
+    }
+    no_submit(&f.poll(77 * SEC));
+    assert!(matches!(
+        f.port.state.requests.active().unwrap().stage,
+        Stage::Finalized(_)
+    ));
+    let position = L1Position {
+        block: 34,
+        tx: 0,
+        log: 1,
+    };
+    let replay = ReplayPosition {
+        key_us: 78 * SEC,
+        kind: ReplayKind::Resume,
+        index: ReplayIndex::L1(position),
+    };
+    let replay_ref = f.port.host.publish(0, "replay-fixture", &replay);
+    let at = f.at(78 * SEC, 78 * SEC);
+    no_submit(&f.call(
+        at,
+        GovernanceInput::ControlApplied {
+            position,
+            replay_ref,
+        },
+    ));
+    assert!(f.port.state.requests.active().is_none());
+}
+
+#[test]
+fn rs04_e3b_three_fresh_observations_and_b1_batch_bound() {
+    let public = PublicInputs::fixture().unwrap();
+    let mut f = Fixture::new(&public, "e3b", 28);
+    let e3 = Facts::halted(70);
+    for (i, theta) in [13_000_000, 16_000_000, 24_500_000].into_iter().enumerate() {
+        f.pair(
+            i as u64 + 1,
+            theta,
+            Facts {
+                d: 1,
+                halt: theta >= 24 * SEC,
+                publisher: None,
+                l1: theta / (2 * SEC) - 1,
+                ..e3
+            },
+        );
+        assert!(f.port.state.requests.active().is_none());
+    }
+    for (i, theta) in [
+        63_500_000, 65_000_000, 66_500_000, 68_000_000, 68_250_000, 68_500_000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.pair(i as u64 + 4, theta, e3);
+        if i < 5 {
+            assert!(f.port.state.requests.active().is_none());
+        }
+    }
+    f.check_release(68_511_000, 74);
+
+    let mut f = Fixture::new(&public, "b1-batch-bound", 28);
+    let b1 = Facts {
+        g: 2,
+        halt: false,
+        pending: None,
+        ..Facts::halted(66)
+    };
+    for (i, theta) in [
+        63_000_000, 63_250_000, 63_500_000, 64_000_000, 64_500_000, 65_000_000, 65_250_000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.pair(
+            i as u64 + 1,
+            theta,
+            Facts {
+                d: if i < 2 { 1 } else { 2 },
+                ..b1
+            },
+        );
+    }
+    let decision = f.decision(1, 65_261_000);
+    assert_eq!(decision["reason"]["kind"], "HASH_DIVERGENCE");
+    assert_eq!(decision["reason"]["height"], 2);
+    assert_eq!(decision["wait"], "BATCH_BOUND_UNKNOWN");
+    f.pair(
+        8,
+        65_500_000,
+        Facts {
+            l1: 32,
+            pending: Some(1),
+            ..b1
+        },
+    );
+    f.check_release(65_511_000, 70);
+}
+
+#[test]
+fn rs04_numeric_bounds_and_send_recheck() {
+    let public = PublicInputs::fixture().unwrap();
+    for (n, expected_guard) in [(28, 5), (64, 3)] {
+        let mut f = Fixture::new(&public, &format!("n{n}"), n);
+        let facts = Facts::halted(64);
+        for (q, theta) in [(1, 63_000_000), (2, 63_250_000), (3, 63_500_000)] {
+            f.pair(q, theta, facts);
+        }
+        assert_eq!(
+            f.decision(1, 63_511_000)["solution"]["d_max"],
+            expected_guard
+        );
+        no_submit(&f.poll(63_521_000));
+        no_submit(&f.observe(
+            1,
+            63_525_000,
+            3,
+            63_500_000,
+            Facts {
+                publisher: Some(false),
+                ..facts
+            },
+        ));
+        no_submit(&f.poll(63_531_000));
+        assert!(f.port.state.requests.active().is_none());
+        assert!(
+            matches!(&f.port.state.requests.history[&1].stage, Stage::Abandoned(reason) if reason == "SEND_GUARD_LOST")
+        );
+    }
+    for (name, facts, wait) in [
+        (
+            "guard-equality",
+            Facts {
+                g: 68,
+                ..Facts::halted(64)
+            },
+            "NO_TARGET_HEIGHT",
+        ),
+        (
+            "no-integer",
+            Facts {
+                max: 68,
+                ..Facts::halted(64)
+            },
+            "NO_TARGET_HEIGHT",
+        ),
+        (
+            "compatible-next",
+            Facts {
+                halt: false,
+                ..Facts::halted(64)
+            },
+            "NO_RESUME_REASON",
+        ),
+        (
+            "three-probes",
+            Facts {
+                probe_members: 3,
+                ..Facts::halted(64)
+            },
+            "NO_TARGET_REGION",
+        ),
+    ] {
+        let mut f = Fixture::new(&public, name, 28);
+        for (q, theta) in [(1, 63_000_000), (2, 63_250_000), (3, 63_500_000)] {
+            f.pair(q, theta, facts);
+        }
+        assert_eq!(f.decision(1, 63_511_000)["wait"], wait);
+        assert!(f.port.state.requests.active().is_none());
+    }
+}
+
+#[test]
+fn rs04_watermark_age_and_frozen_tip_boundaries() {
+    let public = PublicInputs::fixture().unwrap();
+    let mut f = Fixture::new(&public, "watermark", 28);
+    let facts = Facts {
+        uncertainty: 1_000,
+        publisher: None,
+        ..Facts::halted(64)
+    };
+    for (q, theta) in [(1, 62_012_000), (2, 62_262_000), (3, 62_512_000)] {
+        f.pair(q, theta, facts);
+    }
+    no_submit(&f.observe(0, 63_511_000, 3, 62_512_000, facts));
+    let decision = f.decision(0, 63_511_000);
+    assert_eq!(decision["ordering_age_us"], 1_000_000);
+    assert_eq!(decision["sorting"].as_array().unwrap().len(), 3);
+    let decision = f.decision(0, 63_511_001);
+    assert_eq!(decision["wait"], "ORDERING_STALE");
+    assert!(decision["sorting"].as_array().unwrap().is_empty());
+
+    let ready = Facts {
+        publisher: Some(true),
+        ..facts
+    };
+    f.pair(4, 63_750_000, ready);
+    no_submit(&f.observe(0, 63_800_000, 5, 63_750_000, ready));
+    assert_eq!(f.decision(0, 63_800_000)["wait"], "ORDERING_NOT_ADVANCING");
+    assert!(
+        f.decision(0, 63_800_000)["sorting"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(f.port.state.requests.active().is_none());
+}
