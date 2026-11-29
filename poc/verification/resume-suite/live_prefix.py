@@ -12,7 +12,8 @@ from authorization import independently_signed, request_slot, verify_releases
 from check import evidence_events
 from live_evidence import L1_KINDS, l1_delivery, original_observation
 from native_probe import load_old_oracles
-from replay import NATIVE, PROTO, WIRE, final_child, h3rs, public_inputs, replay_d
+from prefixes import hex_value
+from replay import NATIVE, PROTO, WIRE, compare_g_anchors, final_child, h3rs, positioned_g, public_inputs, replay_d
 from rules import DRIVER_READER, GState, Results, SIGNERS
 
 
@@ -309,7 +310,7 @@ def recovery_window(archive, rows, public, original, results, resume, cut, first
             value = decode(e.outcome.raw)
             observed[e.reader,value["last_height"]] = (e,value)
     compared = [{"height":resume.target+1,"g_seq":initial["g_seq"],"native_hash":state["native_hash"],
-                 "post_state_root":state["post_state_root"],"origin":block["origin"]}]
+                 "post_state_root":state["post_state_root"],"origin":block["origin"],"physical":block["physical"]}]
     parent, previous = block, state
     for h in range(resume.target+2,last_height+1):
         present = observed.get(("gfr_a",h))
@@ -347,11 +348,32 @@ def recovery_window(archive, rows, public, original, results, resume, cut, first
             raise ValueError(f"h{h} executed G row differs from actual authority archive")
         compared.append({"height":h,"g_seq":event.row["seq"],"native_hash":result["native_hash"],
                          "post_state_root":result["post_state_root"],"origin":current["origin"],
-                         "session":expected["session"],"region":expected["region"]})
+                         "session":expected["session"],"region":expected["region"],"physical":body_key})
         parent, previous = current,result
     by_seq = {event.row["seq"]: event for event in rows}
     for r in compared:
         h = r["height"]
+        _, desc, body, proof, _ = regional[r["physical"]]
+        for role in ("gfr_a", "gfr_b"):
+            match = observed.get((role,h))
+            if match is None:
+                continue
+            event, effect = match
+            q = effect["first_complete_q"]
+            arrived, frame = delivery[role].get(q, (event.row["seq"], None))
+            objects = set() if frame is None else {(tag,*parts[:-1]) for tag,*parts in frame["objects"]}
+            complete = (arrived < event.row["seq"] and event.position == (frame["key_us"],"espresso",(q,))
+                        and ("body",r["physical"],digest(body)) in objects
+                        and ("proof",r["physical"],digest(desc),digest(proof)) in objects)
+            state_refs = all(effect.get(key) is not None for key in ("native_hash","post_state_root"))
+            r[role] = {"commit_seq":event.row["seq"],"q":q,"original_publication_bound":complete,
+                       "named_state_available":state_refs}
+            if state_refs:
+                r[role]["same_state"] = all(hex_value(effect[k]) == r[k] for k in ("native_hash","post_state_root"))
+            if not complete or hex_value(effect["physical_hash"]) != r["physical"] or r[role].get("same_state") is False:
+                results.add(event, "FAIL", "prefix/named-g-window", "g", "named publication and executed G height",
+                            {k:r[k] for k in ("height","physical","native_hash","post_state_root")},
+                            r[role], event.outcome)
         for role in ("d_a","d_b"):
             state = results.d_frontiers.get(role)
             if state is None or h not in state.by_height:
@@ -467,6 +489,8 @@ def scan(archive, events, scenario, profile, materials, snapshot, helper):
                 ("committee_artifact","rs05-authority.json"),("genesis","runtime/genesis.bin"),
                 ("l1_bundle","rs05-l1-bundle.json"),("driver_trace","rs05-l1-driver-trace.json"))}
             replay_d(rows,results,reader,profile,materials,{"derivation_inputs":derivation})
+            positioned_g(rows,results,profile,reader)
+            compare_g_anchors(rows,results,reader)
             if releases:
                 from independent_codec import keccak256
 
@@ -545,10 +569,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle",type=Path,required=True)
     parser.add_argument("--snapshot-parent",type=Path,required=True)
+    parser.add_argument("--manifest-sha256")
     parser.add_argument("--final-helper",type=Path)
     parser.add_argument("--final-helper-sha256")
     args = parser.parse_args()
     source = args.bundle.resolve(strict=True)
+    archive = Archive(source)
     if args.snapshot_parent.resolve().is_relative_to(source):
         parser.error("snapshot would write into producer archive")
     original = source/"runtime/events.jsonl"
@@ -563,6 +589,18 @@ def main():
         parser.error("source has no complete row")
     prefix = data[:end]
     last = decode(prefix.splitlines()[-1])
+    sealed = None
+    if args.manifest_sha256:
+        manifest_blob = archive.read("manifest.json")
+        if manifest_blob.sha256 != args.manifest_sha256:
+            parser.error("sealed manifest SHA-256 differs")
+        manifest = decode(manifest_blob.raw)
+        events = archive.ref(manifest["events"])
+        if (events.relative != "runtime/events.jsonl" or events.raw != prefix
+                or manifest["run_id"] != last["run_id"] or manifest["last_tick_us"] != last["delivery"]["delivered_tick_us"]):
+            parser.error("complete-row cutoff does not match the sealed event stream")
+        sealed = {"manifest":ref(manifest_blob),"candidate_commit":manifest["candidate_commit"],
+                  "termination":manifest["termination"],"stop_reason":manifest.get("stop_reason")}
     snapshot = args.snapshot_parent/source.parents[1].name/source.parent.name/f"prefix-{last['seq']:09}"
     snapshot.mkdir(parents=True,exist_ok=False)
     event_file = snapshot/"events.jsonl"
@@ -572,12 +610,15 @@ def main():
     note = {"source":str(original),"snapshot_utc":datetime.now(timezone.utc).isoformat(),
             "complete_rows":prefix.count(b"\n"),"complete_prefix_bytes":end,"last":last,
             "incomplete_tail_bytes_excluded":len(data)-end,"sha256":digest(prefix)}
+    if sealed is not None:
+        note["seal"] = sealed
     (snapshot/"prefix.json").write_text(json.dumps(note,indent=2)+"\n",encoding="utf-8")
-    archive = Archive(source)
     scenario, profile, materials, _ = scenario_files(archive,ref(archive.read("cases/E2.json")))
     helper = (args.final_helper,args.final_helper_sha256) if args.final_helper else None
     report = scan(archive, Original(event_file,"runtime/events.jsonl",prefix,note["sha256"]),
                   scenario, profile, materials, snapshot, helper)
+    if sealed is not None:
+        report.update(scope="sealed EventRecord stream, scoped original replay", seal=sealed)
     path = snapshot/"review.json"
     path.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     print(path)
