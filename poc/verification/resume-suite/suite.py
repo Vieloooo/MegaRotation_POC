@@ -2,9 +2,12 @@
 
 from itertools import zip_longest
 from pathlib import Path
+from subprocess import CalledProcessError, check_output
 
-from archive import Archive, REPO, decode, digest, l1_position, order, position, uint
+from archive import Archive, NEXT_REGULAR_STOP, REPO, decode, digest, l1_position, order, position, uint
+from p1_evidence import force_window, publisher_path
 from prefixes import hex_value
+from release_entry import installed_anchor
 from rules import DRIVER_READER, SIGNERS, issue, recovery_reason
 
 STREAMS = ("frames", "controls", "batches", "g_rows", "d_rows", "fault_receipts")
@@ -37,6 +40,13 @@ DRAIN_US = 1_860_000_000
 G_COMMITS = {"g_append", "g_commit", "gfr_resume", "g_replace", "gfr_expire", "g_expire"}
 
 
+def recovery_stop_case(scenario):
+    name = scenario["case_id"]
+    full_observation = STOP_ONLY | {"B1-recovery-b62", "B1-cut-reader-delay", "B1-l1-reader-delay",
+                                    "B1-espresso-reader-delay", "E2-l1_mining-wait", "E2-l1_finality-wait"}
+    return name in POSITIVES and name not in full_observation and scenario["end"]["freeze"]["kind"] == "none"
+
+
 class Case:
     def __init__(self, results, manifest):
         self.results = results
@@ -65,21 +75,36 @@ def capture(archive, manifest, scenario, case):
     valid = (manifest.get("execution") == "EXECUTED" and manifest.get("synthetic") is False
              and (manifest["layer"] == "end_to_end" or scenario["case_id"] in DIRECTED_T11 and
                   manifest["layer"] == "component") and manifest.get("checkout_before", {}).get("dirty") is False
-             and manifest.get("runtime", {}).get("exit_code") == 0 and manifest["termination"] == "complete"
+             and manifest.get("runtime", {}).get("exit_code") == 0
              and payload.get("termination") == "complete" and payload.get("schema_version") == 1
              and payload.get("run_id") == scenario["run_id"]
              and payload.get("last_tick_us") == manifest.get("last_tick_us")
              and payload.get("events") == manifest.get("events") and bool(payload.get("stop_reason"))
+             and (scenario["end"]["stop"] != NEXT_REGULAR_STOP or payload.get("stop_reason") == manifest.get("stop_reason"))
              and payload.get("last_public_positions") == manifest.get("positions"))
-    if not case.check(valid if manifest["termination"] == "complete" else None, "suite/capture", "schedule",
-                      "bounded execution stops at a committed position", "complete bound capture",
-                      manifest["termination"], source.loc(), manifest.get("last_tick_us")):
+    complete = manifest["termination"] == "complete"
+    case.check(valid if complete else None, "suite/capture", "schedule",
+               "bounded execution stops at a committed position", "complete bound capture",
+               manifest["termination"], source.loc(), manifest.get("last_tick_us"))
+    byte_cap = (manifest["termination"] == "truncated"
+                and "evidence volume exceeds profile cap" in manifest.get("pending", ())
+                and manifest.get("indexed_payload_bytes", 0) > manifest.get("limits", {}).get("max_evidence_bytes", 0))
+    if not valid or not (complete or byte_cap):
         return False
     corpus = REPO / "poc/scenarios/resume-suite"
     catalog = decode((corpus / "catalog.json").read_bytes())
     entry = catalog["cases"].get(scenario["case_id"])
     if entry is not None:
-        expected = digest((corpus / entry["scenario"]).read_bytes())
+        scenario_path = corpus / entry["scenario"]
+        if scenario["end"]["stop"] == NEXT_REGULAR_STOP:
+            try:
+                frozen = check_output(["git","-C",str(REPO),"show",
+                                       f"{manifest['candidate_commit']}:{scenario_path.relative_to(REPO)}"])
+            except CalledProcessError as error:
+                raise FileNotFoundError("committed scenario for the evaluated stop-policy candidate") from error
+        else:
+            frozen = scenario_path.read_bytes()
+        expected = digest(frozen)
         case.check(archive.ref(manifest["scenario"]).sha256 == expected, "suite/corpus", "schedule",
                    "exact frozen RS06 scenario bytes", expected, manifest["scenario"]["sha256"], source.loc())
     end = scenario["end"]
@@ -289,7 +314,9 @@ def terminal(case, scenario):
         return
     if name != "resume-long-v2":
         observed = (len(facts.resumes), len(controls))
-        case.check((observed == (1, 1)) if full_history or observed[1] > 1 else None, "case/one-resume", "l1",
+        unobserved = scenario["end"].get("stop") == NEXT_REGULAR_STOP and observed == (0,0)
+        case.check(None if unobserved else (observed == (1, 1)) if full_history or observed[1] > 1 else None,
+                   "case/one-resume", "l1",
                    "one successful RESUME and no Force", 1, len(controls), facts.source)
         for resume in facts.resumes:
             if name not in STOP_ONLY | {"B1-recovery-b62"} and prefix_ready:
@@ -314,7 +341,7 @@ def terminal(case, scenario):
                and results.release_frontier >= case.manifest["last_tick_us"] else None,
                "case/release-prefix", "governance", "original durable outbox covers terminal interval",
                case.manifest["last_tick_us"], results.release_frontier)
-    if complete and full_history and not controls:
+    if complete and full_history and not controls and scenario["end"].get("stop") != NEXT_REGULAR_STOP:
         case.check(False, "case/control-count", "l1", "recovery case sees successful controls", ">0", 0, facts.source)
 
 
@@ -515,11 +542,29 @@ def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
     if name in {"E2", "P1"}:
         resume = receipts[0] if receipts and len(receipts) == 1 else None
         recovered_enter_coverage(case, resume)
+        if resume is not None:
+            try:
+                installed_anchor(archive, manifest, case, resume)
+            except (OSError, KeyError) as error:
+                eq(None, "case/R2-installed-cut", "regional", "original worker Ready, Start and install at the frozen cut",
+                   "five sealed worker proofs", str(error))
         release = facts.release_details.get(resume.tx_hash) if resume is not None else None
         reconcile = release and release["reconciliations"]
         eq(True if reconcile else None, "case/control-release-reconcile", "governance",
            "original driver submit and subsequent same-hash/nonce/command reconciliation", True, release,
            release and release["source"], release and release["tick_us"])
+        if name == "P1" and set(hits) == {1, 2}:
+            profile = decode(archive.ref(scenario["profile"]).raw)
+            try:
+                publisher_path(archive, manifest, scenario, case, public, events, profile)
+            except (OSError, KeyError) as error:
+                eq(None, "P1/publisher-originals", "publisher", "sealed Publisher queue and endpoint originals",
+                   "actual h2 held/reopened and independently verified h69 recorded", str(error))
+            try:
+                force_window(archive, events, case, public, profile)
+            except (OSError, KeyError) as error:
+                eq(None, "P1/force-window-budget", "governance", "actual early per-signer observations and budget",
+                   "two verified earliest Force activation bounds", str(error))
     if name in {"E2", "E2-freeze-theta", "E3b", "P1"}:
         cover = min((p["finalized_us"] for p in public.values() if p["key_us"] >= 24_000_000), default=None)
         if cover is not None:

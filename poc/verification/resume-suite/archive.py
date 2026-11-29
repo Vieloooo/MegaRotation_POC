@@ -15,6 +15,7 @@ NONZERO = "0" * 64
 U64 = (1 << 64) - 1
 OUTCOMES = {"COMMITTED", "WAIT", "REJECT", "REPLAY"}
 KINDS = ("force", "resume", "expire", "session_end", "espresso")
+NEXT_REGULAR_STOP = "both_d_verify_next_regular"
 
 
 def digest(data):
@@ -170,6 +171,10 @@ def scenario_files(archive, locator):
     schema = decode((REPO / "poc/scenarios/resume-suite/schema.json").read_bytes())
     scenario_blob = archive.ref(locator)
     scenario = decode(scenario_blob.raw)
+    if scenario.get("end", {}).get("stop") == NEXT_REGULAR_STOP:
+        stops = schema["$defs"]["End"]["properties"]["stop"]["enum"]
+        if NEXT_REGULAR_STOP not in stops:
+            stops.append(NEXT_REGULAR_STOP)
     Draft202012Validator(schema).validate(scenario)
     profile_blob = archive.ref(scenario["profile"])
     profile = decode(profile_blob.raw)

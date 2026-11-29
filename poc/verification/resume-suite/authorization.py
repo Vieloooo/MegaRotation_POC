@@ -428,7 +428,7 @@ def verify_releases(events, results, archive, publications, profile, materials, 
     submissions = {}
     keys = None
     prior_slot = None
-    observed = set()
+    observation_refs = set()
     for event in events:
         if event.row["outcome"] != "COMMITTED" or event.raw is None:
             continue
@@ -457,11 +457,11 @@ def verify_releases(events, results, archive, publications, profile, materials, 
                 if observation is not None:
                     original = observation["delivered_event"]
                     identity = original["raw_ref"]["sha256"]
-                    if original.get("source") == "live-signer" and identity not in observed:
+                    if original.get("source") == "live-signer" and identity not in observation_refs:
                         (reader, _), material = original_observation(archive, observation, event)
                         for _, receipt in material:
                             delivered[reader].setdefault(receipt.raw.sha256, receipt)
-                        observed.add(identity)
+                        observation_refs.add(identity)
                 if record.get("kind") == "signature":
                     birth = record["delivery"]["delivered_tick_us"]
                     if not uint(birth) or birth != event.row["delivery"]["produced_tick_us"]:
@@ -498,9 +498,9 @@ def verify_releases(events, results, archive, publications, profile, materials, 
                 key = "0x" + hex_value(decode(event.raw.raw)["tx_hash"])
                 if key not in submissions:
                     raise FileNotFoundError("original release and driver submit for reconciliation")
-                observed, original, command, reply, previous = submissions[key]
-                current = reconcile_submission(archive, event, observed, original, command, reply, previous)
-                submissions[key] = observed, original, command, reply, current
+                release_event, original_release, command, reply, previous = submissions[key]
+                current = reconcile_submission(archive, event, release_event, original_release, command, reply, previous)
+                submissions[key] = release_event, original_release, command, reply, current
                 results.release_details[key]["reconciliations"].append({
                     "seq":event.row["seq"], "tick_us":event.tick, "command_id":command["id"],
                     "source":event.raw.loc(), "status":current["status"],
