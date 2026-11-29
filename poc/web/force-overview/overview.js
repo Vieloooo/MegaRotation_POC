@@ -6,7 +6,8 @@ const names = {
   "K2-pause": ["K2 · 暂停对照", "在首次受控 Grant 前暂停墙钟 650 ms。"],
   K3: ["K3 · Force 在途时常规交接", "对照发送控制与实际生效的位置，查看激活时采用的实体锚。"],
   K4: ["K4 · 预算用尽后停止", "查看目标掉线后的职责与公共 HALT；恢复心跳后继续观察至 46 秒。"],
-  long: ["长测 · 暂停处的轨迹", "固定种子 20261128。这里只展示用户暂停前已记录的事件。"]
+  long: ["长测 · 暂停处的轨迹", "固定种子 20261128。这里只展示用户暂停前已记录的事件。"],
+  timed: ["长测 · 一小时效率试验", "固定种子 20261128。时间轴取自本次实际保留的完整事件行。"]
 };
 const region = i => ["A", "B", "C"][i] ?? "未知";
 const seconds = t => (t / 1000000).toFixed(6).replace(/\.?0+$/, "") || "0";
@@ -44,7 +45,7 @@ function evidenceLink(text, path) {
     return ref;
   }
   const a = element("a", text);
-  a.href = "../../../" + path;
+  a.href = (forceOverview.evidenceBase || "../../../") + path;
   a.target = "_blank";
   a.rel = "noopener";
   return a;
@@ -129,8 +130,14 @@ function select(name) {
   $("name").textContent=names[run.name][0];
   $("summary").textContent=names[run.name][1]+(run.name==="K2-pause"?" 独立配对判定 "+forceOverview.pair+"。":"");
   $("status").textContent=run.verdict==="USER_PAUSED"?"用户暂停 · 未整场验收":"独立判定 "+run.verdict;
-  $("status").classList.toggle("paused",run.verdict==="USER_PAUSED");
-  $("detail").hidden=run.verdict==="USER_PAUSED";
+  if(run.name==="timed"){
+    const virtual=run.end/1000000;
+    const ratio=virtual>0 ? "，平均每推进 1 个虚拟秒用 "+(forceOverview.elapsed/virtual).toFixed(2)+" 个墙钟秒" : "";
+    $("summary").textContent+=" 实际运行 "+Number(forceOverview.elapsed).toFixed(1)+" 墙钟秒，推进 "+seconds(run.end)+" 虚拟秒"+ratio+"。";
+    $("status").textContent=run.verdict==="WALL_TIME_LIMIT"?"已达墙钟限时 · 前缀回放":"运行结束 · "+run.verdict;
+  }
+  $("status").classList.toggle("paused",!run.gate);
+  $("detail").hidden=!run.gate;
   $("detail").href="details.html?case="+encodeURIComponent(run.name);
   for(const btn of $("cases").children)btn.setAttribute("aria-pressed",String(btn.dataset.name===run.name));
   $("time").max=run.end;
@@ -142,7 +149,7 @@ function select(name) {
   showEvents(); setTime(run.end);
 }
 for (const item of forceOverview.cases) {
-  const btn=element("button",item.name==="long"?"长测前缀":item.name==="K2-pause"?"K2 暂停对照":item.name);
+  const btn=element("button",item.name==="timed"?"一小时实测":item.name==="long"?"长测前缀":item.name==="K2-pause"?"K2 暂停对照":item.name);
   btn.dataset.name=item.name;
   btn.onclick=()=>{location.hash=item.name; select(item.name);};
   $("cases").append(btn);

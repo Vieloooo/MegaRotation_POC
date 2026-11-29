@@ -1,6 +1,7 @@
 """Project the accepted Force suite and its operator-stopped long-run prefix."""
 import hashlib
 import json
+import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -54,6 +55,13 @@ def project(name, archive, gates, candidate, binary):
         verify(trace_path, meta["streams"]["trace"]["sha256"])
         verdict = gate["bounded_verdict"]
 
+    return dict(name=name, verdict=verdict, **trace_projection(folder, meta["run_id"]),
+                source=str(folder.relative_to(ROOT)),
+                gate=None if paused else str((gates / (name+".json")).relative_to(ROOT)))
+
+
+def trace_projection(folder, run_id, partial=False):
+    trace_path = folder / "runtime/controlled-trace.jsonl"
     selected = {"GAccepted", "DeliveryEvent", "FaultBatchCommitted",
                 "GfrReplayRecord", "PublicHalt", "FrozenPrefix"}
     series = {"G": [], "d-a": [], "d-b": []}
@@ -61,7 +69,11 @@ def project(name, archive, gates, candidate, binary):
     last = None
     with trace_path.open("rb") as trace:
         for line in trace:
+            if partial and not line.endswith(b"\n"):
+                break
             row = json.loads(line)
+            if row["run_id"] != run_id:
+                raise ValueError("Unexpected trace run ID")
             last = row
             kind = row["kind"]
             if kind not in selected:
@@ -88,7 +100,7 @@ def project(name, archive, gates, candidate, binary):
                                        plan["window"], event["position"]["key_us"]])
             elif kind == "FaultBatchCommitted":
                 batch = read(folder / f"runtime/fault-receipts/{detail['receipt_seq']:08}.json")
-                if batch["run_id"] != meta["run_id"] or batch["batch"]["batch_id"] != detail["batch_id"]:
+                if batch["run_id"] != run_id or batch["batch"]["batch_id"] != detail["batch_id"]:
                     raise ValueError(f"Wrong fault receipt: {seq}")
                 events.append([tick, seq, "fault", batch["batch"]["operations"]])
             elif kind == "FrozenPrefix":
@@ -97,9 +109,29 @@ def project(name, archive, gates, candidate, binary):
                 events.append([tick, seq, "halt"])
     if not last:
         raise ValueError("Missing trace")
-    return dict(name=name, verdict=verdict, events=events, series=series,
-                end=last["delivered_us"], seq=last["seq"],
-                source=str(folder.relative_to(ROOT)), gate=None if paused else str((gates / (name+".json")).relative_to(ROOT)))
+    return dict(events=events, series=series, end=last["delivered_us"], seq=last["seq"])
+
+
+def render_timed_run(folder, result):
+    meta = read(folder / "manifest.json")
+    verify(folder / "manifest.json", (folder / "manifest.sha256").read_text().split()[0])
+    if meta["requested_candidate"] != result["candidate"] or meta["binary"]["actual_sha256"] != result["binary_sha256"]:
+        raise ValueError("Timed run binding mismatch")
+    case = dict(name="timed", verdict=result["outcome"], gate=None,
+                source=str(folder.relative_to(ROOT)), **trace_projection(folder, meta["run_id"], partial=True))
+    data = dict(candidate=result["candidate"], cases=[case], elapsed=result["elapsed_s"],
+                evidenceBase=os.path.relpath(ROOT, folder) + "/")
+    js = "const forceOverview = " + json.dumps(data, ensure_ascii=True).replace("<", "\\u003c") + ";\n"
+    page = (HERE / "index.html").read_text().replace(
+        '<link rel="stylesheet" href="overview.css">', "<style>" + (HERE/"overview.css").read_text() + "</style>"
+    ).replace('<script src="data.js" defer></script><script src="overview.js" defer></script>', "").replace(
+        'href="../index.html"', 'href="' + os.path.relpath(HERE.parent / "index.html", folder) + '"'
+    ).replace("</body>", "<script>" + js + (HERE / "overview.js").read_text() + "</script></body>")
+    output = folder / "replay.html"
+    staging = output.with_suffix(".html.tmp")
+    staging.write_text(page)
+    staging.replace(output)
+    return case
 
 
 def main():
