@@ -151,11 +151,23 @@ pub(super) fn solve(
     t_l_min_us: u64,
     t_l_max_us: u64,
 ) -> Option<Solution> {
+    solve_with_window(config, announcement_us, heads, t_l_min_us, t_l_max_us, 4)
+}
+
+pub(super) fn solve_with_window(
+    config: &PublicConfig,
+    announcement_us: u64,
+    heads: Heads,
+    t_l_min_us: u64,
+    t_l_max_us: u64,
+    sequence_window_blocks: u64,
+) -> Option<Solution> {
     let l1_genesis = config.l1_genesis_timestamp_us;
     let l2_genesis = config.genesis.timestamp_us;
     let h0 = config.genesis.block.height;
     if config.l2_slot_us == 0
         || config.l1_block_us == 0
+        || sequence_window_blocks == 0
         || t_l_min_us > t_l_max_us
         || t_l_min_us.checked_sub(l1_genesis)? % config.l1_block_us != 0
         || t_l_max_us.checked_sub(l1_genesis)? % config.l1_block_us != 0
@@ -172,7 +184,7 @@ pub(super) fn solve(
     let b_hi = t_l_max_us
         .checked_sub(l1_genesis)?
         .checked_div(config.l1_block_us)?;
-    let e_hi = b_hi.checked_add(1)?.saturating_sub(4);
+    let e_hi = b_hi.checked_add(1)?.saturating_sub(sequence_window_blocks);
     let h_time = ceil(l1_genesis.checked_add(e_hi.checked_mul(config.l1_block_us)?)?)?;
     let extra_origin = e_hi.saturating_sub(heads.origin).checked_add(1)?;
     let inbox_max = heads.inbox.max(heads.pending_batch_through);

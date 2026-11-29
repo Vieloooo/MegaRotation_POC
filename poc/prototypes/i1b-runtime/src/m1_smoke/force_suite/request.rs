@@ -17,11 +17,11 @@ pub(crate) struct Intent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Payload {
+pub(crate) struct Payload<I = Intent> {
     pub request_id: u64,
     pub control_seq: u64,
     #[serde(flatten)]
-    pub intent: Intent,
+    pub intent: I,
 }
 
 /// EIP-712 signature after recovering and checking the configured member through
@@ -85,8 +85,8 @@ pub(crate) enum Stage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Proposal {
-    pub payload: Payload,
+pub(crate) struct Proposal<I = Intent> {
+    pub payload: Payload<I>,
     pub digest: Hash32,
     pub proposed_us: u64,
     pub proposer: u8,
@@ -97,7 +97,7 @@ pub(crate) struct Proposal {
     pub released: bool,
 }
 
-impl Proposal {
+impl<I> Proposal<I> {
     pub fn expired(&self, now_us: u64) -> bool {
         now_us
             .checked_sub(self.proposed_us)
@@ -170,16 +170,28 @@ impl Proposal {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Requests {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Requests<I = Intent> {
     pub active: Option<u64>,
-    pub history: BTreeMap<u64, Proposal>,
+    pub history: BTreeMap<u64, Proposal<I>>,
     pub last_request_id: u64,
     pub last_control_seq: u64,
     pub stopped: bool,
 }
 
-impl Requests {
+impl<I> Default for Requests<I> {
+    fn default() -> Self {
+        Self {
+            active: None,
+            history: BTreeMap::new(),
+            last_request_id: 0,
+            last_control_seq: 0,
+            stopped: false,
+        }
+    }
+}
+
+impl<I> Requests<I> {
     pub fn validate(&self) -> Result<(), &'static str> {
         let invalid = self.history.iter().any(|(id, row)| {
             let open = matches!(
@@ -213,7 +225,7 @@ impl Requests {
         Ok(())
     }
 
-    pub fn next(&self, intent: Intent, on_chain_id: u64, on_chain_seq: u64) -> Option<Payload> {
+    pub fn next(&self, intent: I, on_chain_id: u64, on_chain_seq: u64) -> Option<Payload<I>> {
         if self.active.is_some() || self.stopped {
             return None;
         }
@@ -224,13 +236,14 @@ impl Requests {
         })
     }
 
-    pub fn propose(&mut self, payload: Payload, digest: Hash32, proposed_us: u64, proposer: u8) {
+    pub fn propose(&mut self, payload: Payload<I>, digest: Hash32, proposed_us: u64, proposer: u8) {
         debug_assert!(self.active.is_none() && !self.stopped);
-        self.last_request_id = payload.request_id;
+        let request_id = payload.request_id;
+        self.last_request_id = request_id;
         self.last_control_seq = payload.control_seq;
-        self.active = Some(payload.request_id);
+        self.active = Some(request_id);
         self.history.insert(
-            payload.request_id,
+            request_id,
             Proposal {
                 payload,
                 digest,
@@ -255,11 +268,11 @@ impl Requests {
         Ok(())
     }
 
-    pub fn active(&self) -> Option<&Proposal> {
+    pub fn active(&self) -> Option<&Proposal<I>> {
         self.history.get(&self.active?)
     }
 
-    pub fn active_mut(&mut self) -> Option<&mut Proposal> {
+    pub fn active_mut(&mut self) -> Option<&mut Proposal<I>> {
         self.history.get_mut(&self.active?)
     }
 
@@ -322,10 +335,11 @@ impl Requests {
         Ok(())
     }
 
-    pub fn resolve(
+    pub fn resolve_kind(
         &mut self,
         id: u64,
         position: ReplayPosition,
+        kind: ReplayKind,
         applied: bool,
     ) -> Result<(), &'static str> {
         let proposal = self.history.get_mut(&id).ok_or("MISSING_REQUEST")?;
@@ -348,7 +362,7 @@ impl Requests {
             return Err("WRONG_CONTROL_POSITION");
         };
         if self.active != Some(id)
-            || position.kind != ReplayKind::Force
+            || position.kind != kind
             || position.key_us != inclusion.act_us().ok_or("WRONG_CONTROL_POSITION")?
             || inclusion.control != Some(actual)
         {
@@ -357,5 +371,16 @@ impl Requests {
         proposal.stage = terminal;
         self.active = None;
         Ok(())
+    }
+}
+
+impl Requests {
+    pub fn resolve(
+        &mut self,
+        id: u64,
+        position: ReplayPosition,
+        applied: bool,
+    ) -> Result<(), &'static str> {
+        self.resolve_kind(id, position, ReplayKind::Force, applied)
     }
 }
