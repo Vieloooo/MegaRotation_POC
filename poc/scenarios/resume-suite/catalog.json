@@ -4,6 +4,10 @@
     "path": "materials/genesis.bin",
     "sha256": "be5327cff04fb42ddda75d5cba0994cc8669dbac1b5474675db3f39467fad925"
   },
+  "public_config_projection": {
+    "path": "materials/public-config.projection.json",
+    "sha256": "11d520603bd026f2cd5ebeb7e99268deaa8b4d30e5dc7f7592fa90331bd07874"
+  },
   "budgets_us": {
     "n28_first_slot_to_g": 2000000,
     "n28_g_to_inbox": 6000000,

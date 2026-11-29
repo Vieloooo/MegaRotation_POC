@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "status": "PROPOSED_FOR_INTEGRATION",
+  "cases": {
+    "E3b": {
+      "preconditions": ["h1 已入 G，h2 无早于截止的完整在途结果"],
+      "select": {"role": "espresso", "during": "short_reopen_windows"},
+      "external_action": {"kind": "heartbeat_only", "finalized_per_window": 1},
+      "receipt": "逐窗口原始 finalized q/θ/内容及完整结果公开位置"
+    },
+    "E3b-reconcile": {
+      "inherit": "E3b",
+      "select": {"role": "governance", "after": "first_resume_tx_released"},
+      "external_action": {"kind": "pause_espresso_finalized_until_tick", "tick_us": 82000000},
+      "receipt": "原请求、释放位置、pending、真实收录及恢复水位"
+    },
+    "E2-late-control": {
+      "compare_to": "E2",
+      "select": {"role": "l1", "lane": "governance", "object": "first_released_resume_raw_tx"},
+      "external_action": {"kind": "defer_only_selected_intent", "through_block": 32},
+      "receipt": "同 payload/raw tx/hash/nonce；本臂首个可收录块 b33"
+    },
+    "B1-late-control": {
+      "compare_to": "B1",
+      "select": {"role": "l1", "lane": "governance", "object": "first_released_resume_raw_tx"},
+      "external_action": {"kind": "defer_only_selected_intent", "through_block": 33},
+      "receipt": "同 payload/raw tx/hash/nonce；本臂首个可收录块 b34"
+    },
+    "B1-recovery-b60": {
+      "compare_to": "B1",
+      "select": {"role": "l1", "lane": "batch", "object": "first_batch_starting_at_actual_resume_target_plus_one"},
+      "external_action": {"kind": "defer_only_selected_intent", "through_block": 59},
+      "receipt": "原批及实际 b60，h70/b33 共同起点"
+    },
+    "B1-recovery-b61": {
+      "compare_to": "B1",
+      "select": {"role": "l1", "lane": "batch", "object": "first_batch_starting_at_actual_resume_target_plus_one"},
+      "external_action": {"kind": "defer_only_selected_intent", "through_block": 60},
+      "receipt": "原批及实际 b61，D 先处理整块收据再判断缺批"
+    },
+    "B1-recovery-b62": {
+      "compare_to": "B1",
+      "select": {"role": "l1", "lane": "batch", "object": "first_batch_starting_at_actual_resume_target_plus_one"},
+      "external_action": {"kind": "defer_only_selected_intent", "through_block": 61},
+      "receipt": "原批及实际 b62，独立核对 b61 末已确定 D[h71]"
+    },
+    "B1-cut-reader-delay": {
+      "select": {"role": "gfr_b", "stream": "cut", "object": "first_actual_resume_cut"},
+      "external_action": {"kind": "delivery_withhold_until_tick", "tick_us": 77200000},
+      "receipt": "真实 block/tx/log、A/B 分别实收和应用"
+    },
+    "B1-espresso-reader-delay": {
+      "select": {"role": "gfr_b", "stream": "espresso", "object": "first_watermark_covering_actual_act"},
+      "external_action": {"kind": "delivery_withhold_until_tick", "tick_us": 77200000},
+      "receipt": "真实键、连续覆盖、A/B 分别实收和应用"
+    },
+    "DA-reader-wait": {
+      "select": {"role": ["d_a", "d_b", "signer0", "signer1", "signer2"], "stream": "da", "object": "accepted_batch_covering_h2"},
+      "external_action": {"kind": "delivery_withhold_until_tick", "tick_us": 64000000},
+      "receipt": "有效 b7 收据的实际承诺，D 的 WAIT 位置及原对象恢复"
+    }
+  }
+}

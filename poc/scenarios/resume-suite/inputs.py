@@ -66,22 +66,25 @@ def validate_profile(profile, materials):
         "public_reader_delivery_us": profile["reader_delays_us"]["gfr"],
         "delivery_reader_delivery_us": profile["reader_delays_us"]["d"],
         "signer_reader_delivery_us": profile["reader_delays_us"]["signer"],
-        "espresso_heartbeat_us": 250_000, "espresso_finalize_us": 1_000, "probe_close_us": 300_000,
+        "region_link_us": 4_000, "publisher_link_us": 5_000,
+        "espresso_heartbeat_us": 250_000, "espresso_finalize_us": 1_000,
+        "probe_round_us": 1_000_000, "probe_response_us": 10_000, "probe_close_us": 300_000,
         "governance_poll_us": 100_000, "l1_finality_us": 1_500_000,
     }
     if any(force.json_bytes(clock.get(key)) != force.json_bytes(value) for key, value in expected_clock.items()):
         raise InputError("clock/link parameters disagree with frozen profile")
     workload = parse_json(materials["workload"], "workload")
-    if (workload["rule"], workload["seed"], workload["payer"], workload["payee"]) != (
-        "p0-transfer-1-plus-seed-plus-height-mod-3-v1", 42, 1, 2
-    ) or type(workload["initial_balance"]) is not int or workload["initial_balance"] < 3 * len(deposits):
+    if (workload["rule"] != "p0-transfer-1-plus-seed-plus-height-mod-3-v1"
+            or any(type(workload[key]) is not int or workload[key] != value for key, value in (
+                ("seed", 42), ("payer", 1), ("payee", 2)
+            )) or type(workload["initial_balance"]) is not int or workload["initial_balance"] < 3 * len(deposits)):
         raise InputError("workload lacks the frozen transfer rule or funded payer")
     policy = parse_json(materials["policy_history"], "policy_history")
-    if policy != {
+    if force.json_bytes(policy) != force.json_bytes({
         "format": "resume-genesis-policy-v1",
         "initial": {"branch": 0, "administrative_mask": 7, "enabled_mask": 7, "order": [0, 1, 2], "floor": 3},
         "resume_region_order": [2, 0, 1],
-    }:
+    }):
         raise InputError("wrong initial or recovery policy")
 
 
