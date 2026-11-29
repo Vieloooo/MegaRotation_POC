@@ -160,3 +160,6 @@ fn check_json_body(bytes: &[u8]) -> Result<(), CodecError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod real_inputs;
