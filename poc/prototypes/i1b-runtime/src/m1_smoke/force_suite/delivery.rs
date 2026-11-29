@@ -9,7 +9,7 @@ use batch_services::{
     crypto::{BatchWire, SigningKey, hex},
     da::DaStore,
     frame::commitment,
-    source::{BatchSource, SourceQuery},
+    source::SourceQuery,
     transaction::{LegacyTerms, PreparedTransaction},
 };
 use l1_adapter::{Config, Outcome as L1Outcome, Reply};
@@ -108,9 +108,7 @@ impl BatcherRole {
     ) -> Result<BatchJob, ReadError> {
         match self {
             Self::Local(batcher) => batcher.retire_stale(cmd, job, cursor),
-            Self::Child(batcher) => {
-                batcher.job_step(cmd, "retire", json!({"job":job,"cursor":cursor}))
-            }
+            Self::Child(batcher) => batcher.retire_stale(cmd, job, cursor),
         }
     }
 
@@ -122,12 +120,18 @@ impl BatcherRole {
         query: &SourceQuery<'_>,
     ) -> Result<BatchJob, ReadError> {
         match self {
-            Self::Local(batcher) =>
-                batcher.build(cmd, cursor, cursor.cursor(), query.gpos, query.first, query.last, range),
-            Self::Child(batcher) => batcher.job_step(cmd, "build", json!({
-                "cursor":cursor,"snapshot":range.checked_snapshot(query)?,"anchor":range.resume_anchor(query),
-                "first":query.first,"last":query.last,
-            })),
+            Self::Local(batcher) => batcher.build(
+                cmd,
+                cursor,
+                cursor.cursor(),
+                query.gpos,
+                query.first,
+                query.last,
+                range,
+            ),
+            Self::Child(batcher) => {
+                batcher.build(cmd, cursor, range, query.gpos, query.first, query.last)
+            }
         }
     }
 
@@ -140,11 +144,7 @@ impl BatcherRole {
     ) -> Result<BatchJob, ReadError> {
         match self {
             Self::Local(batcher) => batcher.record_da(cmd, job, d, certificate),
-            Self::Child(batcher) => batcher.job_step(
-                cmd,
-                "da",
-                json!({"job":job,"commitment":d,"certificate":certificate}),
-            ),
+            Self::Child(batcher) => batcher.record_da(cmd, job, d, certificate),
         }
     }
 
@@ -156,9 +156,7 @@ impl BatcherRole {
     ) -> Result<BatchJob, ReadError> {
         match self {
             Self::Local(batcher) => batcher.record_certified(cmd, job, batch),
-            Self::Child(batcher) => {
-                batcher.job_step(cmd, "certified", json!({"job":job,"batch":batch}))
-            }
+            Self::Child(batcher) => batcher.record_certified(cmd, job, batch),
         }
     }
 
@@ -170,12 +168,7 @@ impl BatcherRole {
     ) -> Result<PreparedTransaction, ReadError> {
         match self {
             Self::Local(batcher) => batcher.prepare_transaction(cmd, id, terms),
-            Self::Child(batcher) => {
-                let (job, tx): (BatchJob, PreparedTransaction) =
-                    batcher.request(cmd, "prepare", json!({"job":id,"terms":terms}))?;
-                batcher.remember(job);
-                Ok(tx)
-            }
+            Self::Child(batcher) => batcher.prepare_transaction(cmd, id, terms),
         }
     }
 
@@ -203,12 +196,7 @@ impl BatcherRole {
     ) -> Result<JobTerminal, ReadError> {
         match self {
             Self::Local(batcher) => batcher.reconcile(cmd, id, prefix),
-            Self::Child(batcher) => {
-                let (job, terminal): (BatchJob, JobTerminal) =
-                    batcher.request(cmd, "reconcile", json!({"job":id,"blocks":prefix}))?;
-                batcher.remember(job);
-                Ok(terminal)
-            }
+            Self::Child(batcher) => batcher.reconcile(cmd, id, prefix),
         }
     }
 }

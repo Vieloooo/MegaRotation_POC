@@ -140,7 +140,87 @@ impl Client {
         self.jobs.get(&id)
     }
 
-    pub fn request<T: serde::de::DeserializeOwned>(
+    pub fn build(
+        &mut self,
+        seq: u64,
+        cursor: &CurrentCursor,
+        source: &dyn BatchSource,
+        gpos: &[u8],
+        first: u64,
+        last: u64,
+    ) -> Result<BatchJob, ReadError> {
+        let query = SourceQuery {
+            gpos,
+            first,
+            last,
+            cursor_written_at: cursor.written_at(),
+            required_resume: cursor.latest_resume(),
+        };
+        self.job_step(
+            seq,
+            "build",
+            json!({
+                "cursor":cursor,"snapshot":source.checked_snapshot(&query)?,
+                "anchor":source.resume_anchor(&query),"first":first,"last":last,
+            }),
+        )
+    }
+
+    pub fn record_da(
+        &mut self,
+        seq: u64,
+        job: Hash32,
+        commitment: Hash32,
+        certificate: &[u8],
+    ) -> Result<BatchJob, ReadError> {
+        self.job_step(
+            seq,
+            "da",
+            json!({"job":job,"commitment":commitment,"certificate":certificate}),
+        )
+    }
+
+    pub fn record_certified(
+        &mut self,
+        seq: u64,
+        job: Hash32,
+        batch: &BatchWire,
+    ) -> Result<BatchJob, ReadError> {
+        self.job_step(seq, "certified", json!({"job":job,"batch":batch}))
+    }
+
+    pub fn prepare_transaction(
+        &mut self,
+        seq: u64,
+        id: Hash32,
+        terms: LegacyTerms,
+    ) -> Result<PreparedTransaction, ReadError> {
+        let (job, tx) = self.request(seq, "prepare", json!({"job":id,"terms":terms}))?;
+        self.remember(job);
+        Ok(tx)
+    }
+
+    pub fn retire_stale(
+        &mut self,
+        seq: u64,
+        job: Hash32,
+        cursor: &CurrentCursor,
+    ) -> Result<BatchJob, ReadError> {
+        self.job_step(seq, "retire", json!({"job":job,"cursor":cursor}))
+    }
+
+    pub fn reconcile(
+        &mut self,
+        seq: u64,
+        id: Hash32,
+        blocks: &[FinalizedBlock],
+    ) -> Result<JobTerminal, ReadError> {
+        let (job, terminal) = self.request(seq, "reconcile", json!({"job":id,"blocks":blocks}))?;
+        self.remember(job);
+        Ok(terminal)
+    }
+
+    fn request<T: serde::de::DeserializeOwned>(
         &mut self,
         seq: u64,
         op: &str,
@@ -174,11 +254,11 @@ impl Client {
         }
     }
 
-    pub fn remember(&mut self, job: BatchJob) {
+    fn remember(&mut self, job: BatchJob) {
         self.jobs.insert(job.id(), job);
     }
 
-    pub fn job_step(&mut self, seq: u64, op: &str, material: Value) -> Result<BatchJob, ReadError> {
+    fn job_step(&mut self, seq: u64, op: &str, material: Value) -> Result<BatchJob, ReadError> {
         let job: BatchJob = self.request(seq, op, material)?;
         self.jobs.insert(job.id(), job.clone());
         Ok(job)
