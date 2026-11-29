@@ -1,0 +1,632 @@
+//! RESUME v1 batch delivery and independently fed derivation readers.
+
+mod evidence;
+mod reader;
+mod source;
+
+pub use evidence::ArtifactStore;
+pub use reader::{Capabilities, DerivedPrefix};
+pub use source::{GReplay, GRow, GRowSource, RowAcceptance};
+
+use super::{PortResult, api::*};
+use crate::m1_smoke::{
+    check, checked,
+    force_suite::{
+        delivery::{Delivery as BatchDelivery, PreparedBatch},
+        delivery_source::SOURCE_ID,
+        types::L1EnqueueStatus,
+    },
+    problem,
+};
+use batch_services::{
+    ServiceConfig,
+    accepted_view::{CurrentCursor, ReadError, VerifiedDaObject},
+    crypto::{SigningKey, hex},
+    transaction::LegacyTerms,
+};
+use l1_adapter::Config;
+use poc_core::fixture::ValidatedDepFixture;
+use poc_derivation::DerivationConfig;
+use poc_types::domain::{DepFixture, PublicConfig};
+use reader::{Reader, hash};
+use serde_json::{Value, json};
+use source::GSource;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    rc::Rc,
+};
+
+pub struct DownstreamConfig {
+    pub artifacts: ArtifactStore,
+    pub driver: Config,
+    pub l1_genesis: Hash32,
+    pub config: PublicConfig,
+    pub genesis: ExecutionAnchor,
+    pub dep: DepFixture,
+    /// The same frozen profile value passed to governance and the independent checker.
+    pub sequence_window_blocks: u64,
+    pub readers: BTreeMap<ReaderId, String>,
+    pub batching: Option<BatchingConfig>,
+}
+
+pub struct BatchingConfig {
+    pub service: ServiceConfig,
+    pub batcher_reader: String,
+    pub certifier_reader: String,
+    pub batcher_g: ReaderId,
+    pub certifier_g: ReaderId,
+    pub submitter_key: SigningKey,
+    pub certifier_key: SigningKey,
+    pub da_key: SigningKey,
+    pub initial_terms: LegacyTerms,
+}
+
+impl BatchingConfig {
+    pub const SOURCE: &'static str = SOURCE_ID;
+}
+
+pub struct Downstream {
+    artifacts: ArtifactStore,
+    readers: BTreeMap<ReaderId, Reader>,
+    inputs: BTreeMap<ReaderId, Rc<dyn DeliveredBytes>>,
+    service_inputs: Rc<dyn DeliveredBytes>,
+    sources: BTreeMap<ReaderId, GSource>,
+    batch: Option<BatchPort>,
+    sequence_window_blocks: u64,
+}
+
+impl Downstream {
+    pub fn open(config: DownstreamConfig) -> PortResult<Self> {
+        let DownstreamConfig {
+            artifacts,
+            driver,
+            l1_genesis,
+            config,
+            genesis,
+            dep,
+            sequence_window_blocks,
+            readers: names,
+            batching,
+        } = config;
+        let required = [
+            ReaderId::DA,
+            ReaderId::DB,
+            ReaderId::Signer0,
+            ReaderId::Signer1,
+            ReaderId::Signer2,
+        ];
+        let mut unique = BTreeSet::new();
+        check(
+            required.iter().all(|id| names.contains_key(id))
+                && names.iter().all(|(id, name)| {
+                    (*id == ReaderId::Certifier || required.contains(id))
+                        && !name.is_empty()
+                        && unique.insert(name.clone())
+                }),
+            "RS03 requires five independently named D readers",
+        )?;
+        let validated_dep = checked(ValidatedDepFixture::load(&config, dep.clone()))?;
+        let derivation = checked(DerivationConfig::new(
+            config.clone(),
+            sequence_window_blocks,
+        ))?;
+        let readers = names
+            .into_iter()
+            .map(|(id, name)| {
+                Ok((
+                    id,
+                    Reader::open(
+                        id,
+                        name,
+                        derivation.clone(),
+                        genesis.clone(),
+                        validated_dep.clone(),
+                        &driver,
+                        l1_genesis,
+                    )?,
+                ))
+            })
+            .collect::<PortResult<BTreeMap<_, _>>>()?;
+        let sources = [ReaderId::GfrA, ReaderId::GfrB, ReaderId::Certifier]
+            .into_iter()
+            .filter(|&id| id != ReaderId::Certifier || readers.contains_key(&id))
+            .map(|id| {
+                Ok((
+                    id,
+                    GSource::new(config.clone(), genesis.clone(), dep.clone())?,
+                ))
+            })
+            .collect::<PortResult<BTreeMap<_, _>>>()?;
+        let batch = if let Some(batch) = batching {
+            check(
+                batch.batcher_g != batch.certifier_g
+                    && sources.contains_key(&batch.batcher_g)
+                    && sources.contains_key(&batch.certifier_g)
+                    && driver.readers.contains(&batch.batcher_reader)
+                    && driver.readers.contains(&batch.certifier_reader),
+                "invalid RS03 batch role routing",
+            )?;
+            Some(BatchPort::open(&artifacts, batch, l1_genesis)?)
+        } else {
+            None
+        };
+        let service_inputs: Rc<dyn DeliveredBytes> = Rc::new(artifacts.clone());
+        let inputs = readers
+            .keys()
+            .map(|&id| (id, service_inputs.clone()))
+            .collect();
+        Ok(Self {
+            artifacts,
+            readers,
+            inputs,
+            service_inputs,
+            sources,
+            batch,
+            sequence_window_blocks,
+        })
+    }
+
+    /// Register role-specific resolvers when the Hub enforces delivery-level read permissions.
+    pub fn bind_reader_bytes(
+        &mut self,
+        reader: ReaderId,
+        bytes: Rc<dyn DeliveredBytes>,
+    ) -> PortResult<()> {
+        check(self.readers.contains_key(&reader), "unknown RS03 reader")?;
+        self.inputs.insert(reader, bytes);
+        Ok(())
+    }
+
+    pub fn bind_service_bytes(&mut self, bytes: Rc<dyn DeliveredBytes>) {
+        self.service_inputs = bytes;
+    }
+
+    pub fn sequence_window_blocks(&self) -> u64 {
+        self.sequence_window_blocks
+    }
+
+    pub fn historical_cut(&self, reader: ReaderId, position: L1Position) -> Option<&HistoricalCut> {
+        self.readers.get(&reader)?.cut(position)
+    }
+
+    pub fn native_hash_at(&self, reader: ReaderId, height: u64) -> Option<Hash32> {
+        self.readers.get(&reader)?.native_hash_at(height)
+    }
+
+    pub fn observe_capabilities(
+        &mut self,
+        at: Delivery,
+        input: Capabilities,
+    ) -> PortResult<DeliveryView> {
+        validate_delivery(at)?;
+        let bytes = self
+            .inputs
+            .get(&input.reader)
+            .ok_or_else(|| problem("unknown capability reader"))?;
+        self.readers
+            .get_mut(&input.reader)
+            .expect("registered reader")
+            .capabilities(at, input, bytes.as_ref())
+    }
+
+    /// Use the existing m4-driver executable as the isolated batch process. Start this
+    /// before the first delivery poll. The key is sent only on a private child pipe.
+    pub fn enable_batcher_process(
+        &mut self,
+        at: Delivery,
+        m4_driver: PathBuf,
+        submitter_key: [u8; 32],
+    ) -> PortResult<FileRef> {
+        validate_delivery(at)?;
+        let batch = self
+            .batch
+            .as_mut()
+            .ok_or_else(|| problem("RS03 batching is not configured"))?;
+        let receipt = batch
+            .delivery
+            .enable_batcher_process(m4_driver, submitter_key)?;
+        self.artifacts
+            .record("batcher-process", &json!({"delivery":at,"process":receipt}))
+    }
+
+    /// The sole L1 driver issues this sealed value from the reader's named finalized prefix.
+    /// Its read commands and replies belong in the Hub's evidence streams.
+    pub fn observe_current_cursor(&mut self, cursor: CurrentCursor) -> PortResult<()> {
+        let batch = self
+            .batch
+            .as_mut()
+            .ok_or_else(|| problem("RS03 batching is not configured"))?;
+        batch.cursor(cursor)
+    }
+
+    /// The Hub obtains the initial real submitter nonce and owns the L1 transaction queue.
+    pub fn set_transaction_terms(&mut self, terms: LegacyTerms) -> PortResult<()> {
+        let batch = self
+            .batch
+            .as_mut()
+            .ok_or_else(|| problem("RS03 batching is not configured"))?;
+        check(
+            batch
+                .delivery
+                .reserved_terms()
+                .is_none_or(|saved| saved == terms),
+            "RS03 active batch has different durable transaction terms",
+        )?;
+        batch.terms = Some(terms);
+        Ok(())
+    }
+
+    /// Fetches a verified DA object for Hub scheduling. Readers see it only on DerivationInput.
+    pub fn retrieve_da(
+        &mut self,
+        at: Delivery,
+        commitment: Hash32,
+    ) -> PortResult<VerifiedDaObject> {
+        validate_delivery(at)?;
+        let batch = self
+            .batch
+            .as_mut()
+            .ok_or_else(|| problem("RS03 DA is not configured"))?;
+        Ok(batch.delivery.retrieve_da(at.event_id, commitment)?)
+    }
+}
+
+impl DownstreamPort for Downstream {
+    fn delivery(
+        &mut self,
+        at: Delivery,
+        input: DeliveryInput,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        validate_delivery(at)?;
+        if let DeliveryInput::GCommitted(commit) = input {
+            let support = match commit.reader {
+                ReaderId::GfrA => ReaderId::DA,
+                ReaderId::GfrB => ReaderId::DB,
+                ReaderId::Certifier => ReaderId::Certifier,
+                _ => return Err(problem("G commit does not come from a GFR delivery reader")),
+            };
+            let cut = match &commit.change {
+                GChange::Replace {
+                    resume_position, ..
+                } => self
+                    .readers
+                    .get(&support)
+                    .and_then(|reader| reader.cut(*resume_position)),
+                _ => None,
+            };
+            if let GChange::Replace {
+                resume_position, ..
+            } = &commit.change
+                && cut.is_none()
+            {
+                return Ok(vec![DownstreamOutput::Wait(Wait {
+                    reader: commit.reader,
+                    next_gfr_position: Some(commit.position),
+                    l1_position: Some(*resume_position),
+                    missing: vec!["independent_resume_cut".into()],
+                })]);
+            }
+            return self
+                .sources
+                .get_mut(&commit.reader)
+                .ok_or_else(|| problem("unregistered GFR delivery reader"))?
+                .apply(
+                    at,
+                    commit,
+                    cut,
+                    &self.artifacts,
+                    self.service_inputs.as_ref(),
+                );
+        }
+        let batch = self
+            .batch
+            .as_mut()
+            .ok_or_else(|| problem("RS03 batching is not configured"))?;
+        match input {
+            DeliveryInput::GCommitted(_) => unreachable!("G commits handled above"),
+            DeliveryInput::FinalizedL1 { block, block_ref } => {
+                self.service_inputs.read(&block_ref)?;
+                batch.receive(block)?;
+                Ok(Vec::new())
+            }
+            DeliveryInput::EnqueueReceipt(receipt) => {
+                batch.observe_enqueue(&receipt)?;
+                Ok(vec![DownstreamOutput::Evidence(self.artifacts.record(
+                    "batch-enqueue",
+                    &json!({
+                        "delivery":at,"receipt":receipt,
+                    }),
+                )?)])
+            }
+            DeliveryInput::Transaction(transaction) => {
+                check(
+                    transaction.lane == L1Lane::Batch,
+                    "incorrect batch transaction lane",
+                )?;
+                self.service_inputs.read(&transaction.receipt_ref)?;
+                Ok(vec![DownstreamOutput::Evidence(self.artifacts.record(
+                    "batch-transaction",
+                    &json!({
+                        "delivery":at,"transaction":transaction,
+                    }),
+                )?)])
+            }
+            DeliveryInput::BatcherRunning(running) => {
+                let receipt = batch.delivery.set_batcher_running(running)?;
+                Ok(vec![DownstreamOutput::Evidence(self.artifacts.record(
+                    "batcher-process",
+                    &json!({"delivery":at,"available":running,"process":receipt}),
+                )?)])
+            }
+            DeliveryInput::CertifierRunning(running) => {
+                batch.delivery.set_certifier_available(running);
+                Ok(Vec::new())
+            }
+            DeliveryInput::DaWritable(writable) => {
+                batch.delivery.set_da_writable(writable);
+                Ok(Vec::new())
+            }
+            DeliveryInput::Poll => batch.poll(at, &self.sources, &self.artifacts),
+        }
+    }
+
+    fn derive(
+        &mut self,
+        at: Delivery,
+        reader: ReaderId,
+        input: DerivationInput,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        validate_delivery(at)?;
+        let delivered = self
+            .inputs
+            .get(&reader)
+            .ok_or_else(|| problem("unknown RS03 reader"))?;
+        self.readers
+            .get_mut(&reader)
+            .expect("registered reader")
+            .step(at, input, &self.artifacts, delivered.as_ref())
+    }
+}
+
+struct ServiceFeed {
+    name: String,
+    prefix: Vec<FinalizedL1Block>,
+    cursor: Option<CurrentCursor>,
+}
+
+struct BatchPort {
+    delivery: BatchDelivery,
+    batcher: ServiceFeed,
+    certifier: ServiceFeed,
+    batcher_g: ReaderId,
+    certifier_g: ReaderId,
+    terms: Option<LegacyTerms>,
+    l1_genesis: Hash32,
+    outbox: Option<PreparedBatch>,
+    enqueue: Option<L1EnqueueReceipt>,
+}
+
+impl BatchPort {
+    fn open(store: &ArtifactStore, config: BatchingConfig, l1_genesis: Hash32) -> PortResult<Self> {
+        let delivery = BatchDelivery::open(
+            store.root(),
+            config.service,
+            &config.batcher_reader,
+            &config.certifier_reader,
+            config.submitter_key,
+            config.certifier_key,
+            config.da_key,
+        )?;
+        let feed = |name| ServiceFeed {
+            name,
+            prefix: Vec::new(),
+            cursor: None,
+        };
+        Ok(Self {
+            delivery,
+            batcher: feed(config.batcher_reader),
+            certifier: feed(config.certifier_reader),
+            terms: Some(config.initial_terms),
+            l1_genesis,
+            batcher_g: config.batcher_g,
+            certifier_g: config.certifier_g,
+            outbox: None,
+            enqueue: None,
+        })
+    }
+
+    fn feed(&mut self, name: &str) -> PortResult<&mut ServiceFeed> {
+        if name == self.batcher.name {
+            return Ok(&mut self.batcher);
+        }
+        check(name == self.certifier.name, "unknown batch service reader")?;
+        Ok(&mut self.certifier)
+    }
+
+    fn receive(&mut self, finalized: FinalizedL1Block) -> PortResult<()> {
+        let (block, parent) = inbox_block(&finalized)?;
+        let l1_genesis = self.l1_genesis;
+        let feed = self.feed(finalized.reader())?;
+        let index = usize::try_from(block.height)?;
+        match feed.prefix.get(index) {
+            Some(old) => check(
+                old.verified_block() == finalized.verified_block(),
+                "batch service L1 prefix conflicts",
+            ),
+            None => {
+                check(
+                    index == feed.prefix.len(),
+                    "batch service L1 prefix has a gap",
+                )?;
+                check(
+                    match feed.prefix.last() {
+                        Some(prev) => inbox_block(prev)?.0.hash == parent,
+                        None => block.hash == l1_genesis,
+                    },
+                    "batch service finalized parent mismatch",
+                )?;
+                feed.prefix.push(finalized);
+                Ok(())
+            }
+        }
+    }
+
+    fn cursor(&mut self, cursor: CurrentCursor) -> PortResult<()> {
+        let feed = self.feed(cursor.reader())?;
+        let block = feed
+            .prefix
+            .last()
+            .ok_or_else(|| problem("sealed cursor precedes L1 delivery"))?;
+        let write = &block.verified_block()["cursor_at_end"];
+        check(
+            block.height() == cursor.as_of()
+                && block.domain() == cursor.domain()
+                && write["cursor"] == serde_json::to_value(cursor.cursor())?
+                && inbox_position(&write["written_at"])? == cursor.written_at(),
+            "sealed cursor disagrees with delivered finalized block",
+        )?;
+        feed.cursor = Some(cursor);
+        Ok(())
+    }
+
+    fn observe_enqueue(&mut self, receipt: &L1EnqueueReceipt) -> PortResult<()> {
+        check(
+            self.outbox
+                .as_ref()
+                .is_some_and(|outbox| outbox.tx_hash == receipt.tx_hash),
+            "batch enqueue receipt does not name current outbox",
+        )?;
+        if let Some(old) = &self.enqueue {
+            check(
+                old.queue_seq == receipt.queue_seq,
+                "same batch obtained another queue sequence",
+            )?;
+        }
+        self.enqueue = Some(receipt.clone());
+        Ok(())
+    }
+
+    fn poll(
+        &mut self,
+        at: Delivery,
+        sources: &BTreeMap<ReaderId, GSource>,
+        store: &ArtifactStore,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        let mut output = Vec::new();
+        match self.delivery.reconcile(at.event_id, &self.batcher.prefix) {
+            Ok(Some(terminal)) => {
+                output.push(DownstreamOutput::Evidence(store.record("batch-terminal", &json!({
+                    "delivery":at,"terminal":terminal,"tx_hash":self.outbox.as_ref().map(|outbox| outbox.tx_hash),
+                }))?));
+                self.outbox = None;
+                self.enqueue = None;
+                self.terms = None;
+                // The host refreshes the real nonce before the next plan.
+                return Ok(output);
+            }
+            Ok(None) | Err(ReadError::Wait(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let Some(batch_cursor) = self.batcher.cursor.as_ref().filter(|cursor| {
+            self.batcher
+                .prefix
+                .last()
+                .is_some_and(|block| block.height() == cursor.as_of())
+        }) else {
+            return Ok(output);
+        };
+        let cert_cursor = self.certifier.cursor.as_ref().filter(|cursor| {
+            self.certifier
+                .prefix
+                .last()
+                .is_some_and(|block| block.height() == cursor.as_of())
+        });
+        let Some(terms) = self.delivery.reserved_terms().or(self.terms) else {
+            return Ok(output);
+        };
+        match self.delivery.prepare(
+            at.event_id,
+            at.delivered_tick_us,
+            batch_cursor,
+            cert_cursor,
+            &sources[&self.batcher_g].source,
+            &sources[&self.certifier_g].source,
+            terms,
+        ) {
+            Ok(Some(batch)) => {
+                if batch.prev_written_at != batch_cursor.written_at() {
+                    self.outbox = Some(batch);
+                    output.push(DownstreamOutput::Evidence(store.record(
+                        "batch-wait",
+                        &json!({
+                            "delivery":at,"reason":"superseded_prev_reconcile_original",
+                            "batcher_cursor":batch_cursor,"enqueue":self.enqueue,
+                        }),
+                    )?));
+                    return Ok(output);
+                }
+                let release = self.outbox.as_ref() != Some(&batch)
+                    || self
+                        .enqueue
+                        .as_ref()
+                        .is_none_or(|r| r.status == L1EnqueueStatus::Unknown);
+                if release {
+                    output.push(DownstreamOutput::Batch(TxIntent {
+                        lane: L1Lane::Batch,
+                        action_id: hex(batch.job_id.as_bytes()).trim_start_matches("0x").into(),
+                        raw_tx_ref: batch.raw_tx_ref.clone(),
+                        tx_hash: batch.tx_hash,
+                        nonce: batch.nonce,
+                        request_or_job_ref: batch.job_ref.clone(),
+                    }));
+                }
+                self.outbox = Some(batch);
+            }
+            Ok(None) => {}
+            Err(ReadError::Wait(reason)) => {
+                output.push(DownstreamOutput::Evidence(store.record(
+                    "batch-wait",
+                    &json!({
+                        "delivery":at,"reason":reason,"batcher_cursor":batch_cursor,
+                    }),
+                )?));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(output)
+    }
+}
+
+fn validate_delivery(at: Delivery) -> PortResult<()> {
+    check(
+        at.event_id != 0 && at.delivered_tick_us >= at.produced_tick_us,
+        "invalid Hub delivery coordinate",
+    )
+}
+
+fn inbox_block(block: &FinalizedL1Block) -> PortResult<(L1BlockRef, Hash32)> {
+    Ok((
+        L1BlockRef {
+            height: block.height(),
+            hash: hash(&block.raw_block()["hash"])?,
+        },
+        hash(&block.raw_block()["parentHash"])?,
+    ))
+}
+
+fn inbox_position(value: &Value) -> PortResult<L1Position> {
+    let field = |key| {
+        value[key]
+            .as_u64()
+            .ok_or_else(|| problem("invalid position in verified L1 material"))
+    };
+    Ok(L1Position {
+        block: field("block")?,
+        tx: field("tx")?,
+        log: field("log")?,
+    })
+}
+
+#[cfg(test)]
+mod rs03_delivery;
