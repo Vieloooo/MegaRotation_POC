@@ -8,6 +8,39 @@ from force_tools import runner as force
 from schedule import END_US, FREEZE_US, SCHEDULE, SEEDS, espresso, long_schedule, numbered, service, tick
 
 HERE = Path(__file__).resolve().parent
+NEXT_REGULAR_SUCCESS_CASES = {
+    "B1-x02-da-bytes-without-receipt",
+    "B1-x02-included-before-reconcile",
+    "E2",
+    "E2-freeze-theta",
+    "E3b",
+    "E3b-reconcile",
+    "P1",
+    "P1-path-late",
+    "B1",
+    "B1-certifier-b32",
+    "E2-E-first",
+    "E2-B-first",
+    "E2-late-control",
+    "B1-late-control",
+    "B1-recovery-b60",
+    "B1-recovery-b61",
+    "B1-cut-reader-delay",
+    "B1-l1-reader-delay",
+    "B1-espresso-reader-delay",
+    "E2-one-offline",
+    "lost-governance-reply",
+    "lost-batch-reply",
+    "E2-l1_mining-wait",
+    "E2-l1_finality-wait",
+    "E2-fourth-enter",
+    "E2-first-slot-miss",
+    "B1-x05-before-cut",
+    "B1-x05-after-apply",
+    "B1-x05-after-first-batch",
+    "B1-t14-fill-wait",
+    "B1-t14-first-child-wait",
+}
 STATE_MACHINE_CASES = ("E2-t11-late-expired", "E2-t11-expire-equality")
 POSITIONED_END_TO_END = (
     "B1-x05-before-cut", "B1-x05-after-apply", "B1-x05-after-first-batch",
@@ -57,7 +90,11 @@ def generate():
             "schedule_id": schedule, "profile": {"path": profile_path, "sha256": force.digest(output[profile_path])},
             "seeds": SEEDS, "fault_batches": numbered(sorted(batches, key=lambda b: (
                 b["trigger"].get("tick_us", b["trigger"].get("armed_tick_us"))))),
-            "end": {"freeze": freeze, "stop": "at_hard_end", "hard_end_us": stop},
+            "end": {
+                "freeze": freeze,
+                "stop": "both_d_verify_next_regular" if name in NEXT_REGULAR_SUCCESS_CASES else "at_hard_end",
+                "hard_end_us": stop,
+            },
         })
         layer = "component" if name in STATE_MACHINE_CASES else "end_to_end"
         catalog[name] = {"scenario": path, "input_status": "PREPARED", "execution": "NOT_RUN",
@@ -191,6 +228,12 @@ def generate():
     case("B1-t14-first-child-wait", b1,
          "GFR B 已应用 h′ 后，只扣自身验证 h′+1 的真实依赖。原 h′ 分配依然提交，B 在首子块等待。",
          profile="n28-batches", adapters=["RS01 具名逐高首子块输入及 RS05 T14 首子块 WAIT 检查"])
+    case("B1-x02-da-bytes-without-receipt", b1,
+         "在 B1 实际重开后匹配原 h2 job 已持久正文、DA 回执尚未发布的边界，观察真实退出和重开。",
+         profile="n28-batches", adapters=["RS03 原始 DA 未发布边界及 RS01 具名 Batcher 重开"])
+    case("B1-x02-included-before-reconcile", b1,
+         "在 B1 实际重开后匹配原 h2 job 成功收录但未本地记账，退出重开后按原 raw 交易对账。",
+         profile="n28-batches", adapters=["RS03 原始收录未记账边界及 RS01 具名 Batcher 重开"])
     case(SCHEDULE, long_schedule(), "六轮真实 seed 日程；1800 秒冻结 p*，1860 秒检查双 D 与命中覆盖。",
          profile="n64-long", stop=END_US, schedule=SCHEDULE)
 

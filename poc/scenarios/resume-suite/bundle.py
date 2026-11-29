@@ -248,6 +248,7 @@ def bind_boundary_receipts(root, manifest):
     readers, windows = set(), set()
     reconcile = {}
     restart = {}
+    x02_restart = False
     directed_at_slot = False
     for lineno, raw, row in event_rows(journal, allow_open_tail=True):
         if (type(row.get("schema_version")) is not int or row["schema_version"] != 1
@@ -276,6 +277,17 @@ def bind_boundary_receipts(root, manifest):
             if reason != "reconcile_original_resume_released":
                 checked_ref(root, record["raw_ref"])
             reconcile[reason] = (row["delivery"], context)
+        elif status == "hit" and reason == "x02_restart_continued":
+            item = row["object"]
+            if (x02_restart or rule["kind"] != "batcher_restart_boundary"
+                    or item["phase"] != rule["phase"] or item["first_height"] != rule["first_height"]
+                    or item["armed_tick_us"] > row["tick_us"]):
+                raise InputError(f"bad X02 restart original at line {lineno}")
+            for field in ("hit_ref", "continuation_ref"):
+                checked_ref(root, item[field])
+            if item["hit_ref"]["sha256"] == item["continuation_ref"]["sha256"]:
+                raise InputError("X02 hit and continuation must be separate original evidence")
+            x02_restart = True
         elif status == "hit" and reason == "directed_resume_at_named_slot":
             item = row["object"]
             directed = manifest.get("directed_resume")
@@ -327,6 +339,8 @@ def bind_boundary_receipts(root, manifest):
                  and batch["trigger"]["tick_us"] <= rule["sustained_from_us"]
                  and any(item["op"] == "espresso" for item in batch["operations"])]
         complete_rule = windows == set(zip(edges[1:-1:2], edges[2:-1:2], strict=True))
+    if kind == "batcher_restart_boundary":
+        complete_rule = x02_restart
     if kind == "restart_reader":
         expected = restart.get("named_restart_checkpoint")
         reopened = restart.get("named_restart_reopened")

@@ -143,6 +143,7 @@ struct HostState {
     force: force::State,
     nonce: Option<u64>,
     trace_seq: u64,
+    signer_running: [bool; 3],
     /// Each is installed only for the corresponding synchronous Committee call.
     transaction: Option<(L1Transaction, Value)>,
     replay: Option<(FileRef, ControlReplay)>,
@@ -185,6 +186,10 @@ struct ChainControl {
 }
 
 impl Host for LiveHost<'_> {
+    fn signer_running(&self, signer: u8) -> bool {
+        self.state.borrow().signer_running.get(usize::from(signer)).copied().unwrap_or(false)
+    }
+
     fn read_signer(&self, signer: u8, reference: &FileRef) -> PortResult<Vec<u8>> {
         let state = self.state.borrow();
         check(
@@ -297,6 +302,7 @@ impl<'a> LiveGovernance<'a> {
             force: force::State::new(cfg.run_id, config_hash),
             nonce: None,
             trace_seq: 0,
+            signer_running: [true; 3],
             transaction: None,
             replay: None,
         }));
@@ -345,6 +351,7 @@ impl<'a> LiveGovernance<'a> {
         input: SignerInput,
     ) -> PortResult<()> {
         let id = signer_id(reader)?;
+        check(self.host.borrow().signer_running[id], "input was released to an offline signer")?;
         let slot = &mut self.readers[id];
         check(
             at.produced_tick_us <= at.delivered_tick_us
@@ -925,13 +932,26 @@ impl<'a> LiveGovernance<'a> {
 
     /// Call after staging each tick's released events, then re-observe these
     /// readers at their own committed GFR positions before a committee poll.
+    pub(crate) fn set_signer_running(&mut self, reader: ReaderId, running: bool) -> PortResult<()> {
+        let id = signer_id(reader)?;
+        let mut host = self.host.borrow_mut();
+        if host.signer_running[id] != running {
+            host.signer_running[id] = running;
+            self.readers[id].clock = None;
+            self.readers[id].needs_observation = running;
+        }
+        Ok(())
+    }
+
     pub(crate) fn needs_observation(&self, now_us: u64) -> Vec<ReaderId> {
+        let running = self.host.borrow().signer_running;
         RECIPIENTS
             .into_iter()
             .zip(&self.readers)
-            .filter_map(|(reader, state)| {
-                (state.needs_observation
-                    || state.anchor_expiry.is_some_and(|expiry| now_us >= expiry))
+            .zip(running)
+            .filter_map(|((reader, state), online)| {
+                (online && (state.needs_observation
+                    || state.anchor_expiry.is_some_and(|expiry| now_us >= expiry)))
                 .then_some(reader)
             })
             .collect()

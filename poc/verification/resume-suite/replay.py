@@ -7,7 +7,7 @@ import struct
 import subprocess
 import sys
 
-from archive import HERE, REPO, decode, digest, l1_position, uint
+from archive import HERE, REPO, decode, digest, l1_position, position, uint
 from d_inputs import advance as advance_d, authenticate, read_events as read_d_inputs
 from prefixes import d_rows, hex_value, l1_records
 from rules import CONTROL_DELAY, DRIVER_READER, D_READERS, G_READERS, SIGNERS, cut_position
@@ -50,10 +50,12 @@ def pelg(data, label):
     reader.check(bool(source) and live in (0, 1), "invalid finalized publication header")
     finalized_us = reader.uint(8)
     reader.check(finalized_us >= proposal_us, "finalization before proposal")
-    objects = []
+    objects, messages = [], []
     for index in range(reader.count(1024)):
         reader.check(reader.uint(4) == 0x47465201, "unexpected publication codec")
-        obj = WIRE.Reader(reader.frame(65_536), label)
+        message = reader.frame(65_536)
+        messages.append(digest(message))
+        obj = WIRE.Reader(message, label)
         obj.expect(b"GFRP\x00\x01")
         tag = obj.uint(1)
         obj.check(tag in (0, 1), "unknown publication message")
@@ -66,7 +68,7 @@ def pelg(data, label):
         obj.finish(None)
     reader.check(live or not objects, "frozen-timestamp block contains publication objects")
     return reader.finish(dict(source=source, q=q, key_us=key_us, finalized_us=finalized_us,
-                              proposal_us=proposal_us, live=bool(live), objects=objects))
+                              proposal_us=proposal_us, live=bool(live), objects=objects, message_sha256=messages))
 
 
 def h3rs(raw, label):
@@ -121,11 +123,11 @@ def ack_effects(events, archive, manifest, results):
             if kind == "native_grant":
                 if bytes(obj["grant_hash"]) != NATIVE.h("I1b/fresh-grant/v1", NATIVE.only_variants(event.raw.raw, {8})):
                     raise ValueError("Grant digest does not bind its wire bytes")
-                grants[key] = obj
+                grants[key] = obj, event.raw.loc()
                 continue
             if key not in grants:
                 raise FileNotFoundError("matching original native Grant")
-            grant = grants[key]
+            grant, grant_source = grants[key]
             if (grant["grant_hash"] != obj["grant_hash"] or grant["binding"] != binding
                     or obj["status"] not in (1, 2) or obj["recovery_receipt"] is not None
                     or bytes(obj["logical_ack_hash"]) != NATIVE.h(
@@ -182,13 +184,28 @@ def ack_effects(events, archive, manifest, results):
                             raise FileNotFoundError("created signature for cache hit")
                         if signatures[signature_key][0] != content:
                             raise ValueError("signature cache hit differs from prior signature")
-                    signatures.setdefault(signature_key, (content, event.row["seq"]))
+                    signatures.setdefault(signature_key, (content, event.row["seq"], at))
             effects[event.raw.sha256] = (event.row["seq"], [record["kind"] for record in obj["effects"]])
             for record in obj["effects"]:
                 lifecycle = record["kind"].get("Lifecycle")
+                if lifecycle and lifecycle["event"] == "prepared" and obj["status"] == 1:
+                    cid = hex_value(lifecycle["cid"])
+                    results.native_prepared.setdefault((cid,pid), {
+                        "tick_us":at, "seq":event.row["seq"], "logical_step":grant["logical_step_id"],
+                        "durable_hash":hex_value(obj["durable_step_hash"]), "original":event.raw.loc(),
+                    })
                 if lifecycle and lifecycle["event"] == "started":
                     cid = bytes(lifecycle["cid"]).hex()
-                    results.native_enter[cid].setdefault(pid, {"tick_us":at,"original":event.raw.loc()})
+                    start = step_input.get("Start")
+                    if (obj["status"] != 1 or start is None or hex_value(start["cid"]) != cid):
+                        raise ValueError("native started effect is not an accepted same-CID Start Grant")
+                    results.native_enter[cid].setdefault(pid, {
+                        "tick_us":at, "seq":event.row["seq"], "original":event.raw.loc(),
+                        "event":event.location, "grant":grant_source, "logical_step":grant["logical_step_id"],
+                        "durable_step":seq, "durable_hash":hex_value(obj["durable_step_hash"]),
+                        "genesis_digest":hex_value(start["genesis_digest"]), "epoch":start["epoch"],
+                        "native_config_hash":hex_value(start["native_config_hash"]),
+                    })
             results.ok(event, "Final/durable-ack", "regional")
         except FileNotFoundError as error:
             results.add(event, "INCONCLUSIVE", "Final/durable-ack", "regional", "controlled native output",
@@ -294,6 +311,12 @@ def final_and_public(events, results, public, archive, profile, materials, manif
                             subject.hex(), signed[0][0].hex(), event.raw)
         if backed:
             witnesses[key] = ancestry
+            results.native_finals.setdefault((cid, target["physical"]), {
+                "seq":event.row["seq"], "tick_us":event.tick, "source":event.raw.loc(),
+                "signers":[{"pid":pid, "sign_seq":signatures[pid,bytes.fromhex(cid),context["view"],3][1],
+                            "sign_tick_us":signatures[pid,bytes.fromhex(cid),context["view"],3][2]}
+                           for pid in context["signer_pids"]],
+            })
             for b in chain:
                 physical = WIRE.decode_physical(b, event.raw.relative)
                 verified_bodies[cid, physical["physical"]] = physical, desc, event
@@ -399,10 +422,13 @@ def replay_d(events, results, archive, profile, materials, manifest):
         driver_trace = decode(archive.ref(arguments["driver_trace"]).raw)
         audited = audit(canonical, driver_trace)
         verified_receipts = authenticate(canonical, authority.path)
+        results.l1_batch_context = canonical, driver_trace, verified_receipts[2]
         results.l1_send_ticks = audited["submit_us"]
         results.l1_finalized = audited["finalized_us"]
         results.l1_mined = audited["mine_us"]
         results.l1_read = audited["read_us"]
+        results.l1_control_sends = control_sends(canonical["config"], driver_trace)
+        receipts_by_tx = {row["transactionHash"].lower(): row for row in canonical["receipts"]}
         for step in driver_trace:
             command = step.get("command", {})
             if command.get("op") == "submit":
@@ -507,6 +533,9 @@ def replay_d(events, results, archive, profile, materials, manifest):
                 if audited is not None and results.d_frontiers.get(reader) is not None and (
                         results.d_frontiers[reader].event_seq == event.row["seq"]):
                     results.d_cuts.setdefault((reader, resume.position), (event.row["seq"], anchor, resume))
+                    results.d_cut_sources.setdefault((reader, resume.position), (
+                        prefix, genesis, receipts_by_tx[resume.tx_hash], config["ref"],
+                        profile["sequence_window_blocks"]))
             for cut in snapshot.get("cuts", []):
                 position = cut_position(cut)
                 resume = next((row for row in resumes if row.position == position), None)
@@ -528,14 +557,78 @@ def cut_position_of_set(cut):
     return marker["block"], marker["tx"], marker["log"]
 
 
-def positioned_g(events, results, profile):
+def control_sends(config, trace):
+    """Recognize actual writes even when no matching Hub release or mined receipt exists."""
+    from check_m2_driver_and_crash import decode_rlp, transaction
+    from receipt_checker import SELECTORS
+
+    authority = bytes.fromhex(config["authority"].removeprefix("0x"))
+    sends = {}
+    for row in trace:
+        command = row.get("command", {})
+        if command.get("op") != "submit":
+            continue
+        encoded = bytes.fromhex(command["raw"].removeprefix("0x"))
+        fields, end = decode_rlp(encoded)
+        if end != len(encoded) or not isinstance(fields, list) or len(fields) != 9 or fields[3] != authority:
+            continue
+        control = SELECTORS.get(fields[5][:4])
+        if control not in {"submitResume", "submitForce"}:
+            continue
+        if not any(item["request"]["method"] == "eth_sendRawTransaction"
+                   and item["request"]["params"] == [command["raw"]] for item in row["rpc"]):
+            continue
+        tx = transaction(command["raw"], config["chainId"], config["submitter"])
+        sends.setdefault(tx["hash"], {"command_id":command["id"], "tick_us":row["reply"]["reference_us"],
+                                      "nonce":tx["nonce"], "control":control, "raw_sha256":digest(encoded)})
+    return sends
+
+
+def g_cut_projection(archive, event):
+    """Bind the producer's nested cut witness to its original G commit."""
+    outcome = decode(event.outcome.raw)
+    if "cut" not in outcome:
+        return outcome, None
+    witness = outcome["cut"]
+    cut_file = archive.ref(witness["cut_ref"])
+    cut = decode(cut_file.raw)
+    raw = decode(event.raw.raw)
+    reset = [effect for effect in raw["effects"] if effect["kind"] == "reset"]
+    anchor = cut["target_anchor"]
+    metadata = anchor["anchor"]["block"]
+    resume = l1_position(cut["resume_position"])
+    source = {"gfr_a": "d_a", "gfr_b": "d_b"}[event.reader]
+    cut_digest = WIRE.domain_hash("PoC/Derivation/ResumeCutCheckpoint/v1", cut_file.raw)
+    ticks = [witness[key]["delivered_tick_us"] for key in ("produced", "delivered", "verified")]
+    if (witness["source_reader"] != source or outcome["applied"] != event.row["delivery"]
+            or not all(uint(tick) for tick in ticks) or ticks != sorted(ticks) or ticks[-1] > event.tick
+            or raw["reader"] != event.reader or position(raw["position"]) != event.position
+            or len(reset) != 1 or reset[0]["cut_ref"] != witness["cut_ref"]
+            or any(l1_position(value) != resume for value in (event.row["l1_position"],
+                                                             outcome["l1_position"], reset[0]["resume_position"]))
+            or any(hex_value(value) != cut_digest for value in (outcome["cut_digest"], reset[0]["cut_digest"]))
+            or any(height != metadata["height"] for height in
+                   (cut["target_height"], outcome["target_height"], reset[0]["target_height"]))
+            or hex_value(anchor["native_hash"]) != hex_value(outcome["native_hash"])):
+        raise ValueError("named G apply and cut identity or delivery chain differ")
+    evidence = cut["evidence"]
+    return {
+        "position": cut["resume_position"], "cursor_set": cut["cursor_set_position"],
+        "cursor_set_rpc_log_index": evidence["cursor_set_rpc_log_index"],
+        "resume_rpc_log_index": evidence["resume_rpc_log_index"], "target_height": cut["target_height"],
+        "actual_origin": metadata["origin"], "native_hash": hex_value(outcome["native_hash"]),
+        "post_state_root": hex_value(outcome["post_state_root"]),
+    }, cut
+
+
+def positioned_g(events, results, profile, archive):
     for event in events:
         if (event.row["kind"] not in {"gfr_resume", "g_replace"}
                 or event.position is None or event.position[1] != "resume" or event.outcome is None
                 or event.reader not in G_READERS or event.row["outcome"] != "COMMITTED"):
             continue
         try:
-            cut = decode(event.outcome.raw)
+            cut, checkpoint = g_cut_projection(archive, event)
             seen = cut_position(cut)
             key, _, position = event.position
             required_key = position[0] * 2_000_000 + CONTROL_DELAY
@@ -544,31 +637,89 @@ def positioned_g(events, results, profile):
             height = cut["target_height"]
             next_expire = (11 + height) * 1_000_000 + profile["expire_us"]
             session_end = (21 + height) * 1_000_000 + profile["session_end_grace_us"]
-            if "tail" in cut and min(next_expire, session_end) < key and cut["tail"] != "HALT":
-                raise ValueError("strictly expired RESUME must align and HALT")
-        except (ValueError, TypeError, KeyError) as error:
+            if min(next_expire, session_end) < key:
+                if checkpoint is not None:
+                    lifecycle = [kind for row in decode(event.raw.raw)["events"] for kind in row["body"]]
+                    required = ("BranchClosed", "Resumed", "SessionClosed")
+                    if ("SessionAssigned" in lifecycle or any(lifecycle.count(kind) != 1 for kind in required)
+                            or [kind for kind in lifecycle if kind in required] != list(required)):
+                        raise ValueError("strictly expired RESUME must align and close without Assign")
+                elif "tail" in cut and cut["tail"] != "HALT":
+                    raise ValueError("strictly expired RESUME must align and HALT")
+        except (OSError, KeyError, AttributeError) as error:
+            results.add(event, "INCONCLUSIVE", "T10/G-cut", "g", "original cut or G record",
+                        event.position, str(error), event.outcome)
+        except (ValueError, TypeError) as error:
             results.add(event, "FAIL", "T10/G-cut", "g", "position-bound cut and actual act",
                         event.position, str(error), event.outcome)
         else:
             results.ok(event, "T10/G-cut", "g")
 
 
-def compare_g_anchors(events, results):
+def compare_g_anchors(events, results, archive):
+    deliveries = {
+        (event.row["kind"], event.reader, event.row["delivery"]["event_id"]): event
+        for event in events if event.row["kind"] in {"d_cut", "g_cut_delivery"}
+    }
     for event in events:
         if (event.reader not in G_READERS or event.row["kind"] not in {"gfr_resume", "g_replace"}
                 or event.position is None or event.position[1] != "resume"
                 or event.outcome is None or event.row["outcome"] != "COMMITTED"):
             continue
-        cut = decode(event.outcome.raw)
         reader = {"gfr_a": "d_a", "gfr_b": "d_b"}[event.reader]
-        wanted = results.derived_anchors.get((reader, event.position[2]))
-        if wanted is None:
+        key = reader, event.position[2]
+        try:
+            cut, checkpoint = g_cut_projection(archive, event)
+            wanted = results.derived_anchors.get(key)
+            if wanted is None:
+                raise FileNotFoundError(f"{reader} independently replayed anchor at matching L1 position")
+            if checkpoint is not None:
+                if key not in results.d_cut_sources:
+                    raise FileNotFoundError(f"{reader} authenticated positioned checkpoint and paired receipt")
+                verify_g_cut_sources(archive, event, cut, checkpoint, results, key, deliveries)
+            seen = (cut["target_height"], cut["actual_origin"], cut["native_hash"], cut["post_state_root"])
+            if seen != wanted:
+                raise ValueError(f"expected replayed D anchor {wanted}, saw {seen}")
+        except (OSError, KeyError, AttributeError) as error:
             results.add(event, "INCONCLUSIVE", "T10/G-executed-anchor", "g", "v10 GFR §4.6",
-                        f"{reader} independently replayed anchor at matching L1 position", None, event.outcome)
-            continue
-        seen = (cut["target_height"], cut["actual_origin"], cut["native_hash"], cut["post_state_root"])
-        if seen != wanted:
+                        f"{reader} independently replayed anchor at matching L1 position", str(error), event.outcome)
+        except (ValueError, TypeError) as error:
             results.add(event, "FAIL", "T10/G-executed-anchor", "g", "v10 GFR §4.6",
-                        wanted, seen, event.outcome)
+                        f"{reader} independently replayed cut and actual anchor", str(error), event.outcome)
         else:
             results.ok(event, "T10/G-executed-anchor", "g")
+
+
+def verify_g_cut_sources(archive, event, projection, cut, results, key, deliveries):
+    import check_cut
+
+    seq, anchor, resume = results.d_cuts[key]
+    prefix, genesis, receipt, config, window = results.d_cut_sources[key]
+    witness = decode(event.outcome.raw)["cut"]
+    preceding = (("d_cut", key[0], "derivation", "produced"),
+                 ("g_cut_delivery", event.reader, key[0], "delivered"))
+    for kind, reader, producer, stage in preceding:
+        delivery = witness[stage]
+        row = deliveries.get((kind, reader, delivery["event_id"]))
+        if row is None:
+            raise FileNotFoundError(f"{reader} original {kind} delivery {delivery['event_id']}")
+        if (row.row["delivery"] != delivery or row.row["producer"] != producer
+                or row.row["raw_ref"] != witness["cut_ref"] or row.row["seq"] >= event.row["seq"]):
+            raise ValueError(f"{reader} {kind} does not reference this actual cut delivery")
+    original_receipt = decode(archive.ref(witness["receipt_ref"]).raw)
+    evidence = cut["evidence"]
+    if (seq > event.row["seq"] or resume.act_us != event.position[0]
+            or l1_position(projection["cursor_set"]) != resume.set_position
+            or projection["cursor_set_rpc_log_index"] != resume.set_log_index
+            or projection["resume_rpc_log_index"] != resume.resume_log_index
+            or hex_value(evidence["transaction_hash"]) != hex_value(resume.tx_hash)
+            or hex_value(evidence["including_block"]["hash"]) != hex_value(resume.block_hash)
+            or evidence["including_block"]["height"] != resume.position[0]
+            or hex_value(evidence["request_id"]) != hex_value(resume.rid) or evidence["sequence"] != resume.seq
+            or hex_value(evidence["derivation"]["config_ref"]) != config
+            or evidence["derivation"]["sequence_window_blocks"] != window
+            or original_receipt != receipt or cut["genesis"] != genesis
+            or cut["target_anchor"] != check_cut.anchor(anchor) or len(cut["derived_prefix"]) != len(prefix)):
+        raise ValueError("actual reset witness differs from named D checkpoint and L1 receipt")
+    for claimed, expected in zip(cut["derived_prefix"], prefix, strict=True):
+        check_cut.verify_item(claimed, expected)

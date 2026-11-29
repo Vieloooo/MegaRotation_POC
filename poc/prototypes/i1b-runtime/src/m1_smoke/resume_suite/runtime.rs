@@ -874,6 +874,26 @@ impl UpstreamRuntime {
         delivery: super::api::Delivery,
         input: super::api::UpstreamInput,
     ) -> PortResult<Vec<super::api::UpstreamOutput>> {
+        Ok(self.step_routed(authority, delivery, input, None)?.outputs)
+    }
+
+    pub fn step_with_ordering_gate(
+        &mut self,
+        authority: &Public,
+        delivery: super::api::Delivery,
+        input: super::api::UpstreamInput,
+        mut gate: impl FnMut(super::upstream::OrderingCandidate) -> PortResult<super::upstream::OrderingDecision>,
+    ) -> PortResult<super::upstream::OrderingStep> {
+        self.step_routed(authority, delivery, input, Some(&mut gate))
+    }
+
+    fn step_routed(
+        &mut self,
+        authority: &Public,
+        delivery: super::api::Delivery,
+        input: super::api::UpstreamInput,
+        gate: Option<&mut dyn FnMut(super::upstream::OrderingCandidate) -> PortResult<super::upstream::OrderingDecision>>,
+    ) -> PortResult<super::upstream::OrderingStep> {
         use super::api::{UpstreamInput, UpstreamPort};
         let refs = match &input {
             UpstreamInput::Regional(result) => vec![
@@ -889,9 +909,12 @@ impl UpstreamRuntime {
             refs,
         };
         authority.resume_bridge(&self.publisher_l1, |inputs, stops| {
-            self.upstream
-                .port(&bytes, inputs, stops)
-                .step(delivery, input)
+            let mut port = self.upstream.port(&bytes, inputs, stops);
+            if let Some(gate) = gate {
+                port.step_with_ordering_gate(delivery, input, gate)
+            } else {
+                Ok(super::upstream::OrderingStep { outputs:port.step(delivery,input)?,finalized:Vec::new() })
+            }
         })
     }
 }
@@ -912,7 +935,7 @@ impl super::api::DeliveredBytes for RegionalBytes<'_> {
 }
 
 use super::{
-    api::{Delivery, DownstreamOutput, L1Enqueue, L1Lane, TxIntent},
+    api::{Delivery, DownstreamOutput, L1Enqueue, L1EnqueueReceipt, L1Lane},
     downstream::{ArtifactStore, BatchingConfig, DownstreamConfig,
         live::{BatchFeedback, BatchService, BatcherProcess, LiveDelivery, RegionalProvenance}},
 };
@@ -1011,18 +1034,16 @@ impl BatchRelay {
         Ok(outcome.outputs)
     }
 
-    pub fn transmit(&mut self, at: Delivery, l1: &mut crate::m1_smoke::l1::SuiteL1, intent: TxIntent)
-        -> PortResult<Vec<DownstreamOutput>> {
-        check(intent.lane == L1Lane::Batch && self.pending_tx.is_none_or(|(hash, nonce)|
-            hash == intent.tx_hash && nonce == intent.nonce), "cannot replace an active batch transaction")?;
-        let ack = self.artifacts.record("hub-batch-ack", &json!({"delivery":at,"tx_hash":intent.tx_hash,
-            "raw_ref":intent.raw_tx_ref,"request_or_job_ref":intent.request_or_job_ref,"nonce":intent.nonce}))?;
+    pub fn transmit(&mut self, at: Delivery, l1: &mut crate::m1_smoke::l1::SuiteL1, action: &L1Enqueue, hide_reply: bool)
+        -> PortResult<(L1EnqueueReceipt, Vec<DownstreamOutput>)> {
+        check(action.lane == L1Lane::Batch && self.pending_tx.is_none_or(|(hash, nonce)|
+            hash == action.tx_hash && nonce == action.nonce), "cannot replace an active batch transaction")?;
+        let ack = self.artifacts.record("hub-batch-ack", &json!({"delivery":at,"tx_hash":action.tx_hash,
+            "raw_ref":action.raw_tx_ref,"request_or_job_ref":action.request_or_job_ref,"nonce":action.nonce}))?;
         reference_bytes(self.artifacts.root(), &ack)?;
-        let action = L1Enqueue { lane: intent.lane, action_id: intent.action_id, raw_tx_ref: intent.raw_tx_ref,
-            tx_hash: intent.tx_hash, nonce: intent.nonce, request_or_job_ref: intent.request_or_job_ref,
-            release_seq: at.event_id };
-        let receipt = l1.enqueue(self.artifacts.root(), at.delivered_tick_us, action, false)?;
-        self.pending_tx = Some((receipt.tx_hash, intent.nonce));
-        self.live.feedback(at, BatchFeedback::Enqueue(receipt))
+        let receipt = l1.enqueue(self.artifacts.root(), at.delivered_tick_us, action.clone(), hide_reply)?;
+        self.pending_tx = Some((receipt.tx_hash, action.nonce));
+        let outputs = self.live.feedback(at, BatchFeedback::Enqueue(receipt.clone()))?;
+        Ok((receipt, outputs))
     }
 }

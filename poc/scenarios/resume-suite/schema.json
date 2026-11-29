@@ -425,7 +425,8 @@
         "stop": {
           "enum": [
             "at_hard_end",
-            "both_d_cover_frozen_prefix"
+            "both_d_cover_frozen_prefix",
+            "both_d_verify_next_regular"
           ]
         },
         "hard_end_us": {

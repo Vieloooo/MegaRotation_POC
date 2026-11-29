@@ -12,7 +12,7 @@ fn hash_parts(domain: &[u8], parts: &[&[u8]]) -> Id {
     }
     hash.finalize().into()
 }
-pub use poc_native_runtime::{native_wire, native_wire_support};
+pub use poc_native_runtime::{WitnessHead, native_wire, native_wire_support};
 
 // Only the configuration projection used by the two storage leaves is supplied.
 // No consensus/application/cut validation is implemented by this test substitute.
@@ -30,6 +30,7 @@ mod native_config {
     pub struct Resolved {
         pub run_id: Id,
         pub config_hash: Id,
+        pub cid: Id,
         pub base: Base,
     }
     impl Resolved {
@@ -38,6 +39,7 @@ mod native_config {
                 Self {
                     run_id: [1; 32],
                     config_hash: [2; 32],
+                    cid: [3; 32],
                     base: Base {
                         seed,
                         recovery: None,

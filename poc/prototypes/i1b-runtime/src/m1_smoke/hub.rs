@@ -1,3 +1,5 @@
+#![deny(unused_must_use)]
+
 use commonware_cryptography::Signer;
 use poc_publication_bridge::{BridgeResult, RecordDelivery};
 use poc_session_manager::{
@@ -35,8 +37,9 @@ use super::{
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, LONG_INSTALL_FRAME, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
-        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
+        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1EnqueueReceipt, L1EnqueueStatus, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
+use super::resume_suite::{boundary, reader_recovery};
 use crate::{
     Id, Profile, hash_parts,
     native_application::Block,
@@ -195,6 +198,7 @@ struct Worker {
     next_config: Option<Arc<Resolved>>,
     launched: bool,
     pending_prepare: Option<(ActionIntent, Install)>,
+    join_not_before: BTreeMap<Cid, u64>,
     local_ready: bool,
     last_manager_time_us: u64,
     route_clock: Option<RouteClock>,
@@ -206,6 +210,15 @@ struct Worker {
     last_work: Option<p::Work>,
     regional: Regional,
     local_stop_ack: Option<p::Ack>,
+}
+
+fn join_dispatchable(bounds: &BTreeMap<Cid, u64>, action: &ActionKind, tick: u64) -> bool {
+    let cid = match action {
+        ActionKind::Create { descriptor, .. } => Some(descriptor.cid),
+        ActionKind::Prepare { cid, .. } | ActionKind::Enter { cid, .. } => Some(*cid),
+        _ => None,
+    };
+    cid.and_then(|cid| bounds.get(&cid)).is_none_or(|not_before| tick >= *not_before)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -467,8 +480,8 @@ struct RouteAttempts {
 use super::resume_suite::{
     api::{Delivery as ResumeDelivery, DeliveryInput as ResumeDeliveryInput, DownstreamOutput, EventRecord, FaultReceipt, FaultStatus, FileRef as ResumeFileRef, GChange, GCommit, GovernanceOutput, L1Enqueue, L1Stage, L1Transaction, PublisherStage, ReaderId as ResumeReader, RegionalResult as ResumeRegional, UpstreamInput, UpstreamOutput},
     capture::Termination as CaptureTermination,
-    config::{FaultBatch as ResumeFaultBatch, FaultOperation as ResumeFaultOperation, ServiceRole as ResumeService, Trigger as ResumeTrigger},
-    downstream::live::{BatchFeedback, BatchService, DaRequest},
+    config::{FaultBatch as ResumeFaultBatch, FaultOperation as ResumeFaultOperation, ReaderStream as ResumeReaderStream, ServiceRole as ResumeService, Trigger as ResumeTrigger},
+    downstream::live::{BatchFeedback, BatchService, BatcherBoundary, BatcherBoundaryPhase, BatcherBoundaryTarget, DaFetch, DaRequest},
     live_governance::{DriverReceipt, LiveConfig, LiveGovernance, SignerInput},
     runtime::{BATCHER_L1_READER, DELIVERY_READERS, UpstreamRun, UpstreamRuntime, l1_reader_name},
     runtime_capture::RuntimeCapture,
@@ -477,11 +490,26 @@ use super::resume_suite::{
 enum Event {
     ResumeUpstream(UpstreamInput),
     ResumeFault(ResumeFaultBatch, Option<super::resume_suite::api::FileRef>),
+    ResumeFaultEffects(Vec<DownstreamOutput>, bool),
+    ResumeReleaseSigner(ResumeReader),
+    ResumeDirectedOrdering(boundary::OrderingChange),
+    ResumeDirectedReconcile,
+    ResumeX02Batcher(X02BatcherStep),
     ResumeOrder(FinalizedBlock, ResumeFileRef),
     ResumeMine(u64),
     ResumeFinalize(u64),
     ResumeL1(u64),
     ResumeSecondaryL1(u64),
+    ResumeFreeze,
+    ResumeReleaseReader(u64),
+    ResumeReleaseDep(T14Delivery),
+    ResumeReleaseDa(DirectedDa),
+    ResumeDrainFinality(u64),
+    ResumeReopenGfrB,
+    ResumeRedeliverGfrBCut,
+    ResumeReopenDB,
+    ResumeContinueDB,
+    ResumeRedeliverDB,
     ResumeBatcherL1(u64),
     ResumeDerivationL1(ResumeReader, u64),
     ResumeDa(DaRequest),
@@ -492,6 +520,7 @@ enum Event {
     ResumeProbeReply(super::force_suite::types::ProbeRequest),
     ResumeProbeClose(u64, RegionId),
     ResumeGovPoll,
+    ResumeHistoricalCut(PendingHistoricalCut),
     ResumeCapability(ResumeReader,u64,Arc<super::resume_suite::downstream::live::capability::CapabilitySample>),
     ResumeAnchorWork(ResumeReader, RegionId, u64, Pid, super::resume_suite::live_governance::anchor_path::Request),
     ResumeAnchorCommit(ResumeReader, RegionId, u64,
@@ -556,6 +585,14 @@ enum Event {
 
 const RESUME_SIGNERS: [ResumeReader; 3] = [ResumeReader::Signer0, ResumeReader::Signer1, ResumeReader::Signer2];
 
+fn cut_recipient(reader: ResumeReader) -> ResumeReader {
+    match reader {
+        ResumeReader::DA => ResumeReader::GfrA,
+        ResumeReader::DB => ResumeReader::GfrB,
+        other => other,
+    }
+}
+
 fn resume_capture_reader(reader: ResumeReader) -> &'static str {
     match reader {
         ResumeReader::GfrA => "gfr_a",
@@ -595,6 +632,319 @@ struct CapabilityAttempt {
     retry_at: Option<u64>,
 }
 
+struct ReleasedGovernanceTx {
+    action: L1Enqueue,
+    release_ref: ResumeFileRef,
+    command_id: u64,
+    status: L1EnqueueStatus,
+    last_reconcile_tick: Option<u64>,
+    finalized_control: Option<L1Position>,
+    batch_range: Option<SignedBatchRange>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct SignedBatchRange {
+    first: u64,
+    last: u64,
+    gpos: String,
+    commitment: Hash32,
+    first_native_hash: Hash32,
+}
+
+impl SignedBatchRange {
+    fn read(root: &Path, raw_tx: &ResumeFileRef, job_ref: &ResumeFileRef, hash: Hash32, nonce: u64)
+        -> M1Result<Self> {
+        let read = |reference| super::force_suite::config::reference_bytes(root, reference);
+        let bytes = read(raw_tx)?;
+        let job: Value = serde_json::from_slice(&read(job_ref)?)?;
+        let archived = &job["job"];
+        let raw = &archived["raw"];
+        let cert = &archived["certified"];
+        let gpos = job["gpos"].as_str().ok_or_else(|| problem("missing signed batch G position"))?;
+        let first = job["first"].as_u64().ok_or_else(|| problem("missing signed batch first height"))?;
+        let last = job["last"].as_u64().ok_or_else(|| problem("missing signed batch last height"))?;
+        let commitment: Hash32 = serde_json::from_value(job["commitment"].clone())?;
+        let first_native_hash = serde_json::from_value(archived["audit"][0]["native_hash"].clone())?;
+        check(raw["nonce"] == nonce && raw["hash"] == json!(hash)
+            && serde_json::from_value::<Vec<u8>>(raw["raw"].clone())? == bytes
+            && batch_services::frame::commitment(&bytes) == hash
+            && cert["first_height"] == first && cert["last_height"] == last
+            && cert["gpos"] == format!("0x{gpos}") && archived["audit"][0]["height"] == first
+            && cert["commitment"] == batch_services::crypto::hex(commitment.as_bytes())
+            && first <= last, "batch differs from the original signed job")?;
+        Ok(Self { first, last, gpos: gpos.to_owned(), commitment, first_native_hash })
+    }
+}
+
+struct LostL1Reply {
+    lane: L1Lane,
+    batch_id: u64,
+    armed_tick_us: u64,
+}
+
+struct LiveX05 {
+    case_id: String,
+    gfr_b_inputs: Vec<reader_recovery::ReleasedInput>,
+    gfr_b_cuts: BTreeMap<L1Position, (super::resume_suite::api::HistoricalCut, ResumeDelivery)>,
+    held: Vec<HeldGfrB>,
+    gfr_b_restart: Option<GfrBRestart>,
+    d_b: LiveDX05,
+}
+
+#[derive(Default)]
+struct LiveDX05 {
+    inputs: Vec<reader_recovery::ReleasedInput>,
+    target: Option<DBRecoveryTarget>,
+    restart: Option<DBRestart>,
+    held: Vec<(ResumeDelivery, HeldDB)>,
+}
+
+struct DBRecoveryTarget {
+    pair: super::resume_suite::api::ResumePair,
+    position: ReplayPosition,
+    original: DBOriginal,
+}
+
+enum DBOriginal {
+    L1(NamedDBBlock),
+    Da { request: DaRequest, body: ResumeFileRef, reference: ResumeFileRef, delivery: ResumeDelivery },
+}
+
+impl DBOriginal {
+    fn ledger_entry(&self) -> reader_recovery::ReleasedInput {
+        let (kind, delivery, reference) = match self {
+            Self::L1(block) => (reader_recovery::InputKind::L1, block.delivery, &block.reference),
+            Self::Da { reference, delivery, .. } => (reader_recovery::InputKind::Da, *delivery, reference),
+        };
+        reader_recovery::ReleasedInput { reader: ResumeReader::DB, kind, delivery, raw_ref: reference.clone() }
+    }
+}
+
+#[derive(Clone)]
+struct NamedDBBlock {
+    block: batch_services::accepted_view::FinalizedBlock,
+    commands: [u64; 2],
+    delivery: ResumeDelivery,
+    reference: ResumeFileRef,
+}
+
+struct DBRestart {
+    request: boundary::RestartRequest,
+    stop_ref: ResumeFileRef,
+    reopened_ref: Option<ResumeFileRef>,
+    resumed: bool,
+    continued: bool,
+}
+
+enum HeldDB {
+    L1(u64),
+    Da(DaRequest),
+}
+
+enum HeldGfrB {
+    L1(u64),
+    Ordering(FinalizedBlock, ResumeFileRef),
+    Cut(PendingHistoricalCut),
+}
+
+struct GfrBRestart {
+    request: boundary::RestartRequest,
+    stop_ref: ResumeFileRef,
+    genesis: poc_viewer_gfr::InitInput,
+    cut: super::resume_suite::api::HistoricalCut,
+    original_cut_at: ResumeDelivery,
+    reopened: Option<(reader_recovery::StoppedGfr, ResumeFileRef)>,
+}
+
+impl LiveX05 {
+    fn for_case(input: &super::resume_suite::config::BoundInput) -> Option<Self> {
+        let case_id = &input.scenario.case_id;
+        if !matches!(case_id.as_str(), "B1-x05-before-cut" | "B1-x05-after-apply" | "B1-x05-after-first-batch") {
+            return None;
+        }
+        Some(Self { case_id: case_id.clone(), gfr_b_inputs: Vec::new(),
+            gfr_b_cuts: BTreeMap::new(), held: Vec::new(), gfr_b_restart: None, d_b: LiveDX05::default() })
+    }
+
+    fn record_gfr_b(&mut self, kind: reader_recovery::InputKind, delivery: ResumeDelivery, raw_ref: ResumeFileRef) {
+        if self.case_id == "B1-x05-after-apply" {
+            self.gfr_b_inputs.push(reader_recovery::ReleasedInput {
+                reader: ResumeReader::GfrB, kind, delivery, raw_ref,
+            });
+        }
+    }
+
+    fn record_d_b(&mut self, kind: reader_recovery::InputKind, delivery: ResumeDelivery, raw_ref: ResumeFileRef) {
+        if self.case_id != "B1-x05-after-apply" {
+            self.d_b.inputs.push(reader_recovery::ReleasedInput {
+                reader: ResumeReader::DB, kind, delivery, raw_ref,
+            });
+        }
+    }
+}
+
+struct LiveBoundary {
+    selector: boundary::Boundary,
+    receipt_stream: File,
+    controls: BTreeMap<L1Position, BoundaryControl>,
+    held_tx: Option<BoundaryTx>,
+    batch_sources: Option<BoundaryBatchSources>,
+    gfr_b_stream: Option<GfrBStream>,
+    finalized_l1: BTreeMap<u64, (Hash32, ResumeFileRef, u64)>,
+    held_reader_inputs: BTreeMap<u64, Vec<(ResumeDelivery, HeldGfrB)>>,
+    recorded_reader_hold: bool,
+    material_phase: Option<boundary::MaterialPhase>,
+    gate_da: bool,
+    gate_ordering: bool,
+    reconcile_ordering: bool,
+    reconcile_intent: Option<super::resume_suite::api::TxIntent>,
+    x02: Option<LiveX02>,
+}
+
+struct LiveX02 {
+    target: BatcherBoundaryTarget,
+    hit: Option<ResumeFileRef>,
+    continued: bool,
+}
+
+enum X02BatcherStep { Exit, Reopen, Continue }
+
+struct T14Delivery {
+    object: boundary::ReaderObject,
+    reference: ResumeFileRef,
+    origin: ResumeDelivery,
+}
+
+struct DirectedDa {
+    request: DaRequest,
+    body: ResumeFileRef,
+    origin: ResumeDelivery,
+}
+
+struct BoundaryControl {
+    pair: super::resume_suite::api::ResumePair,
+    activation_us: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GfrBStream {
+    L1,
+    Watermark,
+    Cut,
+}
+
+#[derive(Default)]
+struct BoundaryBatchSources {
+    positions: BTreeMap<String, (u64, u64)>,
+    rows: BTreeMap<(u64, u64), (Hash32, Hash32)>,
+}
+
+impl BoundaryBatchSources {
+    fn record_g(&mut self, prior: &PublicReplayState, state: &PublicReplayState, commit: &GCommit) -> M1Result<()> {
+        let tag = poc_types::hex(&checked(poc_viewer_gfr::encode_position(&commit.position))?);
+        let height = state.entries.last().map_or(state.genesis.anchor.block.height, |row| row.block.state.metadata.height);
+        check(self.positions.insert(tag, (commit.after_branch, height)).is_none(), "duplicate batch source position")?;
+        let begin = if prior.branch == state.branch { prior.entries.len() } else { 0 };
+        for (index, entry) in state.entries.iter().enumerate().skip(begin) {
+            let parent = index.checked_sub(1).map_or(state.genesis.native_hash, |i| state.entries[i].block.native_hash);
+            self.rows.insert((state.branch, entry.block.state.metadata.height), (entry.block.native_hash, parent));
+        }
+        Ok(())
+    }
+
+    fn classify(&self, root: &Path, intent: &super::resume_suite::api::TxIntent) -> M1Result<boundary::TxClass> {
+        let range = SignedBatchRange::read(
+            root, &intent.raw_tx_ref, &intent.request_or_job_ref, intent.tx_hash, intent.nonce)?;
+        self.classify_range(range)
+    }
+
+    fn classify_range(&self, range: SignedBatchRange) -> M1Result<boundary::TxClass> {
+        let SignedBatchRange { first, last, gpos, first_native_hash, .. } = range;
+        let &(branch, coverage) = self.positions.get(&gpos).ok_or_else(|| problem("signed batch has no committed G position"))?;
+        let &(native_hash, parent_native_hash) = self.rows.get(&(branch, first))
+            .ok_or_else(|| problem("signed batch has no committed first row"))?;
+        check(last <= coverage && first_native_hash == native_hash,
+            "signed batch has a different first row or G prefix")?;
+        Ok(boundary::TxClass::Batch(boundary::BatchRange { branch, first, last, parent_native_hash }))
+    }
+}
+
+fn require_original_cut_attachment(attached: bool) -> M1Result<()> {
+    check(attached, "reopened GFR B did not accept its exact original cut")
+}
+
+fn finalized_control_position(raw: &Value, block: u64, tx: u64) -> M1Result<L1Position> {
+    let quantity = |field: &str| raw[field].as_u64().ok_or_else(|| problem("missing actual control coordinate"));
+    let control = L1Position { block: quantity("block")?, tx: quantity("tx")?, log: quantity("log")? };
+    check(control.block == block && control.tx == tx,
+        "finalized control position differs from its receipt")?;
+    Ok(control)
+}
+
+struct BoundaryTx {
+    origin: ResumeDelivery,
+    release_block: u64,
+    class: boundary::TxClass,
+    intent: super::resume_suite::api::TxIntent,
+}
+
+impl BoundaryTx {
+    fn matches(&self, intent: &super::resume_suite::api::TxIntent) -> bool {
+        self.intent.lane == intent.lane && self.intent.action_id == intent.action_id
+            && self.intent.tx_hash == intent.tx_hash && self.intent.nonce == intent.nonce
+            && self.intent.raw_tx_ref == intent.raw_tx_ref
+            && self.intent.request_or_job_ref == intent.request_or_job_ref
+    }
+}
+
+impl LiveBoundary {
+    fn open(attempt: &Path, root: &Path, input: &super::resume_suite::config::BoundInput)
+        -> M1Result<Option<Self>> {
+        let invocation = super::resume_suite::runtime_capture::bound_runtime_invocation(attempt)?;
+        let bytes = super::force_suite::config::reference_bytes(attempt, &invocation)?;
+        let envelope: Value = serde_json::from_slice(&bytes)?;
+        if envelope["boundary_plan_ref"].is_null() { return Ok(None); }
+        let selector = boundary::Boundary::load(attempt, &invocation, input)?;
+        let receipt_stream = File::options().write(true).create_new(true)
+            .open(root.join("boundary-receipts.jsonl"))?;
+        let batch_sources = matches!(input.scenario.case_id.as_str(),
+            "B1-recovery-b60" | "B1-recovery-b61" | "B1-recovery-b62").then(BoundaryBatchSources::default);
+        let gfr_b_stream = match input.scenario.case_id.as_str() {
+            "B1-l1-reader-delay" => Some(GfrBStream::L1),
+            "B1-espresso-reader-delay" => Some(GfrBStream::Watermark),
+            "B1-cut-reader-delay" => Some(GfrBStream::Cut),
+            _ => None,
+        };
+        let material_phase = match input.scenario.case_id.as_str() {
+            "B1-t14-fill-wait" => Some(boundary::MaterialPhase::Fill),
+            "B1-t14-first-child-wait" => Some(boundary::MaterialPhase::FirstChild),
+            _ => None,
+        };
+        Ok(Some(Self { selector, receipt_stream, controls: BTreeMap::new(), held_tx: None, batch_sources,
+            gfr_b_stream, finalized_l1: BTreeMap::new(), held_reader_inputs: BTreeMap::new(),
+            recorded_reader_hold: false, material_phase, gate_da:input.scenario.case_id == "DA-reader-wait",
+            gate_ordering:matches!(input.scenario.case_id.as_str(), "E3b" | "E3b-reconcile"),
+            reconcile_ordering:input.scenario.case_id == "E3b-reconcile", reconcile_intent:None,x02:None }))
+    }
+
+    fn write_receipts(&mut self, receipts: &[boundary::Receipt]) -> M1Result<()> {
+        for receipt in receipts {
+            serde_json::to_writer(&mut self.receipt_stream, receipt)?;
+            self.receipt_stream.write_all(b"\n")?;
+        }
+        if !receipts.is_empty() {
+            self.receipt_stream.sync_data()?;
+        }
+        Ok(())
+    }
+
+    fn observe(&mut self, at: ResumeDelivery, input: boundary::Observation<'_>) -> M1Result<boundary::Decision> {
+        let decision = self.selector.observe(at, input)?;
+        self.write_receipts(&decision.receipts)?;
+        Ok(decision)
+    }
+}
+
 struct LiveResume<'a> {
     governance: LiveGovernance<'a>,
     readers: BTreeMap<ResumeReader, SignerReplay>,
@@ -602,12 +952,117 @@ struct LiveResume<'a> {
     polls: BTreeSet<u64>,
     anchor_members: BTreeMap<RegionId, (u64, Pid)>,
     anchor_requests: BTreeMap<(ResumeReader, RegionId), (u64, u64, Hash32, u64)>,
-    transaction: Option<(Hash32, u64)>,
-    applied_target: Option<u64>,
-    completed_recovery: Option<u64>,
+    releases: BTreeMap<Hash32, ReleasedGovernanceTx>,
+    active_control: Option<Hash32>,
+    lost_replies: Vec<LostL1Reply>,
+    batch_releases: BTreeMap<Hash32, ReleasedGovernanceTx>,
+    applied_resume: Option<AppliedResume>,
+    completed_recovery: Option<RecoveryEndpoint>,
     capability_sample: Option<CapabilityAttempt>,
     capability_revision: u64,
-    pending_cuts: Vec<super::resume_suite::api::HistoricalCut>,
+    pending_cuts: Vec<PendingHistoricalCut>,
+    cut_witnesses: BTreeMap<(ResumeReader, L1Position), CutWitness>,
+    boundary: Option<LiveBoundary>,
+    x05: Option<LiveX05>,
+    authority_capture_seq: Option<u64>,
+    authority_record_ref: Option<ResumeFileRef>,
+    frozen: Option<FrozenResumePrefix>,
+}
+
+struct AppliedResume {
+    position: L1Position,
+    branch: u64,
+    target_height: u64,
+}
+
+struct RecoveryEndpoint {
+    tick_us: u64,
+    branch: u64,
+    height: u64,
+    reference: ResumeFileRef,
+}
+
+#[derive(Clone, Copy)]
+enum ResumeStop {
+    RecoveryEndpoint,
+    HardLimit,
+    EventLimit,
+}
+
+#[derive(Debug)]
+struct ResumeEventLimit;
+
+impl std::fmt::Display for ResumeEventLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RESUME event limit reached before the recovery endpoint was sealed")
+    }
+}
+
+impl std::error::Error for ResumeEventLimit {}
+
+struct FrozenResumePrefix {
+    reference: ResumeFileRef,
+    hashes: Vec<(u64, Hash32)>,
+}
+
+struct ResumeL1Gates {
+    mining: bool,
+    finality: bool,
+    mine_offered: u64,
+    finality_offered: u64,
+    included_ticks: BTreeMap<u64, u64>,
+    next_finality_tick: u64,
+    retry_tick: Option<u64>,
+}
+
+struct ResumeFaultGates {
+    reachability: [u8; 3],
+    participation: [u8; 3],
+    signer_running: [bool; 3],
+    worker_anchors: BTreeSet<(Pid, u64)>,
+    publisher_paths: BTreeSet<(ResumeReader, RegionId)>,
+    signer_inputs: BTreeMap<ResumeReader, Vec<(ResumeDelivery, HeldSignerInput)>>,
+}
+
+enum HeldSignerInput {
+    Governance(SignerInput),
+    Ordering(FinalizedBlock, ResumeFileRef),
+    L1(u64),
+    Cut(PendingHistoricalCut),
+    Capability(Arc<super::resume_suite::downstream::live::capability::CapabilitySample>),
+}
+
+impl Default for ResumeFaultGates {
+    fn default() -> Self {
+        Self {
+            reachability: [31; 3], participation: [31; 3], signer_running: [true; 3],
+            worker_anchors: BTreeSet::new(), publisher_paths: BTreeSet::new(),
+            signer_inputs: BTreeMap::new(),
+        }
+    }
+}
+
+impl Default for ResumeL1Gates {
+    fn default() -> Self {
+        Self { mining: true, finality: true, mine_offered: 0, finality_offered: 0,
+            included_ticks: BTreeMap::new(), next_finality_tick: 0, retry_tick: None }
+    }
+}
+
+struct PendingHistoricalCut {
+    cut: super::resume_suite::api::HistoricalCut,
+    produced: ResumeDelivery,
+    delivered: Option<ResumeDelivery>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct CutWitness {
+    source_reader: ResumeReader,
+    cut_ref: ResumeFileRef,
+    receipt_ref: ResumeFileRef,
+    produced: ResumeDelivery,
+    delivered: ResumeDelivery,
+    verified: ResumeDelivery,
 }
 
 struct Hub<'a> {
@@ -656,6 +1111,11 @@ struct Hub<'a> {
     live: Option<LiveResume<'a>>,
     capture: Option<RuntimeCapture>,
     upstream_polls: BTreeSet<u64>,
+    resume_l1_gates: ResumeL1Gates,
+    resume_stop: Option<ResumeStop>,
+    resume_fault_attempts: BTreeSet<u64>,
+    resume_fault_destinations: BTreeSet<(u64, String)>,
+    resume_fault_gates: ResumeFaultGates,
 
 }
 
@@ -719,8 +1179,12 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
                 latest_record: None, wait: None,
             }))).collect::<M1Result<_>>()?;
         capture = Some(RuntimeCapture::open(attempt, &run.input.scenario.run_id, &run.input.profile, &run.genesis_ref)?);
+        let boundary = LiveBoundary::open(attempt, &root, &run.input)?;
+        let x05 = LiveX05::for_case(&run.input);
+        check(x05.is_none() || boundary.is_some(), "X05 invocation lacks a bound restart plan")?;
         Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
-            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new() })
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), releases: BTreeMap::new(), active_control: None, lost_replies: Vec::new(), batch_releases: BTreeMap::new(), applied_resume: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05,
+            authority_capture_seq: None, authority_record_ref: None, frozen: None })
     } else { None };
     let mut hub = Hub {
         trace: File::options()
@@ -765,10 +1229,19 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         contrast_complete: false,
         resume, resume_probe, derived_head:None, conflict_seen:false, included_cursor:0,
         m5, m5_held:None, m5_eligibility:None, m5_solution:None,
-        suite, upstream, live, capture, upstream_polls: BTreeSet::new(),
+        suite, upstream, live, capture, upstream_polls: BTreeSet::new(), resume_l1_gates: ResumeL1Gates::default(),
+        resume_stop: None, resume_fault_attempts: BTreeSet::new(), resume_fault_destinations: BTreeSet::new(),
+        resume_fault_gates: ResumeFaultGates::default(),
     };
     let execution = hub.run_inner().await;
     let exits = hub.reap(execution.is_ok()).await;
+    let execution = match execution {
+        Err(error) if error.is::<ResumeEventLimit>() => {
+            hub.resume_stop = Some(ResumeStop::EventLimit);
+            Ok(())
+        }
+        result => result,
+    };
     let l1 = hub.l1.take().map_or(Ok(()), l1::Port::finish);
     let result = execution.and(exits).and(l1).and_then(|()| hub.complete());
     if let Err(error) = &result {
@@ -823,10 +1296,8 @@ impl Hub<'_> {
             || self.suite.as_ref().map_or(MAX_EVENTS, |suite| suite.max_events),
             |run| run.input.profile.limits.max_events,
         );
-        check(
-            tick >= self.now.tick && self.next_id < max,
-            "M1 scheduler bound or time regression",
-        )?;
+        check(tick >= self.now.tick, "M1 scheduler time regression")?;
+        self.check_event_capacity(max)?;
         self.next_id += 1;
         let key = Key {
             tick,
@@ -846,6 +1317,31 @@ impl Hub<'_> {
         };
         self.events.insert(key, event);
         Ok(())
+    }
+
+    fn resume_requires_next_regular(&self) -> bool {
+        self.upstream.as_ref().is_some_and(|run| run.formal && run.input.scenario.end.stop
+            == super::resume_suite::config::StopCondition::BothDVerifyNextRegular)
+    }
+
+    fn check_event_capacity(&self, limit: u64) -> M1Result<()> {
+        if self.next_id >= limit && self.resume_requires_next_regular() {
+            return Err(Box::new(ResumeEventLimit));
+        }
+        check(self.next_id < limit, "M1 scheduler bound")
+    }
+
+    fn resume_signer_running(&self, reader: ResumeReader) -> bool {
+        RESUME_SIGNERS.iter().position(|member| *member == reader)
+            .is_none_or(|id| self.resume_fault_gates.signer_running[id])
+    }
+
+    fn resume_region_member_allowed(mask: [u8; 3], pid: Pid) -> bool {
+        mask[usize::from(pid.region().get())] & (1 << pid.member().get()) != 0
+    }
+
+    fn resume_worker_participates(&self, node: u32) -> bool {
+        Self::resume_region_member_allowed(self.resume_fault_gates.participation, self.workers[node as usize].pid)
     }
 
     async fn spawn(&mut self) -> M1Result<()> {
@@ -979,6 +1475,7 @@ impl Hub<'_> {
                 next_config: None,
                 launched: false,
                 pending_prepare: None,
+                join_not_before: BTreeMap::new(),
                 local_ready: false,
                 last_manager_time_us: 0,
                 route_clock: None,
@@ -1192,11 +1689,26 @@ impl Hub<'_> {
                 .manager
                 .dispatchable(worker.last_manager_time_us)
                 .into_iter()
-                .find(|intent| match intent.kind {
-                    ActionKind::Prepare { .. } => worker.pending_prepare.is_none()
-                        && (!multi_cid || worker.next_config.is_none() || worker.terminal),
-                    ActionKind::Publish { .. } => false,
-                    _ => true,
+                .find(|intent| {
+                    if !self.resume_worker_participates(node)
+                        && matches!(intent.kind, ActionKind::Create { .. } | ActionKind::Prepare { .. }
+                            | ActionKind::Enter { .. } | ActionKind::SelectBack { .. }) {
+                        return false;
+                    }
+                    join_dispatchable(&worker.join_not_before, &intent.kind, self.now.tick)
+                        && match intent.kind {
+                            ActionKind::Prepare { cid, .. } => {
+                                let withheld = worker.manager.view().program(cid).is_some_and(|entry| {
+                                    let descriptor = &entry.descriptor;
+                                    descriptor.plan.cause == BoundaryCause::Resume
+                                        && self.resume_fault_gates.worker_anchors.contains(&(worker.pid, descriptor.anchor.block.height))
+                                });
+                                !withheld && worker.pending_prepare.is_none()
+                                    && (!multi_cid || worker.next_config.is_none() || worker.terminal)
+                            }
+                            ActionKind::Publish { .. } => false,
+                            _ => true,
+                        }
                 })
                 .cloned();
             let Some(intent) = intent else {
@@ -1238,6 +1750,7 @@ impl Hub<'_> {
                     )?;
                 }
                 ActionKind::Prepare { cid, .. } => {
+                    let join_not_before_us = self.workers[node as usize].join_not_before.get(&cid).copied();
                     let descriptor = self.workers[node as usize]
                         .manager
                         .view()
@@ -1272,7 +1785,7 @@ impl Hub<'_> {
                         Some(node),
                         json!({
                             "action": action_id(id), "cid": cid, "anchor": install.execution.anchor,
-                            "state_root": install.execution.state.root()?,
+                            "state_root": install.execution.state.root()?, "join_not_before_us": join_not_before_us,
                         }),
                     )?;
                     self.workers[node as usize].pending_prepare = Some((intent, install));
@@ -1290,6 +1803,7 @@ impl Hub<'_> {
                 ActionKind::Enter {
                     cid, instance_ref, ..
                 } => {
+                    let join_not_before_us = self.workers[node as usize].join_not_before.get(&cid).copied();
                     let start = self.cfg(node)?.start();
                     let ack = self.grant(node, input::Kind::Start(start)).await?;
                     require_lifecycle(&ack, cid, "started")?;
@@ -1300,6 +1814,7 @@ impl Hub<'_> {
                         json!({
                             "cid": cid, "action": action_id(id), "local_time_us": entry_time_us,
                             "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
+                            "join_not_before_us": join_not_before_us,
                         }),
                     )?;
                     self.manager_receipt(
@@ -1437,9 +1952,18 @@ impl Hub<'_> {
         if self.next_step == 0 && let Some(suite) = &self.suite && let Some(delay) = suite.evidence.paused_grant_us()? {
             tokio::time::sleep(Duration::from_micros(delay)).await;
         }
+        let paused_grant = if self.next_step == 0
+            && let Some(capture) = &self.capture
+            && let Some(pause) = capture.begin_first_grant_pause(self.now.tick, self.next_step, node)? {
+            tokio::time::sleep(pause.duration()).await;
+            Some(pause.finish(self.now.tick, self.next_step)?)
+        } else { None };
         self.next_step += 1;
         let member = node % 5;
         let grant_event = if multi_cid {
+            if let Some(run) = &self.upstream {
+                self.check_event_capacity(run.input.profile.limits.max_events)?;
+            }
             self.next_id += 1;
             self.next_id
         } else { self.now.id };
@@ -1465,10 +1989,12 @@ impl Hub<'_> {
         }
         let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
+        let mut pause_receipt = None;
         if self.capture.is_some() {
             let raw = self.upstream.as_mut().expect("RESUME runtime").bytes(&bytes)?;
             let at = ResumeDelivery { event_id: grant.event_id, producer_seq: grant.logical_step_id,
                 produced_tick_us: grant.tick_us, delivered_tick_us: grant.tick_us, causal_wave: grant.causal_wave };
+            pause_receipt = paused_grant.map(|pause| (pause, raw.clone()));
             self.capture_resume_event(at, "hub", &format!("worker-{node}"), "native_grant", raw, None, None)?;
         }
         let mut detail = json!({
@@ -1589,6 +2115,9 @@ impl Hub<'_> {
                 "record":ack.durable_step_sequence,"head":poc_types::hex(&ack.durable_step_hash),"witness":ack.witness_receipt});
         }
         self.log("AckCommitted", Some(node), detail)?;
+        if let Some((pause, grant_ref)) = pause_receipt {
+            self.capture.as_mut().expect("RESUME capture").record_grant_pause(pause, &grant_ref)?;
+        }
         if self.capture.is_some() {
             let raw = self.upstream.as_mut().expect("RESUME runtime").bytes(bytes)?;
             let at = ResumeDelivery { event_id: ack.event_id, producer_seq: ack.logical_step_id,
@@ -1671,6 +2200,9 @@ impl Hub<'_> {
         ack: &p::Ack,
     ) -> M1Result<()> {
         let prepared = prepared_from_ack(self.workers[node as usize].pid, &pending, &install, ack)?;
+        let join_not_before_us = self.workers[node as usize].join_not_before.get(&prepared.cid).copied();
+        check(join_not_before_us.is_none_or(|tick| self.now.tick >= tick),
+            "native preparation completed before the session join bound")?;
         self.log(
             "Ready",
             Some(node),
@@ -1678,6 +2210,7 @@ impl Hub<'_> {
                 "cid": prepared.cid, "action": action_id(pending.id), "anchor": prepared.anchor,
                 "state_root": install.execution.state.root()?, "execution_ref": prepared.execution_ref,
                 "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
+                "join_not_before_us": join_not_before_us,
             }),
         )?;
         self.commit_manager(node, ManagerInput::PreparationCompleted(prepared.clone()))?;
@@ -1921,6 +2454,10 @@ impl Hub<'_> {
         if src.offline || dst.offline {
             self.finish_route(route)?;
             return self.log("NetworkDroppedOffline", Some(dest), detail);
+        }
+        if !self.resume_worker_participates(dest) {
+            self.finish_route(route)?;
+            return self.log("NetworkDroppedParticipation", Some(dest), detail);
         }
         let cid = Cid::new(Hash32::new(id32(&frame.envelope.cid)?));
         let assignment = assigned_route(&dst.manager, cid, dst.last_manager_time_us);
@@ -2172,12 +2709,29 @@ impl Hub<'_> {
     }
 
     fn apply_manager_records(&mut self, node: u32, records: &[(u64, RecordDelivery)]) -> M1Result<()> {
+        let controlled_resume = self.upstream.is_some();
+        let region = self.workers[node as usize].pid.region();
+        let delay = 1_000 + u64::from(node % 5) * STARTUP_SKEW_US;
+        let mut new_bound = None;
         let mut assigned = false;
         for (sequence, delivery) in records {
-            assigned |= delivery.record().events.iter().any(|event| {
-                matches!(&event.body, LifecycleBody::SessionAssigned { descriptor }
-                    if descriptor.plan.region == self.workers[node as usize].pid.region())
-            });
+            for event in &delivery.record().events {
+                if let LifecycleBody::SessionAssigned { descriptor } = &event.body
+                    && descriptor.plan.region == region {
+                    assigned = true;
+                    if controlled_resume {
+                        let worker = &mut self.workers[node as usize];
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            worker.join_not_before.entry(descriptor.cid)
+                        {
+                            let not_before = self.now.tick.checked_add(delay)
+                                .ok_or_else(|| problem("session join tick overflow"))?;
+                            entry.insert(not_before);
+                            new_bound = Some(not_before);
+                        }
+                    }
+                }
+            }
             let verified = VerifiedReplayInput {
                 source: self.source, seq: *sequence, record: delivery.record().clone(),
                 validation_ref: delivery.id(),
@@ -2189,7 +2743,12 @@ impl Hub<'_> {
             };
             self.commit_manager(node, input)?;
         }
-        let delay = if assigned { 1_000 + u64::from(node % 5) * STARTUP_SKEW_US } else { 0 };
+        if let Some(not_before) = new_bound {
+            self.schedule(not_before, Event::Actions(node))?;
+        }
+        // Other due work may run immediately. The per-cid bound also covers
+        // wakeups from unrelated records, clock readiness and native receipts.
+        let delay = if assigned && !controlled_resume { delay } else { 0 };
         self.schedule(self.now.tick + delay, Event::Actions(node))
     }
 
@@ -2475,8 +3034,44 @@ impl Hub<'_> {
     fn resume_signer_input(&mut self, reader: ResumeReader, produced: u64, input: SignerInput) -> M1Result<()> {
         let mut at = self.resume_delivery()?;
         at.produced_tick_us = produced;
+        self.resume_signer_input_at(reader, at, input)
+    }
+
+    fn resume_hold_signer(&mut self, reader: ResumeReader, at: ResumeDelivery, input: HeldSignerInput) {
+        self.resume_fault_gates.signer_inputs.entry(reader).or_default().push((at, input));
+    }
+
+    fn resume_signer_input_at(&mut self, reader: ResumeReader, at: ResumeDelivery, input: SignerInput) -> M1Result<()> {
+        let path_held = matches!(&input, SignerInput::PublisherPath(path)
+            if self.resume_fault_gates.publisher_paths.contains(&(reader, path.region)));
+        if !self.resume_signer_running(reader) || path_held {
+            if let SignerInput::PublisherPath(path) = &input {
+                self.log("ResumePublisherPathHeld", None,
+                    json!({"reader":reader,"region":path.region,"source_ref":path.evidence_ref,"delivery":at}))?;
+            }
+            if !matches!(input, SignerInput::Clock(_)) {
+                self.resume_hold_signer(reader, at, HeldSignerInput::Governance(input));
+            }
+            return Ok(());
+        }
         self.live.as_mut().expect("live committee").governance.receive(at, reader, input)?;
         self.resume_schedule_gov_poll(self.now.tick + 1)
+    }
+
+    fn resume_release_signer_inputs(&mut self, reader: ResumeReader) -> M1Result<()> {
+        if !self.resume_signer_running(reader) { return Ok(()); }
+        let held = self.resume_fault_gates.signer_inputs.remove(&reader).unwrap_or_default();
+        for (origin, input) in held {
+            let at = ResumeDelivery { delivered_tick_us: self.now.tick, causal_wave: self.now.wave, ..origin };
+            match input {
+                HeldSignerInput::Governance(input) => self.resume_signer_input_at(reader, at, input)?,
+                HeldSignerInput::Ordering(row, reference) => self.resume_receive_ordering(reader, row, reference, Some(at))?,
+                HeldSignerInput::L1(slot) => self.resume_batch_l1_at(Some(reader), slot, at)?,
+                HeldSignerInput::Cut(pending) => self.resume_receive_cut(pending, at)?,
+                HeldSignerInput::Capability(sample) => self.resume_capability_at(reader, at, sample)?,
+            }
+        }
+        self.resume_apply_cuts()
     }
 
     fn resume_schedule_gov_poll(&mut self, tick: u64) -> M1Result<()> {
@@ -2544,7 +3139,8 @@ impl Hub<'_> {
     fn resume_probe_reply(&mut self, request: ProbeRequest) -> M1Result<()> {
         use super::force_suite::{probe, types::ProbeReply};
         let worker = &mut self.workers[usize::from(request.pid.get())];
-        if worker.offline || worker.child.try_wait()?.is_some() { return Ok(()); }
+        if !Self::resume_region_member_allowed(self.resume_fault_gates.reachability, request.pid)
+            || worker.offline || worker.child.try_wait()?.is_some() { return Ok(()); }
         let key = commonware_cryptography::ed25519::PrivateKey::from_seed(303_000 + u64::from(request.pid.get()));
         let reply = ProbeReply { challenge_bytes: request.challenge_bytes.clone(), pid: request.pid,
             signature: probe::sign(&key, &request), received_us: self.now.tick };
@@ -2589,35 +3185,69 @@ impl Hub<'_> {
             InputRef::Expire(height) => json!({"kind":"expire","height":height}),
             InputRef::SessionEnd(session) => json!({"kind":"session_end","session":session}),
         };
-        let mut physical = None;
-        let effects = row.effects.iter().map(|effect| match effect {
-            ReplayEffect::Append { first,last,source:GlobalSource::Regional(key) } => {
-                if let Some(complete) = state.publications.results.get(key).and_then(|entry|entry.q_avail) {
-                    physical = Some(json!({"physical_hash":key.block_hash,"cid":key.cid,"first_complete_q":complete,
-                        "first_height":first,"last_height":last}));
+        let mut outcome = None;
+        let mut kind = if row.position.kind == ReplayKind::Expire { "g_expire" } else { "g_commit" };
+        let effects = row.effects.iter().map(|effect| -> M1Result<Value> {
+            Ok(match effect {
+                ReplayEffect::Append { first,last,source:GlobalSource::Regional(key) } => {
+                    let complete = state.publications.results.get(key).and_then(|entry|entry.q_avail)
+                        .ok_or_else(||problem("committed regional append lacks its first complete position"))?;
+                    let offset = last.checked_sub(state.genesis.anchor.block.height)
+                        .and_then(|index|index.checked_sub(1)).ok_or_else(||problem("invalid G append height"))?;
+                    let entry = state.entries.get(usize::try_from(offset)?)
+                        .ok_or_else(||problem("G append outcome has no exact committed row"))?;
+                    check(entry.position == row.position && entry.source == GlobalSource::Regional(*key)
+                        && entry.block.physical_digest == Some(key.block_hash)
+                        && entry.block.state.metadata.height == *last,
+                        "G append outcome differs from the selected physical row")?;
+                    kind = "g_append";
+                    outcome = Some(json!({
+                        "physical_hash":key.block_hash,"cid":key.cid,"first_complete_q":complete,
+                        "first_height":first,"last_height":last,"height":last,
+                        "origin":entry.block.state.metadata.origin,"native_hash":entry.block.native_hash,
+                        "post_state_root":entry.block.state.root()?,
+                    }));
+                    json!({"kind":"append","first_height":first,"last_height":last,"cid":key.cid,
+                        "physical_hash":key.block_hash})
                 }
-                json!({"kind":"append","first_height":first,"last_height":last,"cid":key.cid,"physical_hash":key.block_hash})
-            }
-            ReplayEffect::Append { first,last,source:GlobalSource::Derived{resume_position,height} } =>
-                json!({"kind":"append","first_height":first,"last_height":last,"resume_position":resume_position,"height":height}),
-            ReplayEffect::Reset { resume_position,target_height,cut_digest } =>
-                json!({"kind":"reset","resume_position":resume_position,"target_height":target_height,"cut_digest":cut_digest}),
-            ReplayEffect::Duty { .. } => json!({"kind":"duty"}),
-        }).collect::<Vec<_>>();
+                ReplayEffect::Append { first,last,source:GlobalSource::Derived{resume_position,height} } =>
+                    json!({"kind":"append","first_height":first,"last_height":last,"resume_position":resume_position,"height":height}),
+                ReplayEffect::Reset { resume_position,target_height,cut_digest } => {
+                    let witness=self.live.as_ref().and_then(|live|live.cut_witnesses.get(&(reader,*resume_position)))
+                        .ok_or_else(||problem("GFR applied before recording its named cut evidence"))?;
+                    let basis=record.resume_material()
+                        .ok_or_else(||problem("RESUME record lacks its actual anchor"))?;
+                    check(basis.position==*resume_position && basis.target.anchor.block.height==*target_height,
+                        "captured anchor does not correspond to committed replacement")?;
+                    kind = "g_replace";
+                    outcome = Some(json!({
+                        "l1_position":resume_position,"target_height":target_height,"cut_digest":cut_digest,
+                        "cut":witness,"native_hash":basis.target.native_hash,
+                        "post_state_root":basis.target.state.root()?,
+                    }));
+                    json!({"kind":"reset","resume_position":resume_position,"target_height":target_height,
+                        "cut_digest":cut_digest,"cut_ref":witness.cut_ref})
+                }
+                ReplayEffect::Duty { .. } => json!({"kind":"duty"}),
+            })
+        }).collect::<M1Result<Vec<_>>>()?;
         let reference = self.resume_raw(&json!({"reader":reader,
             "position":poc_types::hex(&checked(poc_viewer_gfr::encode_position(&row.position))?),
             "record_id":record.id(),"event_ids":record.event_ids(),"branch_before":before_branch,
             "branch_after":state.branch,"events":row.events,"input":input,"effects":effects}))?;
         let at = self.resume_delivery()?;
-        let kind = match row.position.kind {
-            ReplayKind::Resume => "g_replace",
-            ReplayKind::Expire => "g_expire",
-            _ if physical.is_some() => "g_append",
-            _ => "g_commit",
-        };
-        let outcome = physical.as_ref().map(|value|self.resume_raw(value)).transpose()?;
+        if kind=="g_replace" && let Some(value)=&mut outcome {
+            value["applied"]=json!(at);
+        }
+        let outcome = outcome.as_ref().map(|value|self.resume_raw(value)).transpose()?;
         self.capture_resume_outcome(at, "gfr", resume_capture_reader(reader), kind,
             reference.clone(), Some(&row.position), None,outcome)?;
+        if reader == ResumeReader::GfrA {
+            let seq = self.capture.as_ref().expect("RESUME capture").last_seq();
+            let live = self.live.as_mut().expect("live");
+            live.authority_capture_seq = Some(seq);
+            live.authority_record_ref = Some(reference.clone());
+        }
         Ok(reference)
     }
 
@@ -2625,6 +3255,7 @@ impl Hub<'_> {
         loop {
             let live = self.live.as_ref().expect("live committee");
             let actor = live.readers.get(&reader).expect("named public replay");
+            if actor.public.is_stopped() { return Ok(()); }
             let (status, next) = actor.public.plan_resume_position(&self.public)?;
             let Some(next) = next else {
                 let waiting = match status {
@@ -2638,6 +3269,14 @@ impl Hub<'_> {
                         }),
                     _ => None,
                 };
+                let observe = reader == ResumeReader::GfrB
+                    && live.boundary.as_ref().is_some_and(|boundary| boundary.gfr_b_stream.is_some()
+                        || boundary.material_phase.is_some())
+                    && waiting.as_ref().is_some_and(|wait| {
+                        actor.wait.as_ref().is_none_or(|prior| prior.next_gfr_position != wait.next_gfr_position
+                            || prior.l1_position != wait.l1_position || prior.missing != wait.missing)
+                    });
+                if observe { self.capture_resume_reader_wait(waiting.as_ref().expect("actual reader wait"))?; }
                 self.live.as_mut().expect("live committee").readers.get_mut(&reader).expect("named replay").wait = waiting;
                 return Ok(());
             };
@@ -2655,32 +3294,520 @@ impl Hub<'_> {
             }
             let actor = self.live.as_mut().expect("live committee").readers.get_mut(&reader).expect("named replay");
             actor.public.commit_resume_position(next);
-            actor.latest_record = Some(archive);
+            actor.latest_record = Some(archive.clone());
+            if reader == ResumeReader::GfrB && let Some(basis) = record.resume_material() {
+                self.resume_t14_after_apply(basis.position, &archive)?;
+            }
+            if reader == ResumeReader::GfrB && record.record().position.kind == ReplayKind::Resume
+                && self.resume_gfr_b_restart_point(&record.record().position, &archive)? {
+                return Ok(());
+            }
         }
+    }
+
+    fn resume_gfr_b_restart_point(&mut self, position: &ReplayPosition, applied: &ResumeFileRef) -> M1Result<bool> {
+        let Some(x05) = self.live.as_ref().and_then(|live| live.x05.as_ref()) else { return Ok(false); };
+        if x05.case_id != "B1-x05-after-apply" || x05.gfr_b_restart.is_some() { return Ok(false); }
+        let ReplayIndex::L1(control_position) = position.index else {
+            return Err(problem("X05 GFR B application has no L1 position"));
+        };
+        let (cut, original_cut_at) = x05.gfr_b_cuts.get(&control_position).cloned()
+            .ok_or_else(|| problem("GFR B RESUME has no released cut at its actual position"))?;
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let applied_at = self.resume_delivery()?;
+        let at = self.resume_delivery()?;
+        let live = self.live.as_mut().expect("RESUME live");
+        let x05 = live.x05.as_mut().expect("X05");
+        let boundary = live.boundary.as_mut().expect("X05 boundary");
+        let pair = boundary.controls.get(&cut.pair.resume_recorded).map(|control| control.pair.clone())
+            .ok_or_else(|| problem("GFR B applied before the boundary saw its finalized receipt"))?;
+        let mut cut_pair = cut.pair.clone();
+        check(cut_pair.receipt_ref.sha256 == pair.receipt_ref.sha256, "GFR B cut has a different control receipt")?;
+        cut_pair.receipt_ref = pair.receipt_ref.clone();
+        check(cut_pair == pair, "GFR B cut names a different finalized control")?;
+        boundary.observe(applied_at, boundary::Observation::ReaderResumeApplied {
+            reader: ResumeReader::GfrB, pair: &pair, application_ref: applied,
+        })?;
+        let actor = &mut live.readers.get_mut(&ResumeReader::GfrB).expect("GFR B").public;
+        let point = reader_recovery::RecoveryPoint {
+            id: x05.case_id.clone(), reader: ResumeReader::GfrB, stage: reader_recovery::Stage::AfterApply,
+            resume: position.clone(), recovered_batch: None, trigger_ref: applied.clone(),
+        };
+        let prepared = reader_recovery::prepare_gfr(&attempt, at, point, actor.replay(), &x05.gfr_b_inputs)?;
+        let Some(request) = boundary.observe(at, boundary::Observation::RestartPoint {
+            reader: ResumeReader::GfrB, phase: boundary::RestartPhase::AfterApply, pair: &pair,
+            checkpoint: prepared.checkpoint_ref(), recovered: None,
+        })?.restart else { return Ok(false); };
+        let state = actor.state();
+        let genesis = poc_viewer_gfr::InitInput::Genesis {
+            config: state.config.clone(), genesis: state.genesis.clone(), parameters: state.parameters,
+            expected_verification: state.verification.clone(),
+        };
+        let stopped = reader_recovery::retire_gfr(&attempt, at, prepared, actor.recovery_slot())?;
+        let stop_ref = stopped.stop_ref().clone();
+        x05.gfr_b_restart = Some(GfrBRestart {
+            request, stop_ref: stop_ref.clone(), genesis, cut, original_cut_at, reopened: None,
+        });
+        self.capture_resume_event(at, "hub", "gfr_b", "x05_stopped", stop_ref, Some(position), None)?;
+        self.schedule(self.now.tick, Event::ResumeReopenGfrB)?;
+        Ok(true)
+    }
+
+    fn resume_reopen_gfr_b(&mut self) -> M1Result<()> {
+        use reader_recovery::{GfrInputs, Reopened};
+        let at = self.resume_delivery()?;
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let live = self.live.as_mut().expect("RESUME live");
+        let x05 = live.x05.as_mut().expect("X05");
+        let actor = &mut live.readers.get_mut(&ResumeReader::GfrB).expect("GFR B").public;
+        let restart = x05.gfr_b_restart.as_ref().ok_or_else(|| problem("missing GFR B restart request"))?;
+        check(actor.is_stopped(), "X05 must reopen the actual stopped GFR B slot")?;
+        let (stopped, restored) = actor.recovery_context(&self.public, |reads, services| {
+            let inputs = || GfrInputs { reads, services };
+            match reader_recovery::materialize_stopped_gfr(&attempt, at, &restart.stop_ref, &restart.genesis, inputs())? {
+                Reopened::Ready { instance, .. } => {
+                    let restored = reader_recovery::reopen_gfr(&attempt, at, &instance, inputs(), inputs())?;
+                    Ok((Some(instance), restored))
+                }
+                Reopened::Wait { evidence } => Ok((None, Reopened::Wait { evidence })),
+            }
+        })?;
+        match restored {
+            Reopened::Wait { evidence } => {
+                let run_id = self.upstream.as_ref().expect("RESUME").input.scenario.run_id.clone();
+                self.capture.as_mut().expect("RESUME capture").record(EventRecord {
+                    schema_version: 1, run_id, seq: 0, producer: "hub".into(), recipient: "gfr_b".into(),
+                    kind: "x05_restore_wait".into(), delivery: at, tie_rank: poc_types::hex(&self.now.tie),
+                    public_key_us: None, replay_position: None, l1_position: Some(restart.request.position),
+                    local_clock: None, raw_ref: evidence, committed_ack_ref: None,
+                    outcome: TraceOutcome::Wait, outcome_ref: None,
+                })?;
+            }
+            Reopened::Ready { instance, evidence } => {
+                let position = instance.public_state().pc.clone()
+                    .ok_or_else(|| problem("reopened GFR B has no public position"))?;
+                actor.commit_resume_position(instance);
+                let request = restart.request.clone();
+                live.boundary.as_mut().expect("X05 boundary").observe(at, boundary::Observation::Restarted {
+                    request: &request, loaded_checkpoint: &request.checkpoint, raw_ref: &evidence,
+                })?;
+                x05.gfr_b_restart.as_mut().expect("restart").reopened =
+                    Some((stopped.expect("reopened from durable checkpoint"), evidence.clone()));
+                let held = std::mem::take(&mut x05.held);
+                self.capture_resume_event(at, "hub", "gfr_b", "x05_reopened", evidence, Some(&position), None)?;
+                self.resume_apply_cuts()?;
+                self.resume_follower_replay(ResumeReader::GfrB)?;
+                for event in held {
+                    match event {
+                        HeldGfrB::L1(slot) => self.resume_gfr_b_l1(slot)?,
+                        HeldGfrB::Ordering(row, reference) =>
+                            self.resume_reader_ordering(ResumeReader::GfrB, row, reference)?,
+                        HeldGfrB::Cut(pending) => {
+                            self.live.as_mut().expect("live").pending_cuts.push(pending);
+                            self.resume_apply_cuts()?;
+                        }
+                    }
+                }
+                self.schedule(self.now.tick, Event::ResumeRedeliverGfrBCut)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn resume_redeliver_gfr_b_cut(&mut self) -> M1Result<()> {
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let at = self.resume_delivery()?;
+        let restart = self.live.as_ref().expect("RESUME live").x05.as_ref().expect("X05")
+            .gfr_b_restart.as_ref().ok_or_else(|| problem("X05 original cut missing"))?;
+        let (cut, original_at) = (restart.cut.clone(), restart.original_cut_at);
+        let duplicate = reader_recovery::ReleasedInput {
+            reader: ResumeReader::GfrB, kind: reader_recovery::InputKind::Cut,
+            delivery: original_at, raw_ref: cut.cut_ref.clone(),
+        };
+        let returned = ResumeDelivery {
+            delivered_tick_us: at.delivered_tick_us, causal_wave: at.causal_wave, ..original_at
+        };
+        let actor = &mut self.live.as_mut().expect("RESUME live")
+            .readers.get_mut(&ResumeReader::GfrB).expect("GFR B").public;
+        let before = actor.replay().checkpoint();
+        let receipt = serde_json::from_slice(&super::force_suite::config::reference_bytes(&attempt, &cut.pair.receipt_ref)?)?;
+        let bytes = super::force_suite::config::reference_bytes(&attempt, &cut.cut_ref)?;
+        require_original_cut_attachment(
+            actor.attach_resume_cut(ResumeReader::GfrB, &cut, bytes, &receipt, &self.public.inputs)?,
+        )?;
+        self.capture_resume_event(returned, "d_b", "gfr_b", "g_cut_redelivery", cut.cut_ref, None, None)?;
+        self.resume_follower_replay(ResumeReader::GfrB)?;
+        let live = self.live.as_ref().expect("RESUME live");
+        let x05 = live.x05.as_ref().expect("X05");
+        let (stopped, reopened_ref) = x05.gfr_b_restart.as_ref().expect("restart").reopened.as_ref()
+            .ok_or_else(|| problem("GFR B has not reopened"))?;
+        let current = live.readers[&ResumeReader::GfrB].public.replay();
+        let evidence = reader_recovery::verify_gfr_redelivery(&attempt, returned, stopped, reopened_ref,
+            &x05.gfr_b_inputs, &duplicate, &before, current)?;
+        self.capture_resume_event(at, "hub", "gfr_b", "x05_duplicate", evidence, None, None)
+    }
+
+    fn resume_d_b_holds_inputs(&self) -> bool {
+        self.live.as_ref().and_then(|live| live.x05.as_ref())
+            .and_then(|x05| x05.d_b.restart.as_ref())
+            .is_some_and(|restart| !restart.resumed)
+    }
+
+    fn resume_d_b_before_cut(&mut self, wait: &super::resume_suite::api::Wait) -> M1Result<()> {
+        if wait.reader != ResumeReader::DB || !wait.missing.iter().any(|reason| reason == "named_d_before_cursor_set") {
+            return Ok(());
+        }
+        let at = self.resume_delivery()?;
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let live = self.live.as_mut().expect("live");
+        let x05 = live.x05.as_mut().expect("X05");
+        let target = x05.d_b.target.as_ref().ok_or_else(|| problem("D B wait lacks its named finalized block"))?;
+        check(wait.l1_position == Some(target.pair.cursor_set) && x05.d_b.restart.is_none(),
+            "D B reached a different CursorSet or already stopped")?;
+        let boundary = live.boundary.as_mut().expect("X05 boundary");
+        let point = reader_recovery::RecoveryPoint {
+            id: x05.case_id.clone(), reader: ResumeReader::DB, stage: reader_recovery::Stage::BeforeCut,
+            resume: target.position.clone(), recovered_batch: None, trigger_ref: target.original.ledger_entry().raw_ref,
+        };
+        let relay = &mut self.upstream.as_mut().expect("resume").delivery.as_mut().expect("delivery").live;
+        let (request, stop_ref) = relay.reader_recovery_context(ResumeReader::DB, |slot, _, _, _, _| {
+            let old = slot.as_ref().ok_or_else(|| problem("D B is already stopped"))?;
+            let prepared = reader_recovery::prepare_d(&attempt, at, point, old, &x05.d_b.inputs)?;
+            let decision = boundary.observe(at, boundary::Observation::RestartPoint {
+                reader: ResumeReader::DB, phase: boundary::RestartPhase::BeforeCut, pair: &target.pair,
+                checkpoint: prepared.checkpoint_ref(), recovered: None,
+            })?;
+            let request = decision.restart.ok_or_else(|| problem("X05 selector did not select the actual D B checkpoint"))?;
+            let stopped = reader_recovery::retire_d(&attempt, at, prepared, slot)?;
+            Ok((request, stopped.stop_ref().clone()))
+        })?;
+        let position = target.position.clone();
+        x05.d_b.restart = Some(DBRestart {request, stop_ref: stop_ref.clone(), reopened_ref: None, resumed: false, continued: false});
+        self.capture_resume_event(at, "hub", "d_b", "x05_stopped", stop_ref, Some(&position), None)?;
+        self.schedule(self.now.tick, Event::ResumeReopenDB)
+    }
+
+    fn resume_reopen_d_b(&mut self) -> M1Result<()> {
+        use reader_recovery::{DInputs, Reopened};
+        let at = self.resume_delivery()?;
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let live = self.live.as_mut().expect("live");
+        let x05 = live.x05.as_mut().expect("X05");
+        let target = x05.d_b.target.as_ref().expect("D B cut boundary");
+        let restart = x05.d_b.restart.as_mut().expect("D B stopped");
+        let stopped = reader_recovery::materialize_stopped_d(&attempt, &restart.stop_ref)?;
+        let relay = &mut self.upstream.as_mut().expect("resume").delivery.as_mut().expect("delivery").live;
+        let restored = relay.reader_recovery_context(ResumeReader::DB, |slot, config, genesis, dep, verified| {
+            reader_recovery::reopen_d(&attempt, at, &stopped, slot, DInputs {
+                reader: ResumeReader::DB, config, genesis, dep, restored: verified, genesis_replay: verified,
+            })
+        })?;
+        let position = target.position.clone();
+        match restored {
+            Reopened::Wait { evidence } => {
+                let run_id = self.upstream.as_ref().expect("resume").input.scenario.run_id.clone();
+                self.capture.as_mut().expect("capture").record(EventRecord {
+                    schema_version: 1, run_id, seq: 0, producer: "hub".into(), recipient: "d_b".into(),
+                    kind: "x05_restore_wait".into(), delivery: at, tie_rank: poc_types::hex(&self.now.tie),
+                    public_key_us: Some(position.key_us),
+                    replay_position: Some(poc_types::hex(&checked(poc_viewer_gfr::encode_position(&position))?)),
+                    l1_position: Some(restart.request.position), local_clock: None, raw_ref: evidence,
+                    committed_ack_ref: None, outcome: TraceOutcome::Wait, outcome_ref: None,
+                })
+            }
+            Reopened::Ready { evidence, .. } => {
+                live.boundary.as_mut().expect("X05 boundary").observe(at, boundary::Observation::Restarted {
+                    request: &restart.request, loaded_checkpoint: &restart.request.checkpoint, raw_ref: &evidence,
+                })?;
+                restart.reopened_ref = Some(evidence.clone());
+                let before_cut = restart.request.phase == boundary::RestartPhase::BeforeCut;
+                self.capture_resume_event(at, "hub", "d_b", "x05_reopened", evidence, Some(&position), None)?;
+                if before_cut {
+                    self.schedule(self.now.tick, Event::ResumeContinueDB)
+                } else {
+                    self.resume_release_d_b_inputs()?;
+                    self.schedule(self.now.tick, Event::ResumeRedeliverDB)
+                }
+            }
+        }
+    }
+
+    fn resume_continue_d_b(&mut self) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let outputs = self.upstream.as_mut().expect("resume").delivery.as_mut().expect("delivery")
+            .live.resume_reader_after_cut_boundary(at, ResumeReader::DB)?;
+        self.resume_batch_outputs(outputs)?;
+        self.resume_release_d_b_inputs()
+    }
+
+    fn resume_release_d_b_inputs(&mut self) -> M1Result<()> {
+        let x05 = self.live.as_mut().expect("live").x05.as_mut().expect("X05");
+        x05.d_b.restart.as_mut().expect("D B restart").resumed = true;
+        let held = std::mem::take(&mut x05.d_b.held);
+        for (origin, input) in held {
+            let at = ResumeDelivery { delivered_tick_us: self.now.tick, causal_wave: self.now.wave, ..origin };
+            match input {
+                HeldDB::L1(slot) => self.resume_batch_l1_at(Some(ResumeReader::DB), slot, at)?,
+                HeldDB::Da(request) => self.resume_da_at(request, at)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn resume_d_b_verify_continued(&mut self, cut: &super::resume_suite::api::HistoricalCut) -> M1Result<()> {
+        if cut.reader != ResumeReader::DB { return Ok(()); }
+        let Some(x05) = self.live.as_ref().and_then(|live| live.x05.as_ref()) else { return Ok(()); };
+        let (Some(target), Some(restart)) = (&x05.d_b.target, &x05.d_b.restart) else { return Ok(()); };
+        if restart.request.phase != boundary::RestartPhase::BeforeCut || restart.continued
+            || target.pair.resume_recorded != cut.pair.resume_recorded { return Ok(()); }
+        let Some(reopened_ref) = restart.reopened_ref.clone() else { return Ok(()); };
+        let stop_ref = restart.stop_ref.clone();
+        let position = target.position.clone();
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let at = self.resume_delivery()?;
+        let stopped = reader_recovery::materialize_stopped_d(&attempt, &stop_ref)?;
+        let x05 = self.live.as_mut().expect("live").x05.as_mut().expect("X05");
+        let relay = &mut self.upstream.as_mut().expect("resume").delivery.as_mut().expect("delivery").live;
+        let evidence = relay.reader_recovery_context(ResumeReader::DB, |slot, config, genesis, dep, verified| {
+            let active = slot.as_ref().ok_or_else(|| problem("D B continuation is not installed"))?;
+            reader_recovery::verify_d_continued(&attempt, at, &stopped, &reopened_ref, active,
+                reader_recovery::DInputs { reader: ResumeReader::DB, config, genesis, dep,
+                    restored: verified, genesis_replay: verified }, &x05.d_b.inputs)
+        })?;
+        x05.d_b.restart.as_mut().expect("D B restart").continued = true;
+        self.capture_resume_event(at, "hub", "d_b", "x05_continued", evidence, Some(&position), None)?;
+        self.schedule(self.now.tick, Event::ResumeRedeliverDB)
+    }
+
+    fn resume_redeliver_d_b(&mut self) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let x05 = self.live.as_ref().expect("live").x05.as_ref().expect("X05");
+        let target = x05.d_b.target.as_ref().expect("D B cut boundary");
+        let restart = x05.d_b.restart.as_ref().expect("D B restart");
+        let original = &target.original;
+        let duplicate = original.ledger_entry();
+        let returned = ResumeDelivery { delivered_tick_us: at.delivered_tick_us, causal_wave: at.causal_wave, ..duplicate.delivery };
+        let stop = reader_recovery::materialize_stopped_d(&attempt, &restart.stop_ref)?;
+        let reopened = restart.reopened_ref.as_ref().ok_or_else(|| problem("D B redelivery requires committed reopen"))?;
+        let relay = &mut self.upstream.as_mut().expect("resume").delivery.as_mut().expect("delivery").live;
+        let before = relay.reader_recovery_context(ResumeReader::DB, |slot, _, _, _, _| {
+            Ok(slot.as_ref().ok_or_else(|| problem("missing D B checkpoint before duplicate"))?.checkpoint())
+        })?;
+        let (producer, kind) = match original {
+            DBOriginal::L1(original) => {
+                let report = relay.finalized(returned, original.block.clone(), original.commands)?;
+                check(report.source_ref == original.reference, "D B replay returned a different finalized original")?;
+                ("anvil", "d_l1_redelivery")
+            }
+            DBOriginal::Da { request, body, .. } => {
+                let outputs = relay.deliver_da(returned, request, body.clone())?;
+                check(outputs.iter().any(|item| matches!(item, DownstreamOutput::Evidence(reference)
+                    if reference.path.starts_with("rs03/live-da-delivery/"))),
+                    "D B original body was not redelivered via its named DA input")?;
+                ("da", "d_da_redelivery")
+            }
+        };
+        let evidence = relay.reader_recovery_context(ResumeReader::DB, |slot, _, _, _, _| {
+            let active = slot.as_ref().ok_or_else(|| problem("missing D B checkpoint after duplicate"))?;
+            reader_recovery::verify_d_redelivery(&attempt, returned, &stop, reopened, &x05.d_b.inputs,
+                &duplicate, &before, active)
+        })?;
+        let position = target.position.clone();
+        self.capture_resume_event(returned, producer, "d_b", kind, duplicate.raw_ref, Some(&position), None)?;
+        self.capture_resume_event(at, "hub", "d_b", "x05_duplicate", evidence, Some(&position), None)
+    }
+
+    fn resume_da(&mut self, request: DaRequest) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        if request.reader == ResumeReader::DB && self.resume_d_b_holds_inputs() {
+            self.live.as_mut().expect("live").x05.as_mut().expect("X05").d_b.held.push((at, HeldDB::Da(request)));
+            return Ok(());
+        }
+        self.resume_da_at(request, at)
+    }
+
+    fn resume_da_at(&mut self, request: DaRequest, at: ResumeDelivery) -> M1Result<()> {
+        let directed = self.live.as_ref().and_then(|live| live.boundary.as_ref()).is_some_and(|boundary| boundary.gate_da);
+        let relay = &mut self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut().expect("batch relay").live;
+        let outputs = if directed {
+            match relay.fetch_da(at, &request)? {
+                DaFetch::Ready(body) => return self.resume_route_da(DirectedDa {request,body,origin:at}, at, false),
+                DaFetch::Wait(outputs) => outputs,
+            }
+        } else {
+            relay.da(at, &request)?
+        };
+        self.resume_da_outputs(&request, at, outputs)
+    }
+
+    fn resume_route_da(&mut self, original: DirectedDa, at: ResumeDelivery, redelivery: bool) -> M1Result<()> {
+        let request = &original.request;
+        let decision = self.live.as_mut().expect("live").boundary.as_mut().expect("DA boundary")
+            .observe(at, boundary::Observation::ReaderOffer {
+                origin:original.origin,reader:request.reader,
+                object:boundary::ReaderObject::Da {commitment:request.commitment},raw_ref:&original.body,
+            })?;
+        match decision.route {
+            boundary::Route::HoldUntilTick {tick_us} => {
+                check(!redelivery && tick_us > self.now.tick, "DA hold did not advance time")?;
+                self.schedule(tick_us, Event::ResumeReleaseDa(original))
+            }
+            boundary::Route::Pass => {
+                let outputs = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+                    .live.deliver_da(at, request, original.body)?;
+                self.resume_da_outputs(request,at,outputs)
+            }
+            _ => Err(problem("DA reader boundary requires a virtual tick")),
+        }
+    }
+
+    fn resume_da_outputs(&mut self, request: &DaRequest, at: ResumeDelivery, outputs: Vec<DownstreamOutput>)
+        -> M1Result<()> {
+        for item in &outputs {
+            if self.capture.is_some() && let DownstreamOutput::Evidence(reference) = item
+                && reference.path.starts_with("rs03/live-da-delivery/") {
+                let root = self.root.parent().ok_or_else(|| problem("missing attempt root"))?;
+                let value: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(root, reference)?)?;
+                let raw: ResumeFileRef = serde_json::from_value(value["raw_body_ref"].clone())?;
+                if request.reader == ResumeReader::DB && let Some(x05) = self.live.as_mut().and_then(|live| live.x05.as_mut()) {
+                    x05.record_d_b(reader_recovery::InputKind::Da, at, reference.clone());
+                }
+                self.capture_resume_event(at, "da", resume_capture_reader(request.reader), "d_da", raw.clone(), None, None)?;
+                self.resume_d_b_after_first_batch(request, at, raw, reference.clone())?;
+            }
+        }
+        self.resume_batch_outputs(outputs)
+    }
+
+    fn resume_d_b_after_first_batch(&mut self, da: &DaRequest, origin: ResumeDelivery, body: ResumeFileRef,
+        reference: ResumeFileRef) -> M1Result<()> {
+        if da.reader != ResumeReader::DB { return Ok(()); }
+        let Some(live) = self.live.as_ref() else { return Ok(()); };
+        let Some(x05) = live.x05.as_ref() else { return Ok(()); };
+        if x05.case_id != "B1-x05-after-first-batch" || x05.d_b.restart.is_some() { return Ok(()); }
+        let Some(applied) = live.applied_resume.as_ref() else { return Ok(()); };
+        let resume = applied.position;
+        let branch = applied.branch;
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let at = self.resume_delivery()?;
+        let live = self.live.as_mut().expect("live");
+        let x05 = live.x05.as_mut().expect("X05");
+        let boundary = live.boundary.as_mut().expect("X05 boundary");
+        let control = boundary.controls.get(&resume).ok_or_else(|| problem("D B first batch lacks its finalized control"))?;
+        let pair = control.pair.clone();
+        let position = ReplayPosition { key_us: control.activation_us, kind: ReplayKind::Resume, index: ReplayIndex::L1(resume) };
+        let relay = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("delivery");
+        let store = relay.artifacts.clone();
+        let selected = relay.live.reader_recovery_after_first_batch(at, ResumeReader::DB, resume, da,
+            |proof, slot, _, _, _, _| {
+                check(proof.da_body_ref == body && proof.l1_source_ref == da.source_ref,
+                    "D B first-batch proof changed its actual named DA/L1 input")?;
+                let original = store.record("x05-first-batch-trigger", proof)?;
+                let point = reader_recovery::RecoveryPoint {
+                    id: x05.case_id.clone(), reader: ResumeReader::DB, stage: reader_recovery::Stage::AfterRecoveredBatch,
+                    resume: position.clone(), recovered_batch: Some(reader_recovery::RecoveredBatch {
+                        position: proof.position, first_height: proof.first_height, receipt_ref: proof.receipt_ref.clone(),
+                    }), trigger_ref: original,
+                };
+                let active = slot.as_ref().ok_or_else(|| problem("first-batch D B is not running"))?;
+                let prepared = reader_recovery::prepare_d(&attempt, at, point, active, &x05.d_b.inputs)?;
+                let recovered = boundary::RecoveredBatch {
+                    accepted: boundary::AcceptedBatch {
+                        position:proof.position,tx_hash:proof.transaction_hash,first:proof.first_height,
+                        last:proof.last_height,commitment:proof.commitment,raw_ref:proof.receipt_ref.clone(),
+                    },
+                    branch,parent_native_hash:proof.parent_native_hash,
+                };
+                let decision = boundary.observe(at, boundary::Observation::RestartPoint {
+                    reader:ResumeReader::DB,phase:boundary::RestartPhase::AfterFirstBatch,pair:&pair,
+                    checkpoint:prepared.checkpoint_ref(),recovered:Some(&recovered),
+                })?;
+                let Some(request) = decision.restart else { return Ok(None); };
+                let stopped = reader_recovery::retire_d(&attempt, at, prepared, slot)?;
+                Ok(Some((request, stopped.stop_ref().clone())))
+            })?.flatten();
+        let Some((request, stop_ref))=selected else { return Ok(()); };
+        x05.d_b.target = Some(DBRecoveryTarget {
+            pair,position:position.clone(), original:DBOriginal::Da { request:da.clone(),body,reference,delivery:origin }
+        });
+        x05.d_b.restart = Some(DBRestart {request,stop_ref:stop_ref.clone(),reopened_ref:None,resumed:false,continued:false});
+        self.capture_resume_event(at,"hub","d_b","x05_stopped",stop_ref,Some(&position),None)?;
+        self.schedule(self.now.tick,Event::ResumeReopenDB)
+    }
+
+    fn resume_deliver_cut(&mut self, pending: PendingHistoricalCut) -> M1Result<()> {
+        let reader = cut_recipient(pending.cut.reader);
+        if reader == ResumeReader::GfrB && self.resume_gfr_b_gate(GfrBStream::Cut) {
+            return self.resume_offer_gfr_b(HeldGfrB::Cut(pending), None);
+        }
+        let mut at = self.resume_delivery()?;
+        at.produced_tick_us = pending.produced.produced_tick_us;
+        if !self.resume_signer_running(reader) {
+            self.resume_hold_signer(reader, at, HeldSignerInput::Cut(pending));
+            return Ok(());
+        }
+        self.resume_receive_cut(pending, at)
+    }
+
+    fn resume_receive_cut(&mut self, mut pending: PendingHistoricalCut, at: ResumeDelivery) -> M1Result<()> {
+        pending.delivered = Some(at);
+        let reader = cut_recipient(pending.cut.reader);
+        self.capture_resume_event(at, resume_capture_reader(pending.cut.reader), resume_capture_reader(reader),
+            "g_cut_delivery", pending.cut.cut_ref.clone(), None, None)?;
+        self.live.as_mut().expect("live").pending_cuts.push(pending);
+        self.resume_apply_cuts()
     }
 
     fn resume_apply_cuts(&mut self) -> M1Result<()> {
         let Some(live) = &mut self.live else { return Ok(()); };
         let pending = std::mem::take(&mut live.pending_cuts);
         let mut matched = BTreeSet::new();
-        for mut cut in pending {
-            let reader = match cut.reader {
-                ResumeReader::DA => ResumeReader::GfrA, ResumeReader::DB => ResumeReader::GfrB,
-                reader => reader,
-            };
-            cut.reader = reader;
+        for pending in pending {
+            let source_reader=pending.cut.reader;
+            let reader=cut_recipient(source_reader);
+            if !self.resume_signer_running(reader) {
+                self.live.as_mut().expect("live").pending_cuts.push(pending);
+                continue;
+            }
+            if reader == ResumeReader::GfrB
+                && self.live.as_ref().expect("live").readers[&reader].public.is_stopped() {
+                self.live.as_mut().expect("live").x05.as_mut().expect("X05").held.push(HeldGfrB::Cut(pending));
+                continue;
+            }
+            let mut bound=pending.cut.clone();
+            bound.reader=reader;
             let archive = self.root.parent().ok_or_else(|| problem("missing attempt root"))?;
-            let bytes = super::force_suite::config::reference_bytes(archive, &cut.cut_ref)?;
-            let receipt: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(archive, &cut.pair.receipt_ref)?)?;
+            let bytes = super::force_suite::config::reference_bytes(archive, &bound.cut_ref)?;
+            let receipt: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(archive, &bound.pair.receipt_ref)?)?;
             let ready = match reader {
-                ResumeReader::GfrA => self.public.attach_resume_cut(&cut, bytes, &receipt)?,
+                ResumeReader::GfrA => self.public.attach_resume_cut(&bound, bytes, &receipt)?,
                 ResumeReader::Certifier => self.upstream.as_mut().expect("resume").delivery.as_mut()
-                    .expect("batch relay").certifier_gfr.attach_resume_cut(reader,&cut,bytes,&receipt,&self.public.inputs)?,
+                    .expect("batch relay").certifier_gfr.attach_resume_cut(reader,&bound,bytes,&receipt,&self.public.inputs)?,
                 _ => self.live.as_mut().expect("live").readers.get_mut(&reader).expect("named reader")
-                    .public.attach_resume_cut(reader,&cut,bytes,&receipt,&self.public.inputs)?,
+                    .public.attach_resume_cut(reader,&bound,bytes,&receipt,&self.public.inputs)?,
             };
-            if ready { matched.insert(reader); }
-            else { self.live.as_mut().expect("live").pending_cuts.push(cut); }
+            if ready {
+                let key=(reader,bound.pair.resume_recorded);
+                let verified=self.resume_delivery()?;
+                let evidence=CutWitness { source_reader, cut_ref:bound.cut_ref.clone(),receipt_ref:bound.pair.receipt_ref.clone(),
+                    produced:pending.produced, delivered:pending.delivered.expect("cut scheduled for actual delivery"),verified };
+                let witnesses=&mut self.live.as_mut().expect("live").cut_witnesses;
+                if let Some(old)=witnesses.get(&key) {
+                    check(old.cut_ref==evidence.cut_ref && old.receipt_ref==evidence.receipt_ref,
+                        "conflicting named cut witness")?;
+                } else {
+                    witnesses.insert(key,evidence);
+                    if reader == ResumeReader::GfrB
+                        && let Some(x05) = self.live.as_mut().expect("live").x05.as_mut()
+                        && x05.case_id == "B1-x05-after-apply" {
+                        let at = pending.delivered.expect("named original cut delivery");
+                        x05.record_gfr_b(reader_recovery::InputKind::Cut, at, bound.cut_ref.clone());
+                        x05.gfr_b_cuts.insert(bound.pair.resume_recorded, (bound, at));
+                    }
+                }
+                matched.insert(reader);
+            } else { self.live.as_mut().expect("live").pending_cuts.push(pending); }
         }
         for reader in matched {
             match reader {
@@ -2704,7 +3831,7 @@ impl Hub<'_> {
             && d.height > state.entries.len() as u64)
             || d.height.checked_sub(1).and_then(|h| state.entries.get(h as usize))
                 .is_some_and(|row| row.block.native_hash != d.native_hash);
-        if !fallback_or_conflict || live.transaction.is_some() { return Ok(()); }
+        if !fallback_or_conflict || live.active_control.is_some() { return Ok(()); }
         let candidates = live.anchor_members.clone();
         let tick = self.now.tick;
         let transport = self.upstream.as_ref().expect("resume").clock.rpc_one_way_us;
@@ -2734,7 +3861,8 @@ impl Hub<'_> {
     ) -> M1Result<()> {
         let at = self.resume_delivery()?;
         let worker = &mut self.workers[usize::from(pid.get())];
-        let work = if worker.offline || worker.child.try_wait()?.is_some() {
+        let work = if !Self::resume_region_member_allowed(self.resume_fault_gates.reachability, pid)
+            || worker.offline || worker.child.try_wait()?.is_some() {
             None
         } else {
             let scope = AnchorServiceBytes {
@@ -2786,7 +3914,7 @@ impl Hub<'_> {
         use super::force_suite::types::SubmissionBudget;
         let live = self.live.as_ref().expect("live committee");
         let run = self.upstream.as_ref().expect("resume");
-        if live.transaction.is_some() || !run.l1.lane_available(L1Lane::Governance) {
+        if live.active_control.is_some() || !run.l1.lane_available(L1Lane::Governance) {
             return Ok(());
         }
         let height = run.l1.finalized_slot;
@@ -2883,6 +4011,15 @@ impl Hub<'_> {
         sample:Arc<super::resume_suite::downstream::live::capability::CapabilitySample>) -> M1Result<()> {
         let mut at=self.resume_delivery()?;
         at.produced_tick_us=produced;
+        if !self.resume_signer_running(reader) {
+            self.resume_hold_signer(reader, at, HeldSignerInput::Capability(sample));
+            return Ok(());
+        }
+        self.resume_capability_at(reader, at, sample)
+    }
+
+    fn resume_capability_at(&mut self, reader: ResumeReader, at: ResumeDelivery,
+        sample: Arc<super::resume_suite::downstream::live::capability::CapabilitySample>) -> M1Result<()> {
         let output=self.upstream.as_mut().expect("resume").delivery.as_mut().expect("batch relay")
             .live.deliver_capabilities(at,reader,&sample)?;
         self.capture_resume_event(at,"batch-services",resume_capture_reader(reader),
@@ -2901,6 +4038,7 @@ impl Hub<'_> {
             (old.is_some()&&view.pending_jobs_ref.is_none()).then_some((r,view))
         }).collect::<Vec<_>>();
         for (r,view) in expired {
+            if !self.resume_signer_running(r) { continue; }
             let at=self.resume_delivery()?;
             self.live.as_mut().expect("live").governance.receive(at,r, SignerInput::DeliveryView(Box::new(view)))?;
         }
@@ -2936,32 +4074,245 @@ impl Hub<'_> {
                 }
                 GovernanceOutput::WakeAt(tick) => self.resume_schedule_gov_poll(tick)?,
                 GovernanceOutput::Probe(request) => self.schedule(self.now.tick + 10_000, Event::ResumeProbeReply(request))?,
-                GovernanceOutput::Submit(intent) | GovernanceOutput::Reconcile(intent) => {
-                    let at = self.resume_delivery()?;
-                    check(intent.lane == L1Lane::Governance, "unexpected governance lane")?;
-                    let ack = self.resume_raw(&json!({"tx_hash":intent.tx_hash,"raw_tx_ref":intent.raw_tx_ref,
-                        "request_or_job_ref":intent.request_or_job_ref,"nonce":intent.nonce,"delivery":at}))?;
-                    let run = self.upstream.as_mut().expect("resume");
-                    let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
-                    let receipt = run.l1.enqueue(root,self.now.tick,L1Enqueue {
-                        lane:intent.lane,action_id:intent.action_id,raw_tx_ref:intent.raw_tx_ref,
-                        tx_hash:intent.tx_hash,nonce:intent.nonce,request_or_job_ref:intent.request_or_job_ref,
-                        release_seq:at.event_id,
-                    },false)?;
-                    let live = self.live.as_mut().expect("live");
-                    live.transaction = Some((receipt.tx_hash,intent.nonce));
-                    let confirmed = live.governance.enqueue_receipt(at,receipt,&run.l1)?;
-                    self.capture_resume_event(at,"committee","anvil","control_release",ack.clone(),None,Some(ack))?;
-                    self.resume_governance_outputs(confirmed)?;
-                }
+                GovernanceOutput::Submit(intent) => self.resume_governance_release(intent)?,
+                GovernanceOutput::Reconcile(intent) => self.resume_governance_reconcile(intent)?,
             }
         }
         Ok(())
     }
 
+    fn resume_governance_release(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        check(intent.lane == L1Lane::Governance, "unexpected governance lane")?;
+        let live = self.live.as_ref().expect("live");
+        if live.releases.contains_key(&intent.tx_hash) {
+            return self.resume_governance_reconcile(intent);
+        }
+        if let Some(held) = live.boundary.as_ref().and_then(|boundary| boundary.held_tx.as_ref())
+            && held.intent.lane == L1Lane::Governance {
+            return check(held.matches(&intent), "governance changed the held original transaction");
+        }
+        check(live.active_control.is_none(), "second active governance transaction")?;
+        if live.boundary.is_some() {
+            let class = self.resume_control_class(&intent)?;
+            return self.resume_boundary_offer_tx(intent, class);
+        }
+        self.resume_broadcast_governance(intent)
+    }
+
+    fn resume_control_class(&self, intent: &super::resume_suite::api::TxIntent) -> M1Result<boundary::TxClass> {
+        let root = self.root.parent().ok_or_else(|| problem("missing control evidence root"))?;
+        let evidence: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(
+            root, &intent.request_or_job_ref)?)?;
+        let request: gov::resume::ControlRequest = serde_json::from_value(evidence["request"].clone())?;
+        Ok(match request.intent {
+            gov::resume::ControlIntent::Resume(request) =>
+                boundary::TxClass::VerifiedResume {target_height:request.target_height},
+            gov::resume::ControlIntent::Force(_) => boundary::TxClass::Other,
+        })
+    }
+
+    fn resume_boundary_offer_tx(&mut self, intent: super::resume_suite::api::TxIntent, class: boundary::TxClass)
+        -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let driver = &mut self.upstream.as_mut().expect("resume").l1;
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("boundary");
+        let next_block = driver.included_slot + 1;
+        let decision = boundary.observe(at, boundary::Observation::Tx { next_block, origin: at, intent: &intent, class })?;
+        match decision.route {
+            boundary::Route::Pass => self.resume_dispatch_boundary_tx(intent),
+            boundary::Route::HoldUntilBlock { block } => {
+                check(boundary.held_tx.is_none() && block > next_block, "invalid boundary transaction hold")?;
+                driver.hold_boundary_nonce(intent.lane, intent.tx_hash, intent.nonce)?;
+                boundary.held_tx = Some(BoundaryTx { origin: at, release_block: block, intent, class });
+                Ok(())
+            }
+            boundary::Route::HoldUntilTick { .. } => Err(problem("transaction boundary requires an L1 slot")),
+        }
+    }
+
+    fn resume_boundary_before_mine(&mut self, slot: u64) -> M1Result<()> {
+        let Some(boundary) = self.live.as_mut().and_then(|live| live.boundary.as_mut()) else { return Ok(()); };
+        if boundary.held_tx.as_ref().is_none_or(|held| slot < held.release_block) { return Ok(()); }
+        let held = boundary.held_tx.take().expect("boundary original transaction");
+        let at = self.resume_delivery()?;
+        let driver = &mut self.upstream.as_mut().expect("resume").l1;
+        check(slot == driver.included_slot + 1, "boundary release is outside the driver's actual next slot")?;
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("boundary");
+        let decision = boundary.observe(at, boundary::Observation::Tx {
+            next_block: slot, origin: held.origin, intent: &held.intent, class: held.class,
+        })?;
+        check(matches!(decision.route, boundary::Route::Pass), "boundary did not release the original at its slot")?;
+        driver.release_boundary_nonce(held.intent.lane, held.intent.tx_hash, held.intent.nonce)?;
+        self.resume_dispatch_boundary_tx(held.intent)
+    }
+
+    fn resume_dispatch_boundary_tx(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        match intent.lane {
+            L1Lane::Governance => self.resume_broadcast_governance(intent),
+            L1Lane::Batch => self.resume_broadcast_batch(intent),
+        }
+    }
+
+    fn resume_broadcast_governance(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        let directed = self.live.as_ref().and_then(|live| live.boundary.as_ref())
+            .is_some_and(|boundary| boundary.reconcile_ordering && boundary.reconcile_intent.is_none())
+            && matches!(self.resume_control_class(&intent)?, boundary::TxClass::VerifiedResume { .. });
+        let original = directed.then(|| intent.clone());
+        let hide_reply = self.resume_lost_reply_armed(L1Lane::Governance);
+        let at = self.resume_delivery()?;
+        let run = self.upstream.as_mut().expect("resume");
+        let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+        let action = L1Enqueue {
+            lane: intent.lane, action_id: intent.action_id, raw_tx_ref: intent.raw_tx_ref,
+            tx_hash: intent.tx_hash, nonce: intent.nonce, request_or_job_ref: intent.request_or_job_ref,
+            release_seq: at.event_id,
+        };
+        check(!run.l1.was_queued(action.tx_hash), "control transaction already has an original release")?;
+        let receipt = run.l1.enqueue(root, self.now.tick, action.clone(), hide_reply)?;
+        let driver = run.l1.submission_receipt(root, &action)?;
+        let release_ref = self.resume_raw(&json!({
+            "tx_hash": action.tx_hash, "raw_tx_ref": action.raw_tx_ref, "nonce": action.nonce,
+            "request_or_job_ref": action.request_or_job_ref, "action_id": action.action_id,
+            "release_seq": action.release_seq, "delivery": at, "driver": driver,
+        }))?;
+        self.capture_resume_event(at, "committee", "anvil", "control_release",
+            release_ref.clone(), None, Some(driver.command_reply_ref.clone()))?;
+        if hide_reply { self.resume_record_lost_reply(at, &action, &release_ref, &driver)?; }
+        if driver.driver_ready && let Some(original) = original {
+            self.resume_directed_release(at, original, &release_ref)?;
+        }
+        let live = self.live.as_mut().expect("live");
+        live.active_control = Some(action.tx_hash);
+        live.releases.insert(action.tx_hash, ReleasedGovernanceTx {
+            action, release_ref, command_id: driver.command_id, status: receipt.status,
+            last_reconcile_tick: None, finalized_control: None, batch_range: None,
+        });
+        let confirmed = live.governance.enqueue_receipt(at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
+        self.resume_governance_outputs(confirmed)
+    }
+
+    fn resume_governance_reconcile(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        if let Some(held) = self.live.as_ref().and_then(|live| live.boundary.as_ref())
+            .and_then(|boundary| boundary.held_tx.as_ref()).filter(|held| held.intent.lane == L1Lane::Governance) {
+            return check(held.matches(&intent), "governance reconciliation changed the unbroadcast original");
+        }
+        if let Some((at, receipt)) = self.resume_reconcile_driver(&intent)? {
+            let outputs = self.live.as_mut().expect("live").governance.enqueue_receipt(
+                at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
+            self.resume_governance_outputs(outputs)?;
+        }
+        Ok(())
+    }
+
+    fn resume_reconcile_driver(&mut self, intent: &super::resume_suite::api::TxIntent)
+        -> M1Result<Option<(ResumeDelivery, L1EnqueueReceipt)>> {
+        self.resume_reconcile_driver_with_cause(intent, false)
+    }
+
+    fn resume_reconcile_driver_with_cause(&mut self, intent: &super::resume_suite::api::TxIntent, ordering_outage: bool)
+        -> M1Result<Option<(ResumeDelivery, L1EnqueueReceipt)>> {
+        let live = self.live.as_mut().expect("live");
+        let releases = match intent.lane {
+            L1Lane::Governance => &mut live.releases,
+            L1Lane::Batch => &mut live.batch_releases,
+        };
+        let release = releases.get_mut(&intent.tx_hash)
+            .ok_or_else(|| problem("reconciliation has no original driver release"))?;
+        let action = &release.action;
+        check(action.lane == intent.lane && action.action_id == intent.action_id
+            && action.raw_tx_ref == intent.raw_tx_ref && action.tx_hash == intent.tx_hash
+            && action.nonce == intent.nonce && action.request_or_job_ref == intent.request_or_job_ref,
+            "reconciliation changed the original release")?;
+        let tick = self.now.tick;
+        let first = release.last_reconcile_tick.is_none();
+        if !ordering_outage && ((release.status != L1EnqueueStatus::Unknown && (!first || intent.lane == L1Lane::Batch))
+            || release.last_reconcile_tick.is_some_and(|prior| tick < prior.saturating_add(100_000))) {
+            return Ok(None);
+        }
+        release.last_reconcile_tick = Some(tick);
+        let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+        let l1 = &mut self.upstream.as_mut().expect("resume").l1;
+        let Some(reconciled) = l1.reconcile_submission(root, action, tick, first || ordering_outage)? else {
+            return Ok(None);
+        };
+        let receipt = reconciled.queue_receipt.clone();
+        let previous_status = release.status;
+        release.status = receipt.status;
+        let release_ref = release.release_ref.clone();
+        let release_seq = action.release_seq;
+        let command_id = release.command_id;
+        let at = self.resume_delivery()?;
+        let raw = self.resume_raw(&json!({
+            "lane":intent.lane, "tx_hash": batch_services::crypto::hex(intent.tx_hash.as_bytes()),
+            "nonce": intent.nonce, "raw_tx_ref": intent.raw_tx_ref,
+            "release_ref": release_ref, "release_seq": release_seq, "command_id": command_id,
+            "previous_status": previous_status, "driver": reconciled, "delivery": at, "ordering_outage":ordering_outage,
+        }))?;
+        let recipient = if intent.lane == L1Lane::Governance { "committee" } else { "batcher" };
+        self.capture_resume_event(at, "anvil", recipient, "l1_reconcile", raw.clone(), None,
+            Some(reconciled.driver_observation_ref))?;
+        if ordering_outage {
+            self.live.as_mut().expect("live").boundary.as_mut().expect("reconcile boundary")
+                .observe(at, boundary::Observation::ResumeReconciled {intent,reconcile_ref:&raw})?;
+        }
+        Ok((receipt.status != previous_status).then_some((at, receipt)))
+    }
+
+    fn resume_directed_release(&mut self, at:ResumeDelivery, intent:super::resume_suite::api::TxIntent,
+        release_ref:&ResumeFileRef) -> M1Result<()> {
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("reconcile boundary");
+        let decision = boundary.observe(at,boundary::Observation::ResumeReleased {intent:&intent,release_ref})?;
+        boundary.reconcile_intent = Some(intent);
+        for change in decision.ordering {
+            self.schedule(change.tick_us,Event::ResumeDirectedOrdering(change))?;
+        }
+        Ok(())
+    }
+
+    fn resume_directed_ordering(&mut self, change:boundary::OrderingChange) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        self.resume_upstream_step_at(at, UpstreamInput::OrderingMode(change.mode))?;
+        let root = self.root.parent().ok_or_else(|| problem("missing ordering evidence root"))?;
+        let path = format!("raw/upstream/events/{:016}-ordering-mode.json",at.event_id);
+        let bytes = fs::read(root.join(&path))?;
+        let actual: Value = serde_json::from_slice(&bytes)?;
+        check(actual["delivery"] == json!(at) && actual["detail"]["mode"] == json!(change.mode),
+            "ordering transition receipt differs from the actual controlled change")?;
+        let raw = ResumeFileRef {path,sha256:poc_types::hex(&super::force_suite::config::sha(&bytes))};
+        self.live.as_mut().expect("live").boundary.as_mut().expect("reconcile boundary")
+            .observe(at, boundary::Observation::OrderingTransitionApplied {change,raw_ref:&raw})?;
+        self.capture_resume_event(at,"espresso","hub","ordering_transition",raw,None,None)?;
+        if change.mode == super::resume_suite::config::EspressoMode::StopFinalized {
+            self.schedule(self.now.tick,Event::ResumeDirectedReconcile)?;
+        }
+        Ok(())
+    }
+
+    fn resume_lost_reply_armed(&self, lane: L1Lane) -> bool {
+        self.live.as_ref().is_some_and(|live| live.lost_replies.iter().any(|loss| loss.lane == lane))
+    }
+
+    fn resume_record_lost_reply(&mut self, at: ResumeDelivery, action: &L1Enqueue, release_ref: &ResumeFileRef,
+        driver: &l1::DriverSubmitReceipt) -> M1Result<()> {
+        if !driver.driver_ready { return Ok(()); }
+        let armed = &mut self.live.as_mut().expect("live").lost_replies;
+        let index = armed.iter().position(|loss| loss.lane == action.lane).ok_or_else(|| problem("missing armed reply loss"))?;
+        let loss = armed.remove(index);
+        let raw = self.resume_raw(&json!({
+            "batch_id":loss.batch_id, "armed_tick_us":loss.armed_tick_us, "delivery":at,
+            "action":action, "release_ref":release_ref, "driver":driver,
+        }))?;
+        let observed = self.resume_delivery()?;
+        let recipient = if action.lane == L1Lane::Governance { "committee" } else { "batcher" };
+        self.capture_resume_event(observed, "anvil", recipient, "broadcast_reply_lost", raw, None, None)
+    }
+
     fn resume_governance_transaction(&mut self, block: &Value, finalized: Option<&batch_services::accepted_view::FinalizedBlock>)
         -> M1Result<()> {
-        let Some((hash, nonce)) = self.live.as_ref().and_then(|live| live.transaction) else { return Ok(()); };
+        let Some(action) = self.live.as_ref().and_then(|live| live.active_control.and_then(|hash| live.releases.get(&hash)))
+            .map(|release| &release.action)
+            else { return Ok(()); };
+        let (hash, nonce) = (action.tx_hash, action.nonce);
         let transaction_hash = batch_services::crypto::hex(hash.as_bytes());
         let Some((index,receipt)) = block["receipts"].as_array().into_iter().flatten().enumerate()
             .find(|(_,row)|row["transactionHash"] == transaction_hash) else { return Ok(()); };
@@ -2975,8 +4326,22 @@ impl Hub<'_> {
             stage:if finalized.is_some(){ L1Stage::Finalized }else{ L1Stage::Included },receipt_ref:raw.clone() };
         let at=self.resume_delivery()?;
         let source = finalized.map_or(DriverReceipt::Included(block),DriverReceipt::Finalized);
-        let outputs=self.live.as_mut().expect("live").governance.transaction(at, tx.clone(),source,
-            &self.upstream.as_ref().expect("resume").l1)?;
+        let live = self.live.as_mut().expect("live");
+        let outputs = live.governance.transaction(at, tx.clone(), source, &self.upstream.as_ref().expect("resume").l1)?;
+        if tx.stage == L1Stage::Finalized {
+            if tx.successful {
+                let mut effects = block["events"].as_array().into_iter().flatten()
+                    .filter(|event| matches!(event["event"].as_str(), Some("resume" | "force"))
+                        && event["position"]["tx_hash"] == transaction_hash);
+                let position = effects.next().ok_or_else(|| problem("successful governance receipt lacks its control log"))?;
+                check(effects.next().is_none(), "governance receipt has several control actions")?;
+                let control = finalized_control_position(&position["position"], tx.block.height, tx.transaction_index)?;
+                live.releases.get_mut(&hash).expect("released governance transaction").finalized_control = Some(control);
+            } else {
+                live.active_control = None;
+                self.resume_capability_source_changed()?;
+            }
+        }
         self.capture_resume_event(at,"anvil","committee",if finalized.is_some(){"GovernanceFinalized"}else{"GovernanceIncluded"},raw,None,None)?;
         self.resume_governance_outputs(outputs)
     }
@@ -2986,15 +4351,56 @@ impl Hub<'_> {
         let at=self.resume_delivery()?;
         let live=self.live.as_mut().expect("live");
         if let GChange::Replace { .. } = commit.change && let Some(basis)=record.resume_material() {
-            live.applied_target=Some(basis.target.anchor.block.height);
+            live.applied_resume = Some(AppliedResume {
+                position: basis.position, branch: commit.after_branch, target_height: basis.target.anchor.block.height,
+            });
+            live.completed_recovery = None;
+            if let Some(boundary) = &mut live.boundary {
+                let pair = boundary.controls.get(&basis.position).map(|control| control.pair.clone())
+                    .ok_or_else(|| problem("boundary activation lacks the verified paired receipt"))?;
+                boundary.observe(at, boundary::Observation::ResumeActivated {
+                    pair: &pair, branch: commit.after_branch, anchor_height: basis.target.anchor.block.height,
+                    anchor_native_hash: basis.target.native_hash, raw_ref: &commit.replay_ref,
+                })?;
+            }
         }
         let outputs=live.governance.control_applied(at,commit,record,&self.upstream.as_ref().expect("resume").l1)?;
+        if let ReplayIndex::L1(position) = commit.position.index
+            && let Some(hash) = live.active_control
+            && live.releases[&hash].finalized_control == Some(position) {
+            live.active_control = None;
+            self.resume_capability_source_changed()?;
+        }
         self.resume_governance_outputs(outputs)
     }
 
     fn capture_resume_event(&mut self, at:ResumeDelivery, producer:&str, recipient:&str, kind:&str,
         raw_ref:ResumeFileRef, position:Option<&ReplayPosition>, committed_ack_ref:Option<ResumeFileRef>) -> M1Result<()> {
         self.capture_resume_outcome(at,producer,recipient,kind,raw_ref,position,committed_ack_ref,None)
+    }
+
+    fn capture_resume_reader_wait(&mut self, wait: &super::resume_suite::api::Wait) -> M1Result<()> {
+        if self.capture.is_none() { return Ok(()); }
+        let run=self.upstream.as_ref().expect("RESUME runtime");
+        let run_id=run.input.scenario.run_id.clone();
+        let view=run.delivery.as_ref().and_then(|relay|relay.live.view(wait.reader));
+        let l1_prefix=view.as_ref().and_then(|view|view.verified_l1.as_ref())
+            .map(|tip|tip.prefix_ref.clone());
+        let snapshot=view.and_then(|view|view.d.map(|tip|tip.prefix_ref));
+        let at=self.resume_delivery()?;
+        let raw=self.resume_raw(&json!({"reader":wait.reader,"delivery":at,
+            "l1_position":wait.l1_position,"next_gfr_position":wait.next_gfr_position,
+            "missing":wait.missing,"verified_l1_prefix":l1_prefix,"snapshot_ref":snapshot}))?;
+        let position=wait.next_gfr_position.as_ref();
+        self.capture.as_mut().expect("RESUME capture").record(EventRecord {
+            schema_version:1,run_id,seq:0,producer:"derivation".into(),
+            recipient:resume_capture_reader(wait.reader).into(),
+            kind:if DELIVERY_READERS.contains(&wait.reader) {"d_wait"} else {"delivery_wait"}.into(),
+            delivery:at,tie_rank:poc_types::hex(&self.now.tie),public_key_us:position.map(|p|p.key_us),
+            replay_position:position.map(poc_viewer_gfr::encode_position).transpose()?.map(|b|poc_types::hex(&b)),
+            l1_position:wait.l1_position,local_clock:None,raw_ref:raw,committed_ack_ref:None,
+            outcome:TraceOutcome::Wait,outcome_ref:snapshot,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3014,36 +4420,193 @@ impl Hub<'_> {
 
     fn resume_observe_recovery_endpoint(&mut self) -> M1Result<()> {
         let Some(live) = self.live.as_ref() else { return Ok(()); };
-        let Some(target) = live.applied_target else { return Ok(()); };
+        let Some(applied) = live.applied_resume.as_ref() else { return Ok(()); };
         if live.completed_recovery.is_some() { return Ok(()); }
+        let target = applied.target_height;
         let height = target.checked_add(11).ok_or_else(|| problem("recovery endpoint overflow"))?;
         let g = self.public.replay.public_state();
+        if g.branch != applied.branch { return Ok(()); }
+        let Some(anchor) = g.resumes.get(&applied.position) else { return Ok(()); };
+        let Some(prev) = g.selected.get(&(g.branch, 0)) else { return Ok(()); };
         let Some(next) = g.selected.get(&(g.branch, 1)) else { return Ok(()); };
-        let Some(entry) = g.entries.get((height - 1) as usize) else { return Ok(()); };
-        if !matches!(entry.source, GlobalSource::Regional(key) if key.cid == next.cid) { return Ok(()); }
-        let batch = &self.upstream.as_ref().expect("resume").delivery.as_ref().expect("batch relay").live;
-        let peer = live.readers.get(&ResumeReader::GfrB).expect("public B").public.state();
-        for h in target+1..=height {
-            let expected = g.entries[(h - 1) as usize].block.native_hash;
-            if peer.entries.get((h - 1) as usize).is_none_or(|row| row.block.native_hash != expected)
-                || [ResumeReader::DA,ResumeReader::DB].into_iter().any(|reader|
-                    batch.native_hash_at(reader,h) != Some(expected)) { return Ok(()); }
+        let offset = |h: u64| h.checked_sub(g.genesis.anchor.block.height)?.checked_sub(1)
+            .and_then(|i| usize::try_from(i).ok());
+        let Some(end) = offset(height) else { return Ok(()); };
+        let Some(entry) = g.entries.get(end) else { return Ok(()); };
+        let Some(predecessor) = end.checked_sub(1).and_then(|index| g.entries.get(index)) else { return Ok(()); };
+        if prev.anchor != anchor.target.anchor
+            || prev.plan.window.h_min != target + 1 || prev.plan.window.h_max != height - 1
+            || next.plan.cause != BoundaryCause::Handoff || next.plan.window.h_min != height
+            || next.plan.source_region != Some(prev.plan.region) || next.plan.reference_block != prev.anchor.block
+            || next.anchor.block.height != height - 1
+            || predecessor.block.physical_digest != Some(next.anchor.block.block_id)
+            || entry.block.physical_digest.is_none()
+            || entry.block.native_block.parent != predecessor.block.native_hash {
+            return Ok(());
         }
-        let detail = json!({"target_height":target,"height":height,"branch":g.branch,
+        let GlobalSource::Regional(regular) = entry.source else { return Ok(()); };
+        if regular.cid != next.cid { return Ok(()); }
+        let Some(first_complete_q) = g.publications.results.get(&regular).and_then(|row| row.q_avail)
+            else { return Ok(()); };
+        let batch = &self.upstream.as_ref().expect("resume").delivery.as_ref().expect("batch relay").live;
+        let peer = &live.readers.get(&ResumeReader::GfrB).expect("public B").public;
+        if peer.is_stopped() { return Ok(()); }
+        let peer = peer.state();
+        if peer.branch != g.branch || peer.selected.get(&(g.branch, 1)) != Some(next) { return Ok(()); }
+        let mut expected = BTreeMap::new();
+        for h in target+1..=height {
+            let index = offset(h).expect("height is after genesis");
+            let authoritative = &g.entries[index];
+            let Some(remote) = peer.entries.get(index) else { return Ok(()); };
+            let serving_cid = if h == height { next.cid } else { prev.cid };
+            let root = authoritative.block.state.root()?;
+            let hash = authoritative.block.native_hash;
+            if !matches!(authoritative.source, GlobalSource::Regional(key) if key.cid == serving_cid)
+                || remote.source != authoritative.source || remote.position != authoritative.position
+                || remote.block.native_hash != hash || remote.block.state.root()? != root
+                || [ResumeReader::DA, ResumeReader::DB].into_iter().any(|reader|
+                    batch.native_hash_at(reader, h) != Some(hash)) {
+                return Ok(());
+            }
+            expected.insert(h, (hash, root));
+        }
+        let attempt = self.root.parent().ok_or_else(|| problem("missing recovery attempt root"))?;
+        let mut corroboration = Vec::with_capacity(2);
+        for reader in [ResumeReader::DA, ResumeReader::DB] {
+            let Some(view) = batch.view(reader) else { return Ok(()); };
+            let (Some(prefix), Some(l1)) = (view.d.as_ref(), view.verified_l1.as_ref()) else { return Ok(()); };
+            let Some(rows) = Self::resume_d_endpoint_rows(attempt, reader, &prefix.prefix_ref, &expected)?
+                else { return Ok(()); };
+            corroboration.push(json!({
+                "reader":reader, "d_prefix_ref":prefix.prefix_ref, "l1_prefix_ref":l1.prefix_ref,
+                "inbox_cursor":view.inbox_cursor, "rows":rows,
+            }));
+        }
+        let branch = g.branch;
+        let position = entry.position.clone();
+        let detail = json!({"target_height":target,"height":height,"branch":branch,
             "cid":next.cid,"position":entry.position,"native_hash":entry.block.native_hash,
-            "state_root":entry.block.state.root()?});
+            "state_root":entry.block.state.root()?, "resume_position":applied.position,
+            "control_tx":anchor.transaction_hash, "first_complete_q":first_complete_q,
+            "regular_result":regular, "regular_physical_digest":entry.block.physical_digest,
+            "regular_parent":predecessor.block.native_hash,
+            "gfr_a_record":live.authority_record_ref,
+            "gfr_b_record":live.readers[&ResumeReader::GfrB].latest_record,
+            "d_readers":corroboration});
         let raw = self.resume_raw(&detail)?;
         let at = self.resume_delivery()?;
-        self.capture_resume_event(at,"hub","observer","recovery_endpoint",raw,None,None)?;
-        self.live.as_mut().expect("live").completed_recovery = Some(height);
+        self.capture_resume_event(at,"hub","observer","recovery_endpoint",raw.clone(),Some(&position),None)?;
+        self.live.as_mut().expect("live").completed_recovery = Some(RecoveryEndpoint {
+            tick_us: self.now.tick, branch, height, reference: raw,
+        });
         self.log("ResumeRecoveryEndpoint",None,detail)
+    }
+
+    fn resume_d_endpoint_rows(
+        attempt: &Path, reader: ResumeReader, tip: &ResumeFileRef, expected: &BTreeMap<u64, (Hash32, Hash32)>,
+    ) -> M1Result<Option<BTreeMap<u64, Value>>> {
+        use poc_derivation::DerivationCause;
+        use super::resume_suite::downstream::DerivedPrefix;
+        let mut rows = BTreeMap::new();
+        let mut cursor = Some(tip.clone());
+        let mut visited = BTreeSet::new();
+        while rows.len() < expected.len() {
+            let Some(reference) = cursor.take() else { return Ok(None); };
+            check(visited.insert(reference.sha256.clone()), "cycle in named D prefix")?;
+            let part: DerivedPrefix = serde_json::from_slice(
+                &super::force_suite::config::reference_bytes(attempt, &reference)?)?;
+            check(part.reader == reader, "recovery evidence uses another D reader's prefix")?;
+            for row in part.rows {
+                let height = row.native_block.metadata.height;
+                let Some(&(hash, root)) = expected.get(&height) else { continue; };
+                let DerivationCause::AcceptedBatch { position, commitment, record_index, substituted: false } = row.cause
+                    else { return Ok(None); };
+                if row.native_hash != hash || row.native_block.post_state_root != root || row.state.root()? != root {
+                    return Ok(None);
+                }
+                check(rows.insert(height, json!({"native_hash":hash,"post_state_root":root,
+                    "origin":row.native_block.metadata.origin,"inbox_position":position,"commitment":commitment,
+                    "record_index":record_index,"source_ref":reference})).is_none(),"overlapping named D prefix rows")?;
+            }
+            cursor = part.previous;
+        }
+        Ok(Some(rows))
+    }
+
+    fn resume_freeze_prefix(&mut self) -> M1Result<()> {
+        let live = self.live.as_ref().expect("formal RESUME capture");
+        check(live.frozen.is_none(), "RESUME froze its public prefix twice")?;
+        let state = self.public.replay.public_state();
+        let position = state.pc.clone().ok_or_else(|| problem("freeze has no committed public position"))?;
+        let g_event_seq = live.authority_capture_seq
+            .ok_or_else(|| problem("freeze has no original authority capture event"))?;
+        let genesis_height = state.genesis.anchor.block.height;
+        let height = genesis_height.checked_add(u64::try_from(state.entries.len())?)
+            .ok_or_else(|| problem("frozen G height overflow"))?;
+        let native_hash = state.entries.last().map_or(state.genesis.native_hash, |row| row.block.native_hash);
+        let hashes = std::iter::once((genesis_height, state.genesis.native_hash))
+            .chain(state.entries.iter().map(|row| (row.block.state.metadata.height, row.block.native_hash)))
+            .collect::<Vec<_>>();
+        let rows = state.entries.iter().map(|row| Ok(json!({
+            "height": row.block.state.metadata.height, "origin": row.block.state.metadata.origin,
+            "native_hash": row.block.native_hash, "post_state_root": row.block.state.root()?,
+            "position": poc_types::hex(&checked(poc_viewer_gfr::encode_position(&row.position))?),
+        }))).collect::<M1Result<Vec<_>>>()?;
+        let raw = self.resume_raw(&json!({
+            "replay_position": poc_types::hex(&checked(poc_viewer_gfr::encode_position(&position))?),
+            "branch": state.branch, "height": height, "native_hash": native_hash,
+            "tick_us": self.now.tick, "g_event_seq": g_event_seq,
+            "genesis_native_hash": hashes[0].1, "rows": rows,
+        }))?;
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at, "gfr", "gfr_a", "g_freeze", raw.clone(), Some(&position), None)?;
+        self.capture.as_mut().expect("capture").bind_frozen_prefix(&raw)?;
+        self.live.as_mut().expect("live").frozen = Some(FrozenResumePrefix { reference: raw, hashes });
+        Ok(())
+    }
+
+    fn resume_observe_frozen_delivery(&mut self) -> M1Result<()> {
+        let Some(frozen) = self.live.as_ref().and_then(|live| live.frozen.as_ref()) else { return Ok(()); };
+        let relay = &self.upstream.as_ref().expect("RESUME").delivery.as_ref().expect("batch relay").live;
+        let readers = [ResumeReader::DA, ResumeReader::DB].map(|reader| {
+            let view = relay.view(reader);
+            let mut matched_height = None;
+            let mut first_difference = None;
+            for &(height, expected) in &frozen.hashes {
+                let actual = relay.native_hash_at(reader, height);
+                if actual != Some(expected) {
+                    first_difference = Some(json!({"height":height,"expected":expected,"actual":actual}));
+                    break;
+                }
+                matched_height = Some(height);
+            }
+            let d = view.as_ref().and_then(|value| value.d.as_ref()).map(|tip| json!({
+                "height":tip.height, "native_hash":tip.native_hash, "origin":tip.origin,
+                "post_state_root":tip.post_state_root, "prefix_ref":tip.prefix_ref,
+            }));
+            json!({"reader":reader,"matched_height":matched_height,"first_difference":first_difference,
+                "d":d,
+                "verified_l1":view.as_ref().and_then(|value|value.verified_l1.as_ref()),
+                "inbox_cursor":view.as_ref().and_then(|value|value.inbox_cursor)})
+        });
+        let raw = self.resume_raw(&json!({
+            "tick_us": self.now.tick, "freeze_ref": frozen.reference, "readers": readers,
+        }))?;
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at, "hub", "observer", "frozen_delivery_frontier", raw, None, None)
     }
 
     fn seal_resume_capture(&mut self, success:bool)-> M1Result<()> {
         if self.capture.is_none() { return Ok(()); }
+        self.resume_record_unhit_faults(success && !matches!(self.resume_stop, Some(ResumeStop::EventLimit)))?;
+        if let Some(boundary) = self.live.as_mut().and_then(|live| live.boundary.as_mut()) {
+            let receipts = boundary.selector.finish(self.now.tick)?;
+            boundary.write_receipts(&receipts)?;
+        }
+        self.resume_observe_frozen_delivery()?;
         let root = self.root.parent().ok_or_else(||problem("missing attempt root"))?;
         let frontier = root.join("rs04-governance/checkpoint.json");
-        if frontier.is_file() {
+        if frontier.is_file() && !matches!(self.resume_stop, Some(ResumeStop::EventLimit)) {
             let raw = self.upstream.as_mut().expect("resume").bytes(&fs::read(frontier)?)?;
             let at = self.resume_delivery()?;
             self.capture_resume_event(at,"committee","hub","governance_frontier",raw,None,None)?;
@@ -3053,15 +4616,23 @@ impl Hub<'_> {
         if let Some(pos)=self.public.replay.public_state().pc.as_ref() { positions.insert("gfr_a".into(),json!(pos)); }
         if let Some(live)=&self.live {
             for (reader,gfr) in &live.readers {
-                if let Some(pos)=gfr.public.state().pc.as_ref(){positions.insert(resume_capture_reader(*reader).into(),json!(pos));}
+                if !gfr.public.is_stopped() && let Some(pos)=gfr.public.state().pc.as_ref(){
+                    positions.insert(resume_capture_reader(*reader).into(),json!(pos));
+                }
             }
         }
         let copied=self.upstream.as_ref().and_then(|run|run.committee_artifact.clone())
             .map(|path|fs::read(path)).transpose()?;
         let artifact=copied.as_ref().map(|bytes|self.upstream.as_mut().expect("resume").bytes(bytes)).transpose()?;
         let genesis=self.upstream.as_ref().expect("resume").genesis_ref.clone();
-        capture.finish(if success{CaptureTermination::Complete}else{CaptureTermination::InfrastructureError},
-            if success{"hard_end"}else{"runtime_failed"}.into(),self.now.tick,positions,artifact,genesis)?;
+        let (termination, reason) = match (success, self.resume_stop) {
+            (false, _) => (CaptureTermination::InfrastructureError, "runtime_failed"),
+            (true, Some(ResumeStop::RecoveryEndpoint)) => (CaptureTermination::Complete, "both_d_verify_next_regular"),
+            (true, Some(ResumeStop::HardLimit)) => (CaptureTermination::Truncated, "recovery_endpoint_missing_at_hard_end"),
+            (true, Some(ResumeStop::EventLimit)) => (CaptureTermination::Truncated, "event_limit"),
+            (true, None) => (CaptureTermination::Complete, "hard_end"),
+        };
+        capture.finish(termination, reason.into(),self.now.tick,positions,artifact,genesis)?;
         Ok(())
     }
 
@@ -3073,6 +4644,10 @@ impl Hub<'_> {
         }).collect::<Vec<_>>();
         let slots = run.cutoff / l1::L1_SLOT_US;
         let finality = run.clock.l1_finality_us;
+        let freeze = match run.input.scenario.end.freeze {
+            super::resume_suite::config::Freeze::Tick { tick_us } if run.formal => Some(tick_us),
+            _ => None,
+        };
         if run.delivery_probe {
             let path = run.batcher_driver.clone().ok_or_else(|| problem("missing bound RESUME_SUITE_BATCHER_DRIVER"))?;
             let actual = std::env::var_os("RESUME_SUITE_BATCHER_DRIVER").map(PathBuf::from)
@@ -3088,6 +4663,7 @@ impl Hub<'_> {
         for (tick, batch) in timed {
             self.schedule(tick, Event::ResumeFault(batch, None))?;
         }
+        if let Some(tick_us) = freeze { self.schedule(tick_us, Event::ResumeFreeze)?; }
         self.schedule(0, Event::ResumeL1(0))?;
         for slot in 1..=slots {
             let tick = slot * l1::L1_SLOT_US;
@@ -3113,25 +4689,267 @@ impl Hub<'_> {
     fn resume_upstream_fault(
         &mut self, batch: ResumeFaultBatch, hit: Option<super::resume_suite::api::FileRef>,
     ) -> M1Result<()> {
-        let run = self.upstream.as_mut().expect("RESUME upstream");
-        if run.facts.contains_key(&batch.id) { return Ok(()); }
-        let operations = serde_json::to_vec(&batch.operations)?;
-        let operations_ref = run.bytes(&operations)?;
-        let receipt = json!({"run_id":run.input.scenario.run_id,"batch_id":batch.id,"trigger":batch.trigger,
-            "resolved_tick_us":self.now.tick,"status":"committed","operations_ref":operations_ref,"hit_ref":hit});
-        let raw_ref = run.bytes(&serde_json::to_vec(&receipt)?)?;
+        if !self.resume_fault_attempts.insert(batch.id) { return Ok(()); }
+        let operations_ref = self.resume_raw(&batch.operations)?;
+        let before = self.resume_fault_snapshot();
+        let mut applied = Vec::new();
+        let mut outputs = Vec::new();
+        let mut l1_changed = false;
+        let mut failure = self.resume_check_fault_dispatch(&batch, hit.as_ref()).err()
+            .map(|error| (error,json!({"phase":"dispatch_preconditions"})));
+        for (index, operation) in batch.operations.iter().cloned().enumerate() {
+            if failure.is_some() { break; }
+            let prior = self.resume_fault_snapshot();
+            let queued = outputs.len();
+            let result = self.resume_apply_fault_operation(batch.id, operation, &mut outputs, &mut l1_changed);
+            let after = self.resume_fault_snapshot();
+            match result {
+                Ok(()) => {
+                    let references = outputs[queued..].iter().filter_map(|output| match output {
+                        DownstreamOutput::Evidence(reference) => Some(reference), _ => None,
+                    }).collect::<Vec<_>>();
+                    applied.push(json!({"operation_index":index,"before":prior,"after":after,"evidence_refs":references}));
+                }
+                Err(error) => {
+                    failure = Some((error, json!({"operation_index":index,"before":prior,"after":after})));
+                    break;
+                }
+            }
+        }
+        if failure.is_none() && (!outputs.is_empty() || l1_changed)
+            && let Err(error) = self.schedule(self.now.tick, Event::ResumeFaultEffects(outputs, l1_changed)) {
+            failure = Some((error, json!({"phase":"deferred_effects"})));
+        }
+        let after = self.resume_fault_snapshot();
+        let delta = self.resume_raw(&json!({
+            "before":before,"after":after,"applied":applied,
+            "failure":failure.as_ref().map(|(error, context)| json!({"reason":error.to_string(),"context":context})),
+        }))?;
+        let run = self.upstream.as_ref().expect("RESUME upstream");
+        let status = if failure.is_none() { FaultStatus::Committed } else { FaultStatus::Rejected };
         let bound = FaultReceipt {
             run_id: run.input.scenario.run_id.clone(), batch_id: batch.id, trigger: batch.trigger,
-            resolved_tick_us: self.now.tick, status: FaultStatus::Committed,
-            operations_ref: operations_ref.clone(), hit_ref: hit.clone(), before_after_ref: None,
+            resolved_tick_us: self.now.tick, status,
+            operations_ref, hit_ref: hit, before_after_ref: Some(delta),
         };
-        run.facts.insert(batch.id, self.now.tick);
         if let Some(capture) = &mut self.capture { capture.fault(&bound)?; }
-        self.log("ResumeFaultCommitted", None, json!({"receipt":receipt,"raw_ref":raw_ref}))?;
-        for operation in batch.operations {
-            let input = match operation {
+        let raw_ref = self.resume_raw(&bound)?;
+        if status == FaultStatus::Committed {
+            self.upstream.as_mut().expect("resume").facts.insert(batch.id, self.now.tick);
+            self.resume_arm_x02(&bound)?;
+        }
+        self.log(if status == FaultStatus::Committed { "ResumeFaultCommitted" } else { "ResumeFaultRejected" },
+            None, json!({"receipt":bound,"raw_ref":raw_ref}))?;
+        if let Some((error, _)) = failure { return Err(error); }
+        Ok(())
+    }
+
+    fn resume_check_fault_dispatch(&mut self, batch: &ResumeFaultBatch, hit: Option<&ResumeFileRef>) -> M1Result<()> {
+        let now = self.now.tick;
+        match batch.trigger {
+            ResumeTrigger::Tick {tick_us} => check(hit.is_none() && tick_us == now, "fault missed its actual tick")?,
+            ResumeTrigger::PublisherBeforeSubmit {armed_tick_us, deadline_tick_us, ..} => {
+                check((armed_tick_us..=deadline_tick_us).contains(&now), "fault used a source outside its trigger window")?;
+                let reference = hit.ok_or_else(|| problem("before-Submit fault has no actual Publisher receipt"))?;
+                let attempt = self.root.parent().ok_or_else(|| problem("missing fault evidence root"))?;
+                super::force_suite::config::reference_bytes(attempt, reference)?;
+            }
+        }
+        let keys = batch.operations.iter().map(|operation| Ok((now,operation.destination()?)))
+            .collect::<M1Result<Vec<_>>>()?;
+        check(keys.iter().all(|key| !self.resume_fault_destinations.contains(key)),
+            "two fault batches changed the same target at the same actual tick")?;
+        self.resume_fault_destinations.extend(keys);
+        Ok(())
+    }
+
+    fn resume_arm_x02(&mut self, receipt: &FaultReceipt) -> M1Result<()> {
+        let Some(boundary) = self.live.as_mut().and_then(|live| live.boundary.as_mut()) else { return Ok(()); };
+        let Some(arm) = boundary.selector.take_x02_arm(receipt)? else { return Ok(()); };
+        let phase = match arm.phase {
+            boundary::X02Phase::DaBytesWithoutReceipt => BatcherBoundaryPhase::DaBytesWithoutReceipt,
+            boundary::X02Phase::IncludedBeforeReconcile => BatcherBoundaryPhase::IncludedBeforeReconcile,
+        };
+        let target = BatcherBoundaryTarget {phase,first_height:arm.first_height};
+        let at = self.resume_delivery()?;
+        self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+            .live.arm_batcher_boundary(at,target)?;
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("X02 boundary");
+        check(boundary.x02.is_none(),"X02 armed twice")?;
+        boundary.x02=Some(LiveX02 {target,hit:None,continued:false});
+        let source = self.resume_raw(&json!({"target":target,"after_actual_reopen":receipt}))?;
+        self.capture_resume_event(at,"hub","batcher","batch_x02_armed",source,None,None)
+    }
+
+    fn resume_x02_waiting(&self) -> bool {
+        self.live.as_ref().and_then(|live|live.boundary.as_ref()).and_then(|boundary|boundary.x02.as_ref())
+            .is_some_and(|x02|x02.hit.is_none())
+    }
+
+    fn resume_observe_x02_driver(&mut self, command:&l1_adapter::Command, reply:&l1_adapter::Reply)
+        -> M1Result<()> {
+        let root = self.root.parent().ok_or_else(|| problem("missing X02 driver evidence root"))?;
+        let run = self.upstream.as_ref().expect("RESUME");
+        let command_ref = run.l1.command_reply_ref(root,command.id)?;
+        let rpc_ref = run.l1.command_rpc_ref(root,command.id)?;
+        let at = self.resume_delivery()?;
+        let hit = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+            .live.observe_batcher_l1_boundary(at,command,reply,&command_ref,&rpc_ref)?;
+        if let Some(hit)=hit { self.resume_observe_x02_hit(hit)?; }
+        Ok(())
+    }
+
+    fn resume_observe_x02_hit(&mut self, hit:BatcherBoundary) -> M1Result<()> {
+        let x02 = self.live.as_mut().expect("live").boundary.as_mut().expect("X02 boundary")
+            .x02.as_mut().ok_or_else(|| problem("Batcher reached an unarmed X02 boundary"))?;
+        check(x02.target==hit.target,"actual Batcher hit another X02 target")?;
+        if let Some(previous)=&x02.hit {
+            return check(previous==&hit.evidence_ref,"X02 original hit changed while held");
+        }
+        x02.hit=Some(hit.evidence_ref.clone());
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at,"batcher","hub","batch_x02_hit",hit.evidence_ref,None,None)?;
+        self.schedule(self.now.tick,Event::ResumeX02Batcher(X02BatcherStep::Exit))
+    }
+
+    fn resume_x02_batcher_step(&mut self, step:X02BatcherStep) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let relay = &mut self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay").live;
+        match step {
+            X02BatcherStep::Exit => {
+                let outputs = relay.feedback(at,BatchFeedback::BatcherRunning(false))?;
+                self.resume_capability_source_changed()?;
+                self.resume_batch_outputs(outputs)?;
+                self.schedule(self.now.tick,Event::ResumeX02Batcher(X02BatcherStep::Reopen))
+            }
+            X02BatcherStep::Reopen => {
+                let outputs = relay.feedback(at,BatchFeedback::BatcherRunning(true))?;
+                self.resume_capability_source_changed()?;
+                self.resume_batch_outputs(outputs)?;
+                self.schedule(self.now.tick,Event::ResumeX02Batcher(X02BatcherStep::Continue))
+            }
+            X02BatcherStep::Continue => {
+                let continuation = relay.resume_batcher_boundary(at)?;
+                let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("X02 boundary");
+                let x02 = boundary.x02.as_mut().expect("X02 arm");
+                check(!x02.continued,"X02 original process resumed twice")?;
+                let hit = x02.hit.as_ref().ok_or_else(|| problem("X02 continuation has no process hit"))?.clone();
+                let Some(receipt)=boundary.selector.record_x02_restart(at,&hit,&continuation)? else {
+                    return Err(problem("X02 continuation was not associated with its declared plan"));
+                };
+                x02.continued=true;
+                boundary.write_receipts(&[receipt])?;
+                self.resume_capability_source_changed()?;
+                self.capture_resume_event(at,"batcher","hub","batch_x02_release",continuation,None,Some(hit))
+            }
+        }
+    }
+
+    fn resume_record_unhit_faults(&mut self, drained: bool) -> M1Result<()> {
+        let run = self.upstream.as_ref().expect("RESUME upstream");
+        let run_id = run.input.scenario.run_id.clone();
+        let batches = run.input.scenario.fault_batches.iter().filter(|batch| {
+            !self.resume_fault_attempts.contains(&batch.id)
+                && matches!(batch.trigger, ResumeTrigger::PublisherBeforeSubmit { deadline_tick_us, .. }
+                    if deadline_tick_us < self.now.tick || (deadline_tick_us == self.now.tick && drained))
+        }).cloned().collect::<Vec<_>>();
+        for batch in batches {
+            let reference = self.resume_raw(&batch.operations)?;
+            let receipt = FaultReceipt {
+                run_id:run_id.clone(),batch_id:batch.id,trigger:batch.trigger,
+                resolved_tick_us:self.now.tick,status:FaultStatus::Unhit,
+                operations_ref:reference,hit_ref:None,before_after_ref:None,
+            };
+            self.capture.as_mut().expect("capture").fault(&receipt)?;
+            self.resume_fault_attempts.insert(batch.id);
+        }
+        Ok(())
+    }
+
+    fn resume_fault_snapshot(&self) -> Value {
+        let driver = &self.upstream.as_ref().expect("RESUME upstream").l1;
+        json!({"hub_seq":self.trace_seq,"tick_us":self.now.tick,"causal_wave":self.now.wave,
+            "mining":self.resume_l1_gates.mining,"finality":self.resume_l1_gates.finality,
+            "included":driver.included_slot,"finalized":driver.finalized_slot,
+            "next_nonce":driver.next_nonce,
+            "signer_running":self.resume_fault_gates.signer_running,
+            "reachability":self.resume_fault_gates.reachability,
+            "participation":self.resume_fault_gates.participation,
+            "worker_anchors":self.resume_fault_gates.worker_anchors,
+            "publisher_paths":self.resume_fault_gates.publisher_paths})
+    }
+
+    fn resume_apply_fault_operation(
+        &mut self, batch_id:u64, operation:ResumeFaultOperation,
+        staged:&mut Vec<DownstreamOutput>, l1_changed:&mut bool,
+    ) -> M1Result<()> {
+        let input = match operation {
                 ResumeFaultOperation::Espresso { mode } => UpstreamInput::OrderingMode(mode),
                 ResumeFaultOperation::Service { role: ResumeService::Publisher, running } => UpstreamInput::PublisherRunning(running),
+                ResumeFaultOperation::Reachability { region, mask } => {
+                    check(mask <= 31, "invalid replica reachability mask")?;
+                    self.resume_fault_gates.reachability[usize::from(region.get())] = mask;
+                    return Ok(());
+                }
+                ResumeFaultOperation::Participation { region, mask } => {
+                    check(mask <= 31, "invalid replica participation mask")?;
+                    let slot = &mut self.resume_fault_gates.participation[usize::from(region.get())];
+                    let enabled = mask & !*slot;
+                    *slot = mask;
+                    let workers = self.workers.iter().filter(|worker| worker.pid.region() == region
+                        && enabled & (1 << worker.pid.member().get()) != 0)
+                        .map(|worker| (u32::from(worker.pid.get()), worker.launched && !worker.terminal))
+                        .collect::<Vec<_>>();
+                    for (node, running) in workers {
+                        self.schedule(self.now.tick, Event::Actions(node))?;
+                        if running { self.schedule(self.now.tick, Event::Grant(node, input::Kind::RequestSample(p::Empty {})))?; }
+                    }
+                    return Ok(());
+                }
+                ResumeFaultOperation::WorkerMaterial { pid, object_key, withheld } => {
+                    let height = object_key.strip_prefix("resume_anchor/h").ok_or_else(|| problem("unknown worker material key"))?
+                        .parse::<u64>()?;
+                    let key = (pid, height);
+                    if withheld { self.resume_fault_gates.worker_anchors.insert(key); }
+                    else {
+                        self.resume_fault_gates.worker_anchors.remove(&key);
+                        self.schedule(self.now.tick, Event::Actions(u32::from(pid.get())))?;
+                    }
+                    return Ok(());
+                }
+                ResumeFaultOperation::Signer { signer, running } => {
+                    let index = usize::from(signer);
+                    let reader = *RESUME_SIGNERS.get(index).ok_or_else(|| problem("unknown live signer"))?;
+                    self.live.as_mut().ok_or_else(|| problem("signer fault requires live governance"))?
+                        .governance.set_signer_running(reader, running)?;
+                    self.resume_fault_gates.signer_running[index] = running;
+                    self.schedule(self.now.tick, Event::ResumeReleaseSigner(reader))?;
+                    self.resume_schedule_gov_poll(self.now.tick + 1)?;
+                    return Ok(());
+                }
+                ResumeFaultOperation::Withhold { reader, stream: ResumeReaderStream::PublisherPath, object_key, withheld } => {
+                    check(RESUME_SIGNERS.contains(&reader), "Publisher path requires a named signer")?;
+                    let number = object_key.strip_prefix("region/").ok_or_else(|| problem("unknown Publisher path key"))?
+                        .parse::<u8>()?;
+                    let region = RegionId::new(number)?;
+                    let key = (reader, region);
+                    if withheld { self.resume_fault_gates.publisher_paths.insert(key); }
+                    else {
+                        self.resume_fault_gates.publisher_paths.remove(&key);
+                        self.schedule(self.now.tick, Event::ResumeReleaseSigner(reader))?;
+                    }
+                    return Ok(());
+                }
+                ResumeFaultOperation::LoseBroadcastReply { lane } => {
+                    self.live.as_mut().ok_or_else(|| problem("reply loss requires live RESUME routing"))?
+                        .lost_replies.push(LostL1Reply { lane, batch_id, armed_tick_us: self.now.tick });
+                    return Ok(());
+                }
+                ResumeFaultOperation::Service { role: role @ (ResumeService::L1Mining | ResumeService::L1Finality), running } => {
+                    self.resume_l1_service(role, running)?;
+                    *l1_changed = true;
+                    return Ok(());
+                }
                 ResumeFaultOperation::Service { role, running } => {
                     let input = match role {
                         ResumeService::Batcher => ResumeDeliveryInput::BatcherRunning(running),
@@ -3149,19 +4967,17 @@ impl Hub<'_> {
                     let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
                         .ok_or_else(|| problem("downstream fault requires a batch relay"))?.live.feedback(at, input)?;
                     self.resume_capability_source_changed()?;
-                    self.resume_batch_outputs(outputs)?;
-                    continue;
+                    staged.extend(outputs);
+                    return Ok(());
                 }
                 _ => return Err(problem("upstream probe received a downstream fault")),
-            };
-            self.resume_upstream_step(input)?;
-        }
-        Ok(())
+        };
+        self.resume_upstream_step(input)
     }
 
     fn resume_delivery(&mut self) -> M1Result<ResumeDelivery> {
         let run = self.upstream.as_ref().expect("RESUME runtime");
-        check(self.next_id < run.input.profile.limits.max_events, "RESUME scheduler bound")?;
+        self.check_event_capacity(run.input.profile.limits.max_events)?;
         self.next_id += 1;
         Ok(ResumeDelivery {
             event_id: self.next_id, producer_seq: self.next_id, produced_tick_us: self.now.tick,
@@ -3171,15 +4987,65 @@ impl Hub<'_> {
 
     fn resume_upstream_step(&mut self, input: UpstreamInput) -> M1Result<()> {
         let at = self.resume_delivery()?;
+        self.resume_upstream_step_at(at,input)
+    }
+
+    fn resume_upstream_step_at(&mut self, at:ResumeDelivery, input:UpstreamInput) -> M1Result<()> {
+        use super::resume_suite::upstream::{OrderingDecision, OrderingRoute};
         if let UpstreamInput::Regional(result) = &input {
             self.capture_resume_event(at, &format!("worker-{}",result.delivered_by.get()), "publisher",
                 "regional_result", result.ancestry_ref.clone(),None,Some(result.ack_ref.clone()))?;
         }
-        let outputs = self.upstream.as_mut().expect("RESUME upstream").step(&self.public, at, input)?;
+        let terminal_limit = self.resume_requires_next_regular();
+        let boundary = self.live.as_mut().and_then(|live|live.boundary.as_mut())
+            .filter(|boundary|boundary.gate_ordering);
+        let gated = boundary.is_some();
+        let run = self.upstream.as_mut().expect("RESUME upstream");
+        let mut finalized = BTreeMap::new();
+        let outputs = if let Some(boundary) = boundary {
+            let max = run.input.profile.limits.max_events;
+            let counter = &mut self.next_id;
+            let step = run.step_with_ordering_gate(&self.public,at,input,|candidate| {
+                if *counter >= max && terminal_limit { return Err(Box::new(ResumeEventLimit)); }
+                check(*counter < max,"M1 scheduler bound")?;
+                *counter += 1;
+                let offered = ResumeDelivery {event_id:*counter,producer_seq:*counter,..candidate.offered_at};
+                let origin = candidate.origin.unwrap_or(offered);
+                let decision = boundary.observe(offered,boundary::Observation::OrderingOffer {
+                    origin,empty_heartbeat:candidate.empty_heartbeat,raw_ref:&candidate.raw_ref,
+                })?;
+                let route = match decision.route {
+                    boundary::Route::Pass => OrderingRoute::Pass,
+                    boundary::Route::HoldUntilTick {tick_us} => OrderingRoute::HoldUntil(tick_us),
+                    _ => return Err(problem("ordering boundary requires a virtual tick")),
+                };
+                Ok(OrderingDecision {origin,route})
+            })?;
+            for item in step.finalized {
+                check(finalized.insert(item.q,item).is_none(),"duplicate committed ordering finalization")?;
+            }
+            step.outputs
+        } else {
+            run.step(&self.public,at,input)?
+        };
         for output in outputs {
             match output {
                 UpstreamOutput::WakeAt(tick) => self.resume_poll_at(tick)?,
                 UpstreamOutput::Finalized(row, raw_ref) => {
+                    if gated {
+                        let original = finalized.remove(&row.proposal.q);
+                        if let Some(item) = &original {
+                            check(item.raw_ref == raw_ref && item.theta_us == row.proposal.theta_us.0
+                                && item.message_count == row.proposal.messages.len(),
+                                "finalized gated PELG differs from the actual producer record")?;
+                        }
+                        let observed = self.resume_delivery()?;
+                        self.live.as_mut().expect("live").boundary.as_mut().expect("ordering boundary")
+                            .observe(observed,boundary::Observation::OrderingFinalized {
+                                offer_event_id:original.map(|item|item.origin.event_id),q:row.proposal.q,
+                                theta_us:row.proposal.theta_us.0,message_count:row.proposal.messages.len(),raw_ref:&raw_ref,
+                            })?;
+                    }
                     self.log("ResumeEspressoFinalized", None, json!({"q":row.proposal.q,
                         "theta_us":row.proposal.theta_us.0,"raw_ref":raw_ref}))?;
                     if let Some(run) = self.upstream.as_ref().filter(|run| run.delivery.is_some()) {
@@ -3234,10 +5100,78 @@ impl Hub<'_> {
                 }
             }
         }
+        check(finalized.is_empty(),"gated finalization had no committed producer output")?;
+        Ok(())
+    }
+
+    fn resume_l1_service(&mut self, role: ResumeService, running: bool) -> M1Result<()> {
+        let gates = &mut self.resume_l1_gates;
+        let previous = match role {
+            ResumeService::L1Mining => std::mem::replace(&mut gates.mining, running),
+            ResumeService::L1Finality => std::mem::replace(&mut gates.finality, running),
+            _ => return Err(problem("not a controlled L1 service")),
+        };
+        let l1 = &self.upstream.as_ref().expect("RESUME").l1;
+        let detail = json!({"service":role,"previous":previous,"running":running,
+            "included":l1.included_slot,"finalized":l1.finalized_slot,
+            "mine_offered":gates.mine_offered,"finality_offered":gates.finality_offered});
+        let raw = self.resume_raw(&detail)?;
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at, "hub", "anvil", "l1_service_transition", raw, None, None)
+    }
+
+    fn resume_offer_mine(&mut self, slot: u64) -> M1Result<()> {
+        self.resume_l1_gates.mine_offered = slot;
+        self.resume_drain_mines()
+    }
+
+    fn resume_drain_mines(&mut self) -> M1Result<()> {
+        while self.resume_l1_gates.mining {
+            let slot = self.upstream.as_ref().expect("RESUME").l1.included_slot + 1;
+            if slot > self.resume_l1_gates.mine_offered { break; }
+            self.resume_upstream_mine(slot)?;
+            self.resume_l1_gates.included_ticks.insert(slot, self.now.tick);
+        }
+        self.resume_drain_finality()
+    }
+
+    fn resume_offer_finality(&mut self, slot: u64) -> M1Result<()> {
+        self.resume_l1_gates.finality_offered = slot;
+        self.resume_drain_finality()
+    }
+
+    fn resume_drain_finality(&mut self) -> M1Result<()> {
+        let run = self.upstream.as_ref().expect("RESUME");
+        let gates = &self.resume_l1_gates;
+        let slot = run.l1.finalized_slot + 1;
+        if !gates.finality || slot > gates.finality_offered || slot > run.l1.included_slot { return Ok(()); }
+        let included = *gates.included_ticks.get(&slot).ok_or_else(|| problem("actual Mine tick missing"))?;
+        let earliest = included.checked_add(run.clock.l1_finality_us)
+            .ok_or_else(|| problem("actual finality tick overflow"))?.max(gates.next_finality_tick);
+        if earliest > self.now.tick {
+            if gates.retry_tick != Some(earliest) {
+                self.resume_l1_gates.retry_tick = Some(earliest);
+                self.schedule(earliest, Event::ResumeDrainFinality(earliest))?;
+            }
+            return Ok(());
+        }
+        self.resume_l1_gates.retry_tick = None;
+        self.resume_upstream_finalize(slot)?;
+        self.resume_l1_gates.included_ticks.remove(&slot);
+        // Keep recovered finalized prefixes ordered on every named delivery leg.
+        self.resume_l1_gates.next_finality_tick = self.now.tick.checked_add(1)
+            .ok_or_else(|| problem("next actual finality tick overflow"))?;
+        let run = self.upstream.as_ref().expect("RESUME");
+        if slot < self.resume_l1_gates.finality_offered && slot < run.l1.included_slot {
+            let tick = self.resume_l1_gates.next_finality_tick;
+            self.resume_l1_gates.retry_tick = Some(tick);
+            self.schedule(tick, Event::ResumeDrainFinality(tick))?;
+        }
         Ok(())
     }
 
     fn resume_upstream_mine(&mut self, slot: u64) -> M1Result<()> {
+        self.resume_boundary_before_mine(slot)?;
         let l1 = &mut self.upstream.as_mut().expect("RESUME upstream").l1;
         l1::ready(&l1.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?)?;
         let deployment = slot == l1.config.genesis_origin;
@@ -3247,6 +5181,11 @@ impl Hub<'_> {
         if deployment { l1.verify_deployment(block)?; }
         l1.note_mined_caller(slot,block)?;
         self.log("L1Included", None, json!({"height":slot,"block":block}))?;
+        if self.resume_x02_waiting() {
+            let command = l1_adapter::Command {id:result.id,action:l1_adapter::Action::Mine {slot}};
+            self.resume_observe_x02_driver(&command,&result)?;
+        }
+        self.resume_batch_transactions(block, result.id, L1Stage::Included)?;
         self.resume_governance_transaction(block, None)
     }
 
@@ -3264,16 +5203,361 @@ impl Hub<'_> {
     }
 
     fn resume_upstream_l1(&mut self, slot: u64) -> M1Result<()> {
-        let run = self.upstream.as_mut().expect("RESUME upstream");
-        let block = run.l1.deliver("public-a", slot)?;
+        let (block, commands) = self.upstream.as_mut().expect("RESUME upstream").l1.deliver_with_commands("public-a", slot)?;
+        self.resume_batch_transactions(block.verified_block(), commands[1], L1Stage::Finalized)?;
+        self.resume_boundary_finalized(&block)?;
         self.public.deliver_anvil(block.verified_block())?;
         // A second named gateway cursor gives Publisher its own verified prefix.
+        let run = self.upstream.as_mut().expect("RESUME upstream");
         let publisher = run.l1.deliver("slow-gfr-control", slot)?;
         run.publisher_l1.receive(publisher.verified_block(), &self.public.inputs)?;
         self.log("L1ReaderVisible", None, json!({"reader":"public-a","height":slot}))?;
         self.resume_governance_transaction(block.verified_block(), Some(&block))?;
         self.resume_apply_cuts()?;
         self.replay_upstream_prefix()
+    }
+
+    fn resume_batch_transactions(&mut self, block: &Value, command_id: u64, stage: L1Stage) -> M1Result<()> {
+        if self.capture.is_none() { return Ok(()); }
+        let number = |value: &Value| value.as_u64().ok_or_else(|| problem("missing actual batch receipt coordinate"));
+        let hash = |value: &Value| -> M1Result<Hash32> {
+            let encoded = value.as_str().ok_or_else(|| problem("missing actual batch receipt hash"))?;
+            Ok(Hash32::new(batch_services::crypto::decode_fixed(encoded, "batch receipt hash")?))
+        };
+        for (index, receipt) in block["receipts"].as_array().into_iter().flatten().enumerate() {
+            let tx_hash = hash(&receipt["transactionHash"])?;
+            let live = self.live.as_ref().expect("capture uses live ports");
+            let Some(release) = live.batch_releases.get(&tx_hash) else { continue; };
+            let range = release.batch_range.as_ref().ok_or_else(|| problem("released batch has no original signed range"))?;
+            let index = u64::try_from(index)?;
+            let height = number(&block["number"])?;
+            let transaction = &block["header_and_transactions"]["transactions"][index as usize];
+            let run = self.upstream.as_ref().expect("RESUME");
+            let successful = receipt["status"] == "0x1";
+            check(hash(&transaction["hash"])? == tx_hash && transaction["from"] == run.l1.config.submitter
+                && transaction["nonce"] == format!("{:#x}", release.action.nonce)
+                && matches!(receipt["status"].as_str(), Some("0x0" | "0x1")),
+                "actual batch receipt changed the original submitter or transaction nonce")?;
+            let mut effects = block["events"].as_array().into_iter().flatten().filter(|row| {
+                row["event"] == "cursor_advanced" && row["position"]["tx_hash"] == receipt["transactionHash"]
+            });
+            let position = if successful {
+                let event = effects.next().ok_or_else(|| problem("successful submitted batch has no Inbox receipt"))?;
+                let batch = &event["batch"];
+                let pos = &event["position"];
+                let exact = L1Position { block: number(&pos["block"])?, tx: number(&pos["tx"])?, log: number(&pos["log"])? };
+                check(effects.next().is_none() && exact.block == height && exact.tx == index
+                    && number(&batch["first_height"])? == range.first && number(&batch["last_height"])? == range.last
+                    && hash(&batch["commitment"])? == range.commitment && batch["gpos"] == format!("0x{}", range.gpos),
+                    "actual Inbox acceptance differs from the original signed batch range")?;
+                Some(exact)
+            } else { None };
+            let attempt = self.root.parent().ok_or_else(|| problem("missing batch evidence root"))?;
+            let command_ref = run.l1.command_reply_ref(attempt, command_id)?;
+            let release_ref = release.release_ref.clone();
+            let action = release.action.clone();
+            let range = range.clone();
+            let receipt_ref = self.resume_raw(receipt)?;
+            let raw = self.resume_raw(&json!({
+                "lane":L1Lane::Batch, "stage":stage, "tx_hash":tx_hash, "nonce":action.nonce,
+                "action_id":action.action_id,"release_seq":action.release_seq,"release_ref":release_ref,
+                "raw_tx_ref":action.raw_tx_ref,"request_or_job_ref":action.request_or_job_ref,"range":range,
+                "block":L1BlockRef {height,hash:hash(&block["hash"])?},"timestamp_s":number(&block["timestamp"])?,
+                "transaction_index":index,"successful":successful,"position":position,"receipt_ref":receipt_ref,
+                "driver_command_id":command_id,"driver_command_ref":command_ref,
+            }))?;
+            self.capture_batch_l1("l1_transaction", "batcher", raw, position, command_ref)?;
+        }
+        Ok(())
+    }
+
+    fn capture_batch_l1(
+        &mut self, kind: &str, recipient: &str, raw_ref: ResumeFileRef, position: Option<L1Position>,
+        committed_ack_ref: ResumeFileRef,
+    ) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let run_id = self.upstream.as_ref().expect("RESUME").input.scenario.run_id.clone();
+        self.capture.as_mut().expect("RESUME capture").record(EventRecord {
+            schema_version: 1, run_id, seq: 0, producer: "anvil".into(), recipient: recipient.into(),
+            kind: kind.into(), delivery: at, tie_rank: poc_types::hex(&self.now.tie),
+            public_key_us: None, replay_position: None, l1_position: position, local_clock: None,
+            raw_ref, committed_ack_ref: Some(committed_ack_ref), outcome: TraceOutcome::Committed, outcome_ref: None,
+        })
+    }
+
+    fn resume_boundary_finalized(&mut self, block: &batch_services::accepted_view::FinalizedBlock) -> M1Result<()> {
+        use super::resume_suite::api::ResumePair;
+        if self.live.as_ref().and_then(|live| live.boundary.as_ref()).is_none() { return Ok(()); }
+        check(block.reader() == "public-a", "boundary needs the actual finalized authority reader")?;
+        let original = block.verified_block();
+        let numeric = |value: &Value| value.as_u64().ok_or_else(|| problem("missing verified L1 number"));
+        let hash = |value: &Value| -> M1Result<Hash32> {
+            let value = value.as_str().ok_or_else(|| problem("missing verified L1 hash"))?;
+            Ok(Hash32::new(batch_services::crypto::decode_fixed(value, "verified L1 hash")?))
+        };
+        if self.resume_gfr_b_gate(GfrBStream::L1) {
+            let reference = self.resume_raw(original)?;
+            let frontier = &mut self.live.as_mut().expect("live").boundary.as_mut().expect("boundary").finalized_l1;
+            check(frontier.insert(block.height(), (hash(&original["hash"])?, reference, self.now.tick)).is_none(),
+                "duplicate finalized source for named L1 offer")?;
+        }
+        for requirement in block.overrides()? {
+            let event = |name: &str, position: L1Position| {
+                original["events"].as_array().into_iter().flatten().find(|event| {
+                    let loc = &event["position"];
+                    event["event"] == name && loc["block"] == position.block
+                        && loc["tx"] == position.tx && loc["log"] == position.log
+                }).ok_or_else(|| problem("paired boundary control log missing"))
+            };
+            let set = event("cursor_set", requirement.set)?;
+            let resume = event("resume", requirement.resume)?;
+            let receipt = block.raw_receipts().get(usize::try_from(requirement.set.tx)?)
+                .ok_or_else(|| problem("paired boundary control receipt missing"))?;
+            let tx_hash = hash(&resume["position"]["tx_hash"])?;
+            let block_hash = hash(&original["hash"])?;
+            check(receipt["status"] == "0x1" && hash(&receipt["transactionHash"])? == tx_hash
+                && hash(&set["position"]["tx_hash"])? == tx_hash && hash(&receipt["blockHash"])? == block_hash,
+                "paired boundary control differs from the successful receipt")?;
+            let pair = ResumePair {
+                block: L1BlockRef { height: block.height(), hash: block_hash },
+                timestamp_s: numeric(&original["timestamp"])?,
+                tx_hash, request_id: hash(&resume["request_id"])?,
+                control_seq: requirement.control_seq, cursor_set: requirement.set, resume_recorded: requirement.resume,
+                cursor_set_rpc_log_index: numeric(&set["position"]["rpc_log_index"])?,
+                resume_rpc_log_index: numeric(&resume["position"]["rpc_log_index"])?,
+                prev_cursor: numeric(&set["old"]["height"])?,
+                target_height: numeric(&resume["height"])?,
+                signed_origin: numeric(&resume["origin"])?,
+                receipt_ref: self.resume_raw(receipt)?,
+            };
+            let activation_us = numeric(&resume["act"])?.checked_mul(1_000_000)
+                .ok_or_else(|| problem("boundary activation tick overflow"))?;
+            let at = self.resume_delivery()?;
+            let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("boundary");
+            boundary.observe(at, boundary::Observation::ResumeFinalized { pair: &pair, activation_us })?;
+            let resume = pair.resume_recorded;
+            check(boundary.controls.insert(resume, BoundaryControl { pair, activation_us }).is_none(),
+                "duplicate boundary finalized position")?;
+            if boundary.material_phase == Some(boundary::MaterialPhase::Fill) {
+                self.resume_offer_t14_dep(resume, boundary::MaterialPhase::Fill)?;
+            }
+        }
+        for accepted in block.accepted() {
+            let wire = accepted.submission();
+            let receipt = &accepted.evidence().receipt;
+            let batch = boundary::AcceptedBatch {
+                position: accepted.position(),
+                tx_hash: hash(&receipt["transactionHash"])?,
+                first: wire.first_height, last: wire.last_height,
+                commitment: accepted.commitment(),
+                raw_ref: self.resume_raw(receipt)?,
+            };
+            let at = self.resume_delivery()?;
+            self.live.as_mut().expect("live").boundary.as_mut().expect("boundary")
+                .observe(at, boundary::Observation::BatchAccepted { batch: &batch })?;
+        }
+        Ok(())
+    }
+
+    fn resume_t14_after_apply(&mut self, resume: L1Position, application: &ResumeFileRef) -> M1Result<()> {
+        let Some(boundary) = self.live.as_ref().and_then(|live| live.boundary.as_ref()) else { return Ok(()); };
+        if boundary.material_phase != Some(boundary::MaterialPhase::FirstChild) { return Ok(()); }
+        let pair = boundary.controls.get(&resume).ok_or_else(|| problem("T14 GFR B application lacks its finalized pair"))?.pair.clone();
+        let at = self.resume_delivery()?;
+        self.live.as_mut().expect("live").boundary.as_mut().expect("boundary")
+            .observe(at, boundary::Observation::ReaderResumeApplied {
+                reader:ResumeReader::GfrB, pair:&pair, application_ref:application,
+            })?;
+        self.resume_offer_t14_dep(resume, boundary::MaterialPhase::FirstChild)
+    }
+
+    fn resume_offer_t14_dep(&mut self, resume: L1Position, phase: boundary::MaterialPhase) -> M1Result<()> {
+        let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("T14 boundary");
+        let pair = &boundary.controls.get(&resume).ok_or_else(|| problem("T14 DEP offer lacks the actual control"))?.pair;
+        let height = pair.target_height.checked_add(u64::from(phase == boundary::MaterialPhase::FirstChild))
+            .ok_or_else(|| problem("T14 actual DEP height overflow"))?;
+        let object = boundary::ReaderObject::ResumeDependency {
+            position:resume,tx_hash:pair.tx_hash,height,phase,
+        };
+        let dep = &self.public.inputs.dep;
+        let index = height.checked_sub(dep.first_height).and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| problem("T14 height precedes the bound DEP material"))?;
+        let row = dep.rows.get(index).ok_or_else(|| problem("T14 height is outside the bound DEP material"))?;
+        let encoded = row.iter().map(|credit| credit.encode_raw()).collect::<Vec<_>>();
+        let reference = self.resume_raw(&json!({
+            "source_ref":self.upstream.as_ref().expect("RESUME").input.profile.materials.dep,
+            "reader":ResumeReader::GfrB,"height":height,"credits":encoded,"position":resume,"phase":phase,
+        }))?;
+        let origin = self.resume_delivery()?;
+        self.resume_route_t14_dep(T14Delivery { object, reference, origin }, origin, false)
+    }
+
+    fn resume_route_t14_dep(&mut self, original: T14Delivery, at: ResumeDelivery, redelivery: bool) -> M1Result<()> {
+        let boundary::ReaderObject::ResumeDependency { height, .. } = original.object else {
+            return Err(problem("T14 delivery is not a positioned DEP row"));
+        };
+        let decision = self.live.as_mut().expect("live").boundary.as_mut().expect("T14 boundary")
+            .observe(at, boundary::Observation::ReaderOffer {
+                origin:original.origin, reader:ResumeReader::GfrB, object:original.object, raw_ref:&original.reference,
+            })?;
+        let actor = &mut self.live.as_mut().expect("live").readers.get_mut(&ResumeReader::GfrB).expect("GFR B").public;
+        match decision.route {
+            boundary::Route::HoldUntilTick { tick_us } => {
+                check(!redelivery && tick_us > self.now.tick, "T14 DEP hold did not advance time")?;
+                actor.withhold_dep(height, true);
+                self.schedule(tick_us, Event::ResumeReleaseDep(original))
+            }
+            boundary::Route::Pass => {
+                actor.withhold_dep(height, false);
+                self.capture_resume_event(at,"dep","gfr_b","dep_delivery",original.reference,None,None)?;
+                if redelivery { self.resume_follower_replay(ResumeReader::GfrB)?; }
+                Ok(())
+            }
+            _ => Err(problem("T14 DEP release requires a virtual tick")),
+        }
+    }
+
+    fn resume_gfr_b_l1(&mut self, slot: u64) -> M1Result<()> {
+        if slot != 0 && self.resume_gfr_b_gate(GfrBStream::L1) {
+            return self.resume_offer_gfr_b(HeldGfrB::L1(slot), None);
+        }
+        self.resume_receive_gfr_b_l1(slot, None)
+    }
+
+    fn resume_receive_gfr_b_l1(&mut self, slot: u64, delivered: Option<ResumeDelivery>) -> M1Result<()> {
+        let live = self.live.as_mut().expect("governance");
+        let actor = live.readers.get_mut(&ResumeReader::GfrB).expect("public B");
+        if actor.public.is_stopped() {
+            live.x05.as_mut().expect("X05").held.push(HeldGfrB::L1(slot));
+            return Ok(());
+        }
+        let run = self.upstream.as_mut().expect("RESUME runtime");
+        let (block, commands) = run.l1.deliver_with_commands("public-b", slot)?;
+        let reference = run.bytes(&serde_json::to_vec(&json!({
+            "reader":"public-b","commands":commands,"block":block.verified_block(),
+        }))?)?;
+        actor.public.receive_l1(&block, &self.public.inputs)?;
+        let at = match delivered { Some(at) => at, None => self.resume_delivery()? };
+        if let Some(x05) = self.live.as_mut().expect("live").x05.as_mut() {
+            x05.record_gfr_b(reader_recovery::InputKind::L1, at, reference.clone());
+        }
+        self.capture_resume_event(at, "anvil", "public-b", "L1FinalizedDelivery", reference, None, None)?;
+        self.resume_apply_cuts()?;
+        self.resume_follower_replay(ResumeReader::GfrB)
+    }
+
+    fn resume_reader_ordering(&mut self, reader: ResumeReader, row: FinalizedBlock, reference: ResumeFileRef)
+        -> M1Result<()> {
+        if !self.resume_signer_running(reader) {
+            let mut at = self.resume_delivery()?;
+            at.produced_tick_us = row.finalized_at_us.0;
+            self.resume_hold_signer(reader, at, HeldSignerInput::Ordering(row, reference));
+            return Ok(());
+        }
+        if reader == ResumeReader::GfrB && self.resume_gfr_b_gate(GfrBStream::Watermark) {
+            return self.resume_offer_gfr_b(HeldGfrB::Ordering(row, reference), None);
+        }
+        self.resume_receive_ordering(reader, row, reference, None)
+    }
+
+    fn resume_receive_ordering(
+        &mut self, reader: ResumeReader, row: FinalizedBlock, reference: ResumeFileRef,
+        delivered: Option<ResumeDelivery>,
+    ) -> M1Result<()> {
+        let live = self.live.as_mut().expect("governance");
+        let actor = live.readers.get_mut(&reader).expect("reader");
+        if actor.public.is_stopped() {
+            check(reader == ResumeReader::GfrB, "unexpected paused ordering reader")?;
+            live.x05.as_mut().expect("X05").held.push(HeldGfrB::Ordering(row, reference));
+            return Ok(());
+        }
+        let produced = row.finalized_at_us.0;
+        actor.public.receive_espresso(row, self.now.tick)?;
+        if RESUME_SIGNERS.contains(&reader) {
+            self.resume_signer_input(reader, produced, SignerInput::Espresso(reference.clone()))?;
+        }
+        let mut at = match delivered { Some(at) => at, None => self.resume_delivery()? };
+        at.produced_tick_us = produced;
+        if reader == ResumeReader::GfrB && let Some(x05) = self.live.as_mut().expect("live").x05.as_mut() {
+            x05.record_gfr_b(reader_recovery::InputKind::Espresso, at, reference.clone());
+        }
+        self.capture_resume_event(at, "espresso", resume_capture_reader(reader), "espresso_delivery", reference, None, None)?;
+        self.resume_follower_replay(reader)
+    }
+
+    fn resume_gfr_b_gate(&self, stream: GfrBStream) -> bool {
+        self.live.as_ref().and_then(|live| live.boundary.as_ref())
+            .and_then(|boundary| boundary.gfr_b_stream) == Some(stream)
+    }
+
+    fn resume_offer_gfr_b(&mut self, input: HeldGfrB, origin: Option<ResumeDelivery>) -> M1Result<()> {
+        let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("named boundary");
+        let ready = boundary.held_reader_inputs.keys().next().copied().filter(|tick| *tick <= self.now.tick);
+        if origin.is_none() && let Some(tick) = ready {
+            self.resume_release_gfr_b(tick)?;
+        }
+        let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("named boundary");
+        let (object, raw_ref, produced_tick_us) = match &input {
+            HeldGfrB::L1(slot) => {
+                let (hash, reference, finalized_at) = boundary.finalized_l1.get(slot)
+                    .ok_or_else(|| problem("named L1 offer has not reached the authority's finalized source"))?;
+                (boundary::ReaderObject::L1 { block: *slot, block_hash: *hash }, reference.clone(), *finalized_at)
+            }
+            HeldGfrB::Ordering(row, reference) =>
+                (boundary::ReaderObject::Watermark { q: row.proposal.q, theta_us: row.proposal.theta_us.0 },
+                    reference.clone(), row.finalized_at_us.0),
+            HeldGfrB::Cut(pending) => {
+                let cut = &pending.cut;
+                (boundary::ReaderObject::Cut { position: cut.pair.resume_recorded, tx_hash: cut.pair.tx_hash },
+                    cut.cut_ref.clone(), pending.produced.produced_tick_us)
+            }
+        };
+        let (at, origin) = if let Some(origin) = origin {
+            (ResumeDelivery { delivered_tick_us: self.now.tick, causal_wave: self.now.wave, ..origin }, origin)
+        } else {
+            let mut at = self.resume_delivery()?;
+            at.produced_tick_us = produced_tick_us;
+            (at, at)
+        };
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("named boundary");
+        let decision = boundary.observe(at, boundary::Observation::ReaderOffer {
+            origin, reader: ResumeReader::GfrB, object, raw_ref: &raw_ref,
+        })?;
+        match decision.route {
+            boundary::Route::Pass => match input {
+                HeldGfrB::L1(slot) => self.resume_receive_gfr_b_l1(slot, Some(at)),
+                HeldGfrB::Ordering(row, reference) => self.resume_receive_ordering(ResumeReader::GfrB, row, reference, Some(at)),
+                HeldGfrB::Cut(pending) => self.resume_receive_cut(pending, at),
+            },
+            boundary::Route::HoldUntilTick { tick_us } => {
+                check(tick_us > self.now.tick, "named reader hold did not advance time")?;
+                let observed = !std::mem::replace(&mut boundary.recorded_reader_hold, true);
+                let queue = boundary.held_reader_inputs.entry(tick_us).or_default();
+                let first = queue.is_empty();
+                queue.push((origin, input));
+                if observed {
+                    let live = self.live.as_ref().expect("live");
+                    let actor = &live.readers[&ResumeReader::GfrB];
+                    let state = actor.public.state();
+                    let raw = self.resume_raw(&json!({
+                        "reader":ResumeReader::GfrB,"object":object,"input_ref":raw_ref,
+                        "origin":origin,"held_until_tick_us":tick_us,
+                        "last_committed_position":state.pc,"branch":state.branch,"latest_record":actor.latest_record,
+                    }))?;
+                    self.capture_resume_event(at, "hub", "gfr_b", "held_reader_offer", raw, None, None)?;
+                }
+                if first { self.schedule(tick_us, Event::ResumeReleaseReader(tick_us))?; }
+                Ok(())
+            }
+            boundary::Route::HoldUntilBlock { .. } => Err(problem("named reader hold needs an actual tick")),
+        }
+    }
+
+    fn resume_release_gfr_b(&mut self, tick: u64) -> M1Result<()> {
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("named boundary");
+        let Some(pending) = boundary.held_reader_inputs.remove(&tick) else { return Ok(()); };
+        for (origin, input) in pending { self.resume_offer_gfr_b(input, Some(origin))?; }
+        Ok(())
     }
 
     fn resume_schedule_batch_reads(&mut self, slot: u64) -> M1Result<()> {
@@ -3298,12 +5582,46 @@ impl Hub<'_> {
 
     fn resume_batch_l1(&mut self, reader: Option<ResumeReader>, slot: u64) -> M1Result<()> {
         let at = self.resume_delivery()?;
+        if let Some(reader) = reader && !self.resume_signer_running(reader) {
+            self.resume_hold_signer(reader, at, HeldSignerInput::L1(slot));
+            return Ok(());
+        }
+        if reader == Some(ResumeReader::DB) && self.resume_d_b_holds_inputs() {
+            self.live.as_mut().expect("live").x05.as_mut().expect("X05").d_b.held.push((at, HeldDB::L1(slot)));
+            return Ok(());
+        }
+        self.resume_batch_l1_at(reader, slot, at)
+    }
+
+    fn resume_batch_l1_at(&mut self, reader: Option<ResumeReader>, slot: u64, at: ResumeDelivery) -> M1Result<()> {
         let service_lane = reader.is_none() || reader == Some(ResumeReader::Certifier);
         let name = reader.map_or(BATCHER_L1_READER, l1_reader_name);
         let run = self.upstream.as_mut().expect("RESUME runtime");
         let (block, commands) = run.l1.deliver_with_commands(name, slot)?;
         let relay = run.delivery.as_mut().expect("batch relay");
-        let report = relay.live.finalized(at, block.clone(), commands)?;
+        let before_cut = if reader == Some(ResumeReader::DB) && self.live.as_ref().and_then(|live| live.x05.as_ref())
+            .is_some_and(|x05| x05.case_id == "B1-x05-before-cut" && x05.d_b.target.is_none()) {
+            block.overrides()?.into_iter().next()
+        } else { None };
+        let report = match before_cut.as_ref() {
+            Some(control) => relay.live.finalized_before_cut(at, block.clone(), commands, control.set)?,
+            None => relay.live.finalized(at, block.clone(), commands)?,
+        };
+        if reader == Some(ResumeReader::DB) && let Some(x05) = self.live.as_mut().and_then(|live| live.x05.as_mut()) {
+            x05.record_d_b(reader_recovery::InputKind::L1, at, report.source_ref.clone());
+            if let Some(control) = before_cut {
+                let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("X05 boundary");
+                let observed = boundary.controls.get(&control.resume)
+                    .ok_or_else(|| problem("D B cut gate has no verified authority control pair"))?;
+                let target = DBRecoveryTarget {
+                    pair: observed.pair.clone(),
+                    position: ReplayPosition { key_us: observed.activation_us, kind: ReplayKind::Resume,
+                        index: ReplayIndex::L1(control.resume) },
+                    original: DBOriginal::L1(NamedDBBlock { block: block.clone(), commands, delivery: at, reference: report.source_ref.clone() }),
+                };
+                self.live.as_mut().expect("live").x05.as_mut().expect("X05").d_b.target = Some(target);
+            }
+        }
         let mut outputs = report.outputs;
         if service_lane {
             outputs.extend(relay.cursor(at, &mut run.l1,
@@ -3311,6 +5629,9 @@ impl Hub<'_> {
         }
         if reader == Some(ResumeReader::Certifier) {
             relay.certifier_gfr.receive_l1(&block, &self.public.inputs)?;
+        }
+        if self.capture.is_some() {
+            self.resume_named_inbox_receipts(reader.map_or(name, resume_capture_reader), &block, &report.source_ref)?;
         }
         if let Some(reader) = reader.filter(|reader| RESUME_SIGNERS.contains(reader)) && self.live.is_some() {
             self.live.as_mut().expect("governance").readers.get_mut(&reader)
@@ -3326,7 +5647,38 @@ impl Hub<'_> {
         for request in report.da_requests {
             self.schedule(self.now.tick, Event::ResumeDa(request))?;
         }
+        self.resume_apply_cuts()?;
         if reader == Some(ResumeReader::Certifier) { self.resume_certifier_replay()?; }
+        Ok(())
+    }
+
+    fn resume_named_inbox_receipts(
+        &mut self, recipient: &str, block: &batch_services::accepted_view::FinalizedBlock,
+        named_read_ref: &ResumeFileRef,
+    ) -> M1Result<()> {
+        for accepted in block.accepted() {
+            let position = accepted.position();
+            let tx_hash = accepted.identity().transaction_hash;
+            let evidence = accepted.evidence();
+            check(evidence.reader == block.reader() && block.height() == position.block
+                && evidence.receipt["status"] == "0x1", "Inbox receipt belongs to another delivered reader or block")?;
+            let wire = accepted.submission();
+            let release = self.live.as_ref().expect("capture uses live ports").batch_releases.get(&tx_hash);
+            let (action, release_ref) = release.map_or((None, None), |release| {
+                (Some(release.action.clone()), Some(release.release_ref.clone()))
+            });
+            let receipt_ref = self.resume_raw(&evidence.receipt)?;
+            let raw = self.resume_raw(&json!({
+                "lane":L1Lane::Batch, "reader":recipient, "gateway_reader":block.reader(),
+                "position":position, "rpc_log_index":accepted.rpc_log_index(),
+                "tx_hash":tx_hash, "first":wire.first_height, "last":wire.last_height,
+                "gpos":wire.gpos, "commitment":accepted.commitment(),
+                "action":action, "release_ref":release_ref,
+                "named_read_ref":named_read_ref, "receipt_ref":receipt_ref,
+                "driver_read_command_id":evidence.command_id,
+            }))?;
+            self.capture_batch_l1("inbox_receipt", recipient, raw, Some(position), named_read_ref.clone())?;
+        }
         Ok(())
     }
 
@@ -3350,13 +5702,7 @@ impl Hub<'_> {
     fn resume_batch_outputs(&mut self, outputs: Vec<DownstreamOutput>) -> M1Result<()> {
         for output in outputs {
             match output {
-                DownstreamOutput::Batch(intent) => {
-                    let at = self.resume_delivery()?;
-                    let run = self.upstream.as_mut().expect("RESUME runtime");
-                    let released = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, intent)?;
-                    self.resume_capability_source_changed()?;
-                    self.resume_batch_outputs(released)?;
-                }
+                DownstreamOutput::Batch(intent) => self.resume_offer_batch(intent)?,
                 DownstreamOutput::View(view) => {
                     let tip = view.d.as_ref().map(|d| json!({"height":d.height,"native_hash":d.native_hash,
                         "origin":d.origin,"post_state_root":d.post_state_root,"prefix_ref":d.prefix_ref}));
@@ -3375,13 +5721,22 @@ impl Hub<'_> {
                 DownstreamOutput::Cut(cut) => {
                     self.log("ResumeHistoricalCut", None, json!({"reader":cut.reader,
                         "position":cut.pair.resume_recorded,"raw_ref":cut.cut_ref}))?;
-                    if let Some(live) = &mut self.live {
-                        live.pending_cuts.push(*cut);
-                        self.resume_apply_cuts()?;
+                    if self.live.is_some() {
+                        self.resume_d_b_verify_continued(&cut)?;
+                        let at=self.resume_delivery()?;
+                        self.capture_resume_event(at,"derivation",resume_capture_reader(cut.reader),
+                            "d_cut",cut.cut_ref.clone(),None,None)?;
+                        self.schedule(self.now.tick, Event::ResumeHistoricalCut(PendingHistoricalCut {
+                            cut:*cut, produced:at, delivered:None,
+                        }))?;
                     }
                 }
-                DownstreamOutput::Wait(wait) => self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
-                    "l1_position":wait.l1_position,"missing":wait.missing}))?,
+                DownstreamOutput::Wait(wait) => {
+                    self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
+                        "l1_position":wait.l1_position,"missing":wait.missing}))?;
+                    self.capture_resume_reader_wait(&wait)?;
+                    self.resume_d_b_before_cut(&wait)?;
+                }
                 DownstreamOutput::Evidence(reference) => {
                     if reference.path.starts_with("rs03/batch-terminal/") {
                         self.resume_capability_source_changed()?;
@@ -3391,7 +5746,7 @@ impl Hub<'_> {
                 DownstreamOutput::WakeAt(tick) => self.schedule(tick, Event::ResumeBatchPoll)?,
             }
         }
-        self.resume_observe_recovery_endpoint()
+        if self.resume_requires_next_regular() { Ok(()) } else { self.resume_observe_recovery_endpoint() }
     }
 
     fn replay_upstream_prefix(&mut self) -> M1Result<()> {
@@ -3429,6 +5784,10 @@ impl Hub<'_> {
                     let rec = self.resume_native_record(ResumeReader::GfrA, &delivery, prior.branch,&next)?;
                     if let Some(mut commit) = outputs.commit {
                         commit.replay_ref = rec.clone();
+                        if let Some(sources) = self.live.as_mut().expect("live").boundary.as_mut()
+                            .and_then(|boundary| boundary.batch_sources.as_mut()) {
+                            sources.record_g(&prior, &next, &commit)?;
+                        }
                         self.resume_applied_control(&commit, &delivery)?;
                     }
                 }
@@ -3438,6 +5797,14 @@ impl Hub<'_> {
             let state = self.public.replay.public_state();
             if !was_halted && matches!(state.tail, poc_viewer_gfr::Tail::Halt { .. }) {
                 self.log("ResumePublicHalt", None, json!({"height":state.entries.len(),"position":state.pc}))?;
+            }
+            let freeze_height = self.upstream.as_ref().and_then(|run| match run.input.scenario.end.freeze {
+                super::resume_suite::config::Freeze::FirstGCovering { height } => Some(height),
+                _ => None,
+            });
+            if self.live.as_ref().is_some_and(|live| live.frozen.is_none())
+                && freeze_height.is_some_and(|height| self.public.replay.public_state().entries.len() as u64 >= height) {
+                self.resume_freeze_prefix()?;
             }
         }
     }
@@ -3511,10 +5878,21 @@ impl Hub<'_> {
         loop {
             let next=self.events.first_key_value().map(|(&key,_)|key);
             let height = self.public.replay.public_state().entries.len();
+            let needs_recovery = self.resume_requires_next_regular();
+            if needs_recovery && !cutoff_scheduled && next.is_none_or(|key| key.tick > self.now.tick) {
+                self.resume_observe_recovery_endpoint()?;
+            }
+            let endpoint = self.live.as_ref().and_then(|live|live.completed_recovery.as_ref())
+                .filter(|endpoint| endpoint.branch == self.public.replay.public_state().branch)
+                .map(|endpoint|endpoint.tick_us)
+                .filter(|_| needs_recovery);
             if let Some(run) = self.upstream.as_mut() {
-                if next.is_none_or(|key| key.tick > run.cutoff) {
-                    let cutoff = run.cutoff;
+                let cutoff = endpoint.unwrap_or(run.cutoff);
+                if next.is_none_or(|key| key.tick > cutoff) {
                     if !cutoff_scheduled {
+                        if needs_recovery {
+                            self.resume_stop = Some(if endpoint.is_some() { ResumeStop::RecoveryEndpoint } else { ResumeStop::HardLimit });
+                        }
                         run.stopped = true;
                         if self.now.tick < cutoff {
                             self.now = Key { tick: cutoff, wave: 0, tie: [0; 32], id: 0 };
@@ -3582,6 +5960,23 @@ impl Hub<'_> {
                     self.resume_upstream_step(input)?;
                 }
                 Event::ResumeFault(batch, hit) => self.resume_upstream_fault(batch, hit)?,
+                Event::ResumeFaultEffects(outputs, l1_changed) => {
+                    self.resume_batch_outputs(outputs)?;
+                    if l1_changed { self.resume_drain_mines()?; }
+                }
+                Event::ResumeReleaseSigner(reader) => self.resume_release_signer_inputs(reader)?,
+                Event::ResumeDirectedOrdering(change) => self.resume_directed_ordering(change)?,
+                Event::ResumeX02Batcher(step) => self.resume_x02_batcher_step(step)?,
+                Event::ResumeDirectedReconcile => {
+                    let original = self.live.as_ref().and_then(|live|live.boundary.as_ref())
+                        .and_then(|boundary|boundary.reconcile_intent.clone())
+                        .ok_or_else(|| problem("directed reconciliation lacks its original release"))?;
+                    if let Some((at,receipt)) = self.resume_reconcile_driver_with_cause(&original,true)? {
+                        let outputs = self.live.as_mut().expect("live").governance.enqueue_receipt(
+                            at,receipt,&self.upstream.as_ref().expect("RESUME").l1)?;
+                        self.resume_governance_outputs(outputs)?;
+                    }
+                }
                 Event::ResumeOrder(row, reference) => {
                     let mut at = self.resume_delivery()?;
                     at.produced_tick_us = row.finalized_at_us.0;
@@ -3589,8 +5984,14 @@ impl Hub<'_> {
                     self.public.deliver_resume_ordering(row, self.now.tick)?;
                     self.replay_upstream_prefix()?;
                 }
-                Event::ResumeMine(slot) => self.resume_upstream_mine(slot)?,
-                Event::ResumeFinalize(slot) => self.resume_upstream_finalize(slot)?,
+                Event::ResumeMine(slot) => self.resume_offer_mine(slot)?,
+                Event::ResumeFinalize(slot) => self.resume_offer_finality(slot)?,
+                Event::ResumeDrainFinality(tick) => {
+                    if self.resume_l1_gates.retry_tick == Some(tick) {
+                        self.resume_l1_gates.retry_tick = None;
+                        self.resume_drain_finality()?;
+                    }
+                }
                 Event::ResumeL1(slot) => self.resume_upstream_l1(slot)?,
                 Event::ResumeBatcherL1(slot) => self.resume_batch_l1(None, slot)?,
                 Event::ResumeDerivationL1(reader, slot) => self.resume_batch_l1(Some(reader), slot)?,
@@ -3599,51 +6000,37 @@ impl Hub<'_> {
                         .expect("batch relay").certifier_gfr.receive_espresso(row, self.now.tick)?;
                     self.resume_certifier_replay()?;
                 }
-                Event::ResumeDa(request) => {
-                    let at = self.resume_delivery()?;
-                    let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
-                        .expect("batch relay").live.da(at, &request)?;
-                    for item in &outputs {
-                        if self.capture.is_some() && let DownstreamOutput::Evidence(reference) = item
-                            && reference.path.starts_with("rs03/live-da-delivery/")
-                        {
-                            let root=self.root.parent().ok_or_else(||problem("missing attempt root"))?;
-                            let value:Value=serde_json::from_slice(&super::force_suite::config::reference_bytes(root, reference)?)?;
-                            let raw:ResumeFileRef=serde_json::from_value(value["raw_body_ref"].clone())?;
-                            self.capture_resume_event(at,"da",resume_capture_reader(request.reader),"d_da",raw,None,None)?;
-                        }
+                Event::ResumeDa(request) => self.resume_da(request)?,
+                Event::ResumeSecondaryL1(slot) => self.resume_gfr_b_l1(slot)?,
+                Event::ResumeReleaseReader(tick) => self.resume_release_gfr_b(tick)?,
+                Event::ResumeReleaseDep(original) => {
+                    let at = ResumeDelivery {delivered_tick_us:self.now.tick,causal_wave:self.now.wave,..original.origin};
+                    self.resume_route_t14_dep(original, at, true)?;
+                }
+                Event::ResumeReleaseDa(original) => {
+                    let at = ResumeDelivery {delivered_tick_us:self.now.tick,causal_wave:self.now.wave,..original.origin};
+                    self.resume_route_da(original,at,true)?;
+                }
+                Event::ResumeFreeze => {
+                    if self.events.first_key_value().is_some_and(|(key, _)| key.tick == self.now.tick) {
+                        self.schedule(self.now.tick, Event::ResumeFreeze)?;
+                    } else {
+                        self.resume_freeze_prefix()?;
                     }
-                    self.resume_batch_outputs(outputs)?;
                 }
-                Event::ResumeSecondaryL1(slot) => {
-                    let run = self.upstream.as_mut().expect("RESUME runtime");
-                    let (block, commands) = run.l1.deliver_with_commands("public-b", slot)?;
-                    let reference = run.bytes(&serde_json::to_vec(&json!({"reader":"public-b","commands":commands,"block":block.verified_block()}))?)?;
-                    self.live.as_mut().expect("governance").readers.get_mut(&ResumeReader::GfrB)
-                        .expect("public b").public.receive_l1(&block, &self.public.inputs)?;
-                    let at = self.resume_delivery()?;
-                    self.capture_resume_event(at, "anvil", "public-b", "L1FinalizedDelivery", reference, None, None)?;
-                    self.resume_apply_cuts()?;
-                    self.resume_follower_replay(ResumeReader::GfrB)?;
-                }
-                Event::ResumeReaderOrdering(reader, row, reference) => {
-                    let produced = row.finalized_at_us.0;
-                    self.live.as_mut().expect("governance").readers.get_mut(&reader)
-                        .expect("reader").public.receive_espresso(row, self.now.tick)?;
-                    if RESUME_SIGNERS.contains(&reader) {
-                        self.resume_signer_input(reader, produced, SignerInput::Espresso(reference.clone()))?;
-                    }
-                    let mut at = self.resume_delivery()?;
-                    at.produced_tick_us = produced;
-                    self.capture_resume_event(at, "espresso", resume_capture_reader(reader), "espresso_delivery", reference, None, None)?;
-                    self.resume_follower_replay(reader)?;
-                }
+                Event::ResumeReopenGfrB => self.resume_reopen_gfr_b()?,
+                Event::ResumeRedeliverGfrBCut => self.resume_redeliver_gfr_b_cut()?,
+                Event::ResumeReopenDB => self.resume_reopen_d_b()?,
+                Event::ResumeContinueDB => self.resume_continue_d_b()?,
+                Event::ResumeRedeliverDB => self.resume_redeliver_d_b()?,
+                Event::ResumeReaderOrdering(reader, row, reference) => self.resume_reader_ordering(reader, row, reference)?,
                 Event::ResumeSignerInput(reader, produced, input) => self.resume_signer_input(reader, produced, input)?,
                 Event::ResumeSignerClock(round) => self.resume_signer_clock(round)?,
                 Event::ResumeProbeRound(round) => self.resume_probe_round(round)?,
                 Event::ResumeProbeReply(request) => self.resume_probe_reply(request)?,
                 Event::ResumeProbeClose(round, region) => self.resume_probe_close(round, region)?,
                 Event::ResumeGovPoll => self.resume_governance_poll()?,
+                Event::ResumeHistoricalCut(pending) => self.resume_deliver_cut(pending)?,
                 Event::ResumeCapability(reader,produced,sample) => self.resume_deliver_capability(reader,produced,sample)?,
                 Event::ResumeAnchorWork(reader,region,branch,pid,request) =>
                     self.resume_anchor_work(reader,region,branch,pid,request)?,
@@ -3653,14 +6040,17 @@ impl Hub<'_> {
                     let at = self.resume_delivery()?;
                     let run = self.upstream.as_mut().expect("RESUME runtime");
                     let period = run.clock.governance_poll_us;
-                    let outputs = run.delivery.as_mut().expect("batch relay").poll(at, &mut run.l1)?;
+                    let relay = run.delivery.as_mut().expect("batch relay");
+                    let outputs = relay.poll(at, &mut run.l1)?;
+                    let reached = relay.live.batcher_boundary().cloned();
+                    if let Some(hit) = reached { self.resume_observe_x02_hit(hit)?; }
                     self.resume_batch_outputs(outputs)?;
                     self.schedule(self.now.tick + period, Event::ResumeBatchPoll)?;
                 }
                 Event::Actions(node) => self.manager_actions(node).await?,
                 Event::ApplyRecords(node, records) => self.apply_manager_records(node, &records)?,
                 Event::Grant(node, kind) => {
-                    if self.workers[node as usize].offline { continue; }
+                    if self.workers[node as usize].offline || !self.resume_worker_participates(node) { continue; }
                     if self.workers[node as usize].terminal
                         && !self.multi_cid()
                         && matches!(kind, input::Kind::RequestSample(_) | input::Kind::Sample(_))
@@ -3709,6 +6099,7 @@ impl Hub<'_> {
                     if self.timers.get(&(node, timer.id)) == Some(&timer)
                         && !self.workers[node as usize].terminal
                         && !self.workers[node as usize].offline
+                        && self.resume_worker_participates(node)
                     {
                         self.timers.remove(&(node, timer.id));
                         self.grant(node, input::Kind::TimerFired(timer)).await?;
@@ -4102,6 +6493,74 @@ impl Hub<'_> {
             self.schedule(inclusion + l1::FINALITY_US, Event::L1(l1::Event::Finalize(height)))?;
         }
         Ok(())
+    }
+
+    fn resume_broadcast_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        let hide_reply = self.resume_lost_reply_armed(L1Lane::Batch);
+        let x02_waiting = self.resume_x02_waiting();
+        let at = self.resume_delivery()?;
+        let run = self.upstream.as_mut().expect("RESUME runtime");
+        let first = !run.l1.was_queued(intent.tx_hash);
+        let action = L1Enqueue {
+            lane: intent.lane, action_id: intent.action_id, raw_tx_ref: intent.raw_tx_ref,
+            tx_hash: intent.tx_hash, nonce: intent.nonce, request_or_job_ref: intent.request_or_job_ref,
+            release_seq: at.event_id,
+        };
+        let range = if first && self.capture.is_some() {
+            let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+            Some(SignedBatchRange::read(root, &action.raw_tx_ref, &action.request_or_job_ref, action.tx_hash, action.nonce)?)
+        } else { None };
+        let (receipt, released) = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, &action, hide_reply)?;
+        let original_submit = if first && x02_waiting {
+            let (_,command,reply)=run.l1.original_submission(&action)?;
+            Some((command.clone(),reply.clone()))
+        } else { None };
+        if let Some(range) = range {
+            let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+            let driver = run.l1.submission_receipt(root, &action)?;
+            let release_ref = self.resume_raw(&json!({
+                "lane":action.lane, "action_id":action.action_id, "tx_hash":action.tx_hash,
+                "nonce":action.nonce, "raw_tx_ref":action.raw_tx_ref, "request_or_job_ref":action.request_or_job_ref,
+                "release_seq":at.event_id, "delivery":at, "driver":driver, "range":range,
+            }))?;
+            self.capture_resume_event(at, "batcher", "anvil", "batch_release", release_ref.clone(), None,
+                Some(driver.command_reply_ref.clone()))?;
+            if hide_reply { self.resume_record_lost_reply(at, &action, &release_ref, &driver)?; }
+            self.live.as_mut().expect("live").batch_releases.insert(action.tx_hash, ReleasedGovernanceTx {
+                action, release_ref, command_id: driver.command_id, status: receipt.status,
+                last_reconcile_tick: None, finalized_control: None, batch_range: Some(range),
+            });
+        }
+        if let Some((command,reply))=original_submit {
+            self.resume_observe_x02_driver(&command,&reply)?;
+        }
+        self.resume_capability_source_changed()?;
+        self.resume_batch_outputs(released)
+    }
+
+    fn resume_offer_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        if self.upstream.as_ref().expect("RESUME").l1.was_queued(intent.tx_hash) {
+            if self.live.is_some() {
+                if let Some((at, receipt)) = self.resume_reconcile_driver(&intent)? {
+                    let outputs = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+                        .live.feedback(at, BatchFeedback::Enqueue(receipt))?;
+                    self.resume_capability_source_changed()?;
+                    self.resume_batch_outputs(outputs)?;
+                }
+                return Ok(());
+            }
+            return self.resume_broadcast_batch(intent);
+        }
+        let boundary = self.live.as_ref().and_then(|live| live.boundary.as_ref());
+        if let Some(held) = boundary.and_then(|boundary| boundary.held_tx.as_ref()) {
+            return check(held.matches(&intent), "batch changed the held original caller transaction");
+        }
+        if let Some(sources) = boundary.and_then(|boundary| boundary.batch_sources.as_ref()) {
+            let root = self.root.parent().ok_or_else(|| problem("missing batch archive root"))?;
+            let class = sources.classify(root, &intent)?;
+            return self.resume_boundary_offer_tx(intent, class);
+        }
+        self.resume_broadcast_batch(intent)
     }
 
     fn run_l1(&mut self, event: l1::Event) -> M1Result<()> {
@@ -5053,10 +7512,32 @@ impl Hub<'_> {
     fn complete(&mut self) -> M1Result<()> {
         if let Some(run) = &self.upstream {
             let state = self.public.replay.public_state();
+            let live = self.live.as_ref();
+            let endpoint = live.and_then(|live|live.completed_recovery.as_ref());
+            let applied = live.and_then(|live|live.applied_resume.as_ref());
+            let regular = applied.and_then(|resume| {
+                let height = resume.target_height.checked_add(11)?;
+                let next = state.selected.get(&(resume.branch, 1))?;
+                let row = state.entries.iter().find(|entry| entry.block.state.metadata.height == height)?;
+                matches!(row.source, GlobalSource::Regional(key) if key.cid == next.cid).then_some(height)
+            });
+            let derivation_tips = [ResumeReader::DA, ResumeReader::DB].map(|reader| {
+                let view = run.delivery.as_ref().and_then(|relay| relay.live.view(reader));
+                let tip = view.as_ref().and_then(|view|view.d.as_ref());
+                json!({"reader":reader, "height":tip.map(|tip|tip.height), "prefix_ref":tip.map(|tip|&tip.prefix_ref)})
+            });
             let summary = json!({"scope":if run.formal {"formal_resume"} else if run.delivery.is_some() {"native_delivery_probe"} else {"upstream_native_probe"},
-                "recovery_completed_through":self.live.as_ref().and_then(|live|live.completed_recovery),
+                "recovery_completed_through":endpoint.map(|endpoint|endpoint.height),
+                "recovery_endpoint_ref":endpoint.map(|endpoint|&endpoint.reference),
+                "recovery_target_height":applied.map(|resume|resume.target_height),
+                "recovery_control_position":applied.map(|resume|resume.position),
+                "last_recovery_stage":if endpoint.is_some() { "both_d_verified_next_regular" }
+                    else if regular.is_some() { "next_regular_in_g" }
+                    else if applied.is_some() { "resume_applied" } else { "before_resume_application" },
+                "next_regular_in_g":regular, "derivation_tips":derivation_tips,
                 "run_id":run.input.scenario.run_id,
-                "virtual_cutoff_us":run.cutoff,"height":state.entries.len(),"branch":state.branch,
+                "virtual_cutoff_us":run.cutoff,"actual_stop_tick_us":self.now.tick,
+                "height":state.entries.len(),"branch":state.branch,
                 "pc":state.pc,"halted":matches!(state.tail,poc_viewer_gfr::Tail::Halt{..}),
                 "fault_batches": run.facts});
             durable_file(&self.root.join("summary.json"), &serde_json::to_vec_pretty(&summary)?)?;
@@ -5173,6 +7654,61 @@ mod g4_tests {
     use super::*;
     use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
     use commonware_codec::Encode;
+
+    #[test]
+    fn resume_rejects_mismatched_original_evidence() {
+        let first_hash = Hash32::new([1; 32]);
+        let parent = Hash32::new([2; 32]);
+        let sources = BoundaryBatchSources {
+            positions: BTreeMap::from([("gpos".to_owned(), (1, 70))]),
+            rows: BTreeMap::from([((1, 69), (first_hash, parent))]),
+        };
+        let signed = SignedBatchRange {
+            first: 69, last: 70, gpos: "gpos".to_owned(),
+            commitment: Hash32::new([3; 32]), first_native_hash: first_hash,
+        };
+        assert!(sources.classify_range(signed.clone()).is_ok());
+        assert!(sources.classify_range(SignedBatchRange { last: 71, ..signed.clone() }).is_err());
+        assert!(sources.classify_range(SignedBatchRange { first_native_hash: parent, ..signed }).is_err());
+
+        assert!(require_original_cut_attachment(true).is_ok());
+        assert!(require_original_cut_attachment(false).is_err());
+
+        let event = json!({"block":32,"tx":0,"log":1});
+        assert_eq!(finalized_control_position(&event, 32, 0).unwrap(), L1Position { block:32, tx:0, log:1 });
+        assert!(finalized_control_position(&event, 33, 0).is_err());
+        assert!(finalized_control_position(&event, 32, 1).is_err());
+    }
+
+    #[test]
+    fn resume_same_tick_wake_preserves_each_new_cid_join_bound() {
+        let (_, _, manager, install) = g5_route_fixture();
+        let assigned_at = 74_001_000;
+        let cid = install.descriptor.cid;
+        let create = &manager.dispatchable(11_012_000).into_iter()
+            .find(|action| matches!(action.kind, ActionKind::Create { .. })).unwrap().kind;
+        let pause = ActionKind::Pause { cid, instance_ref: Hash32::new([4; 32]) };
+        let next_cid = Cid::new(Hash32::new([5; 32]));
+        let mut regular = install.descriptor.clone();
+        regular.cid = next_cid;
+        let create_regular = ActionKind::Create { descriptor: regular, provenance_ref: Hash32::new([6; 32]) };
+        let bounds = (0..5).map(|member| {
+            BTreeMap::from([
+                (cid, assigned_at + 1_000 + member * STARTUP_SKEW_US),
+                (next_cid, assigned_at + 11_001_000 + member * STARTUP_SKEW_US),
+            ])
+        }).collect::<Vec<_>>();
+        for (at, expected) in [
+            (assigned_at, 0),
+            (assigned_at + 7_000, 3),
+            (assigned_at + 10_000, 4),
+            (assigned_at + 13_000, 5),
+        ] {
+            assert_eq!(bounds.iter().filter(|worker| join_dispatchable(worker, create, at)).count(), expected);
+            assert!(bounds.iter().all(|worker| join_dispatchable(worker, &pause, at)));
+            assert!(bounds.iter().all(|worker| !join_dispatchable(worker, &create_regular, at)));
+        }
+    }
 
     #[test]
     fn final_capacity_hub_classifies_retention_without_relabeling_bad_evidence() {

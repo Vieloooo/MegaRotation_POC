@@ -42,18 +42,28 @@ class Results:
     d_frontiers: dict = field(default_factory=dict)
     d_history: dict = field(default_factory=lambda: defaultdict(list))
     d_cuts: dict = field(default_factory=dict)
+    d_cut_sources: dict = field(default_factory=dict)
     g_witnesses: list = field(default_factory=list)
     native_enter: dict = field(default_factory=lambda: defaultdict(dict))
+    native_prepared: dict = field(default_factory=dict)
+    native_finals: dict = field(default_factory=dict)
+    recovery_enter: dict | None = None
+    publisher_evidence: dict | None = None
+    regular_stop_evidence: dict | None = None
     g_verified: dict = field(default_factory=dict)
     g_history: dict = field(default_factory=lambda: defaultdict(list))
     releases: dict = field(default_factory=dict)
     control_releases: dict = field(default_factory=dict)
+    release_details: dict = field(default_factory=dict)
     batch_releases: dict = field(default_factory=lambda: defaultdict(list))
+    batch_evidence: dict = field(default_factory=dict)
+    l1_batch_context: tuple | None = None
     release_frontier: int | None = None
     control_signatures: dict = field(default_factory=dict)
     signing_frontier: int | None = None
     l1_send_ticks: dict = field(default_factory=dict)
     l1_raw_tx: dict = field(default_factory=dict)
+    l1_control_sends: dict = field(default_factory=dict)
     l1_finalized: dict = field(default_factory=dict)
     l1_mined: dict = field(default_factory=dict)
     l1_read: dict = field(default_factory=dict)

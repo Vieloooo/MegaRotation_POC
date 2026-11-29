@@ -273,7 +273,7 @@ impl LiveDelivery {
             out.missing.push("no_matching_verified_sample".into());
             return Ok(());
         };
-        let probe = match batch.delivery.probe_recovery_services(
+        let observation = match batch.delivery.probe_recovery_services(
             at.event_id,
             batcher,
             certifier,
@@ -288,6 +288,7 @@ impl LiveDelivery {
             }
             Err(error) => return Err(error.into()),
         };
+        let probe = &observation.canonical;
         check(
             probe["batcher"]["cursor"] == json!(batcher)
                 && probe["certifier"]["cursor"] == json!(certifier)
@@ -296,13 +297,6 @@ impl LiveDelivery {
                 && probe["batcher"]["journal_sha256"] == probe["pending"]["journal_sha256"],
             "service observations do not bind the current named work",
         )?;
-        if probe["batcher"]["child_pid"]
-            .as_u64()
-            .is_none_or(|pid| pid == 0 || pid == u64::from(std::process::id()))
-        {
-            out.missing.push("batcher_child_pid_receipt_missing".into());
-            return Ok(());
-        }
         for (role, reference) in [
             ("batcher", &mut out.batcher),
             ("certifier", &mut out.certifier),
@@ -318,7 +312,21 @@ impl LiveDelivery {
                 }),
             )?);
         }
-        match fresh_da(&probe, at, accepted, self.capability_state.da_signer)? {
+        // Keep physical lifecycle data in a reverse link to the canonical probe.
+        // A recipient of the capability never inherits host-specific file digests.
+        let batcher_probe = &probe["batcher"];
+        let diagnostics = &observation.batcher_diagnostics;
+        let open_receipt_ref = self.store.record("live-service-host-open", &diagnostics.open_receipt)?;
+        self.store.record("live-service-probe-diagnostics", &json!({
+            "delivery":at,"prefix":driver.l1_prefix,
+            "canonical_probe_ref":out.batcher.as_ref().expect("recorded Batcher probe"),
+            "service_identity":batcher_probe["service_identity"],"incarnation":batcher_probe["incarnation"],
+            "journal_sha256":batcher_probe["journal_sha256"],"job_id":batcher_probe["request_id"],
+            "tx_hash":batcher_probe["tx_hash"],"nonce":batcher_probe["nonce"],"position":batcher_probe["position"],
+            "command_id":batcher_probe["command_id"],"child_pid":diagnostics.child_pid,
+            "open_receipt_ref":open_receipt_ref,
+        }))?;
+        match fresh_da(probe, at, accepted, self.capability_state.da_signer)? {
             Some(write) => out.da=Some(self.store.record("live-service-probe",&json!({
                 "delivery":at,"prefix":driver.l1_prefix,"service":"da","probe":probe["da"],"fresh_write":write,
             }))?),

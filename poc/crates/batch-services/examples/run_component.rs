@@ -193,6 +193,7 @@ fn setup() -> (FixtureSnapshot, ServiceConfig, Config) {
             CERTIFIER_READER.into(),
             OBSERVER.into(),
         ],
+        regional_policy: false,
     };
     let source = FixtureSnapshot {
         source_fixture: FIXTURE.into(),

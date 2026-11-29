@@ -9,13 +9,16 @@ import sys
 
 from jsonschema import ValidationError
 
-from archive import Archive, HERE, HASH, REPO, decode, digest, event_row, scenario_files, uint
+from archive import Archive, HERE, HASH, NEXT_REGULAR_STOP, REPO, decode, digest, event_row, scenario_files, uint
 from authorization import verify_releases
+from batch_evidence import verify_batches
 from capture_adapter import archived_component
 from case_replay import verify_g
 from replay import compare_g_anchors, final_and_public, positioned_g, public_inputs, replay_d
+from regular_stop import verify_stop
 from rules import Results, governance_checks, issue, ordered_public
-from suite import DIRECTED_T11, Case, capture, directed_t11, faults, scenario_boundary, terminal, wall_pair, zero_signatures
+from suite import DIRECTED_T11, Case, capture, directed_t11, faults, recovery_stop_case, scenario_boundary
+from suite import terminal, wall_pair, zero_signatures
 
 EXPECTATIONS = "051f1867ad92ead813f64b30ce45e0b4e54ab656"
 SPEC = "c8a923427f7778fef7885f4af2cc53f73ab308aa"
@@ -105,6 +108,11 @@ def make_report(manifest, scenario, manifest_blob, input_sha, argv, results, sco
         "coverage": [{"check_id": key, "status": value} for key, value in sorted(coverage.items())],
         "limitations": (["接口模式仅核对证据封套和公共位置形状。"] if scope == "interface"
                         else ["此报告以本次归档的虚拟时间、角色和实际原始证据为限。"]),
+        **({"recovery_enter": results.recovery_enter} if results.recovery_enter is not None else {}),
+        **({"control_release_evidence": results.release_details} if results.release_details else {}),
+        **({"batch_release_evidence": results.batch_evidence} if results.batch_evidence else {}),
+        **({"publisher_evidence": results.publisher_evidence} if results.publisher_evidence is not None else {}),
+        **({"regular_stop_evidence": results.regular_stop_evidence} if results.regular_stop_evidence is not None else {}),
         **({"long_rounds": results.long_rounds} if results.long_rounds else {}),
     }
 
@@ -137,6 +145,21 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
         raise ValueError("termination is unset for an executed run")
     reason = "missing_evidence"
     directed = scenario["case_id"] in DIRECTED_T11
+    if scope == "case" and "rs03_directed_t11" in manifest:
+        from t11_component import verify
+
+        try:
+            verify(archive, manifest, scenario, profile, materials, results)
+        except (OSError, KeyError, subprocess.SubprocessError) as error:
+            results.gaps.append(issue("T11/archived-originals", "schedule", "original directed T11 component",
+                                      "complete raw directed component evidence", str(error), [manifest_blob.loc()]))
+        except (ValueError, TypeError) as error:
+            results.differences.append(issue("T11/archived-originals", "schedule", "original directed T11 component",
+                                             "matching authority, cut and timers", str(error), [manifest_blob.loc()]))
+        report = make_report(manifest, scenario, manifest_blob, input_sha, argv, results, scope, reason)
+        report["limitations"] = ["由已授权定向夹具复核真实 Anvil、具名 D 和生产 GFR 状态机。区域前缀来自注册 Final 夹具。",
+                                 "自动治理 E2 和独立严格 SessionEnd 臂使用各自的原件。"]
+        return report
     try:
         if not manifest.get("events"):
             raise FileNotFoundError("captured events.jsonl")
@@ -150,8 +173,15 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
         results.gaps.append(issue("intake/events", "schedule", "original event stream",
                                   "at least one verifiable delivery", None, [manifest_blob.loc("events")]))
     ordered_public(events, results)
-    positioned_g(events, results, profile)
+    positioned_g(events, results, profile, archive)
     if scope == "case":
+        case = Case(results, manifest)
+        reached = False
+        try:
+            reached = capture(archive, manifest, scenario, case)
+        except ERRORS as error:
+            case.check(None, "suite/capture-original", "schedule", "raw required capture inputs",
+                       "usable original terminal capture", str(error), manifest_blob.loc())
         public = public_inputs(events, results)
         stages = (
             ("schedule", lambda: archived_component(archive, manifest, results)
@@ -159,9 +189,13 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
             ("governance", lambda: governance_checks(events, results, public)),
             ("g", lambda: final_and_public(events, results, public, archive, profile, materials, manifest, helper)),
             ("d", lambda: replay_d(events, results, archive, profile, materials, manifest)),
-            ("g", lambda: compare_g_anchors(events, results)),
+            ("l1", lambda: verify_batches(archive,events,results,manifest.get("last_tick_us") if reached else None)
+             if not directed else None),
+            ("g", lambda: compare_g_anchors(events, results, archive)),
             ("g", lambda: verify_g(events, results, public, archive, profile, materials, manifest)),
-            ("governance", lambda: verify_releases(events, results, archive, public, profile, materials)
+            ("governance", lambda: verify_releases(events, results, archive, public, profile, materials,
+                                                   manifest.get("last_tick_us") if reached or manifest["termination"] == "complete"
+                                                   else None)
              if not directed else None),
         )
         for stream, run in stages:
@@ -175,9 +209,7 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
         if end is not None and not uint(end):
             raise ValueError("invalid stop tick")
         reason = stop if stop != "complete" else "missing_evidence"
-        case = Case(results, manifest)
         try:
-            reached = capture(archive, manifest, scenario, case)
             if reached:
                 hits = faults(archive, manifest, scenario, case)
                 if directed:
@@ -194,6 +226,18 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
         except ERRORS as error:
             case.check(None, "suite/endpoint-input", "schedule", "raw required endpoint inputs",
                        "usable independently verifiable originals", str(error), manifest_blob.loc())
+        if scenario["end"]["stop"] == NEXT_REGULAR_STOP:
+            if case.check(recovery_stop_case(scenario), "stop/positive-recovery-mode", "schedule",
+                          "positive recovery arm with no full-observation requirement",
+                          "eligible positive recovery", scenario["case_id"]):
+                try:
+                    verify_stop(archive, manifest, scenario, profile, events, case)
+                except (OSError, KeyError, TypeError, AttributeError) as error:
+                    case.check(None, "stop/independent-endpoint", "schedule", "sealed independent reader and slot facts",
+                               "two GFRs, two D readers and three original signer views", str(error))
+                except (ValueError, AssertionError) as error:
+                    case.check(False, "stop/independent-endpoint", "schedule", "sealed independent reader and slot facts",
+                               "same native and slot endpoint", str(error))
         if reason == "missing_evidence" and any(row["check_id"] == "suite/fault-not-hit" for row in results.gaps):
             reason = "fault_not_hit"
         if reason == "missing_evidence" and {row["check_id"] for row in results.gaps} == {"long/quota"}:

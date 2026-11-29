@@ -22,7 +22,9 @@
     "B1-x05-after-apply",
     "B1-x05-after-first-batch",
     "B1-t14-fill-wait",
-    "B1-t14-first-child-wait"
+    "B1-t14-first-child-wait",
+    "B1-x02-da-bytes-without-receipt",
+    "B1-x02-included-before-reconcile"
   ],
   "directed_state_machine": [
     "E2-t11-late-expired",

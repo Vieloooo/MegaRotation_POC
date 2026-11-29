@@ -4,22 +4,27 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
 
-from archive import Archive, HERE, REPO, decode, digest, event_row, position
+from archive import Archive, Event, HERE, NEXT_REGULAR_STOP, REPO, decode, digest, event_row, position, scenario_files
 from authorization import request_slot
 from check import check
 from d_inputs import advance
+from pair_evidence import verify_streams
 from prefixes import projection
-from replay import pelg
+from regular_stop import capture_pc, chain_coordinates, terminal_slot, verify_stop
+from replay import WIRE, g_cut_projection, pelg
 from rules import GState, Results, motion, recovery_reason, target_height
-from suite import Case, FREEZE_US, cross_progress, directed_t11, frozen_g, long_coverage, long_schedule, terminal
+from suite import Case, FREEZE_US, cross_progress, directed_t11, frozen_g
+from suite import long_coverage, long_schedule, recovered_enter_coverage, recovery_stop_case, terminal, wall_pair, window
 
 SAMPLES = REPO / "poc/docs/resume-suite/rs01/interface-samples"
 
@@ -83,6 +88,263 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(report["status"], "FAIL")
         self.assertEqual(report["first_difference"]["check_id"], "T10/G-cut")
         self.assertEqual(report["first_difference"]["at"]["position"]["index"], [33, 1, 1])
+
+    def test_native_g_reset_binds_source_and_position(self):
+        marker = {"block":32, "tx":0, "log":0}
+        resume = {**marker, "log":1}
+        raw_pos = "0001" + (74_000_000).to_bytes(8, "big").hex() + "01" + "".join(
+            resume[k].to_bytes(8, "big").hex() for k in ("block", "tx", "log"))
+        delivery = {"delivered_tick_us":74_001_000}
+        cut = self.put("nested-cut.json", {"resume_position":resume, "cursor_set_position":marker,
+                       "target_height":68, "target_anchor":{"anchor":{"block":{"height":68,"origin":32}},
+                       "native_hash":[1]*32}, "evidence":{"cursor_set_rpc_log_index":0,"resume_rpc_log_index":1}})
+        archive = Archive(self.root)
+        cd = WIRE.domain_hash("PoC/Derivation/ResumeCutCheckpoint/v1", archive.ref(cut).raw)
+        record = self.put("native-reset.json", {"reader":"gfr_a","position":raw_pos,"effects":[
+            {"kind":"reset","cut_ref":cut,"cut_digest":cd,"resume_position":resume,"target_height":68}]})
+        witness = {"source_reader":"d_a","cut_ref":cut,"produced":{"delivered_tick_us":65_500_000},
+                   "delivered":{"delivered_tick_us":65_600_000},"verified":{"delivered_tick_us":65_700_000}}
+        evidence = {"l1_position":resume,"target_height":68,"cut_digest":cd,"cut":witness,
+                    "native_hash":[1]*32,"post_state_root":[2]*32,"applied":delivery}
+        event = Event({"recipient":"gfr_a","delivery":delivery,"l1_position":resume}, {}, archive.ref(record),
+                      outcome=archive.ref(self.put("nested-witness.json", evidence)), position=position(raw_pos))
+        projection, _ = g_cut_projection(archive, event)
+        self.assertEqual((projection["target_height"], projection["actual_origin"]), (68, 32))
+        witness["source_reader"] = "d_b"
+        event.outcome = archive.ref(self.put("wrong-witness.json", evidence))
+        with self.assertRaisesRegex(ValueError, "named G apply and cut identity"):
+            g_cut_projection(archive, event)
+
+    def test_recovery_timely_four_final_does_not_cover_stagger(self):
+        facts = Results()
+        for h in range(69, 80):
+            row = {"native_hash":f"h{h}","post_state_root":f"s{h}","metadata":[h,(h+10)*1_000_000,33],
+                   "kept":["transfer"],"cause":["batch",[40,0,0]],"tick_us":(h+10)*1_000_000,
+                   "cid":"first" if h<79 else "regular","session":[1,int(h==79)],"physical_hash":f"p{h}"}
+            for role in ("gfr_a","gfr_b"):
+                facts.g_verified[role,h] = row
+        for role in ("d_a","d_b"):
+            facts.d_frontiers[role] = SimpleNamespace(by_height={h:facts.g_verified["gfr_a",h] for h in range(69,80)})
+        case = Case(facts, {"case_id":"E2"})
+        for pid in range(10, 15):
+            facts.native_enter["first"][pid] = {"tick_us":74_001_500,"seq":pid,"native_config_hash":"config",
+                                                "genesis_digest":"genesis","epoch":1}
+        facts.native_finals["first","p69"] = {
+            "seq":100,"tick_us":79_070_000,"source":{"artifact":"h69","record":"whole file"},
+            "signers":[{"pid":pid,"sign_seq":pid+50} for pid in range(10,14)],
+        }
+        resume = SimpleNamespace(target=68, act_us=74_000_000, position=(32,0,1))
+        window(case, 69, 79, resume)
+        recovered_enter_coverage(case, resume)
+        self.assertEqual([g["check_id"] for g in facts.gaps], ["case/R2-enter-stagger"])
+        self.assertIn("case/R2-fourth-enter", facts.passed)
+        self.assertIn("case/R2-final-after-enter", facts.passed)
+        self.assertIn("case/regular", facts.passed)
+        self.assertFalse(facts.differences)
+        facts.gaps.clear()
+        for pid,row in facts.native_enter["first"].items():
+            row["tick_us"] += (pid-10)*3_000
+        recovered_enter_coverage(case, resume)
+        self.assertFalse(facts.gaps or facts.differences)
+        self.assertEqual(facts.recovery_enter["native_active_counts"][-3:],
+                         [(74_007_500,3),(74_010_500,4),(74_013_500,5)])
+
+    def regular_inputs(self):
+        archive = Archive(self.root)
+        facts, events = Results(), []
+        resume = SimpleNamespace(target=68,position=(32,0,1),act_us=74_000_000)
+        expected_anchor = "a1"*32
+        first, regular = "11"*32, "22"*32
+        for index, reader in enumerate(("gfr_a","gfr_b")):
+            base = (index+1)*100
+            at = (74_000_000,"resume",resume.position)
+            for offset,kind,anchor,cid,r,h,tick in (
+                    (1,"Resume",expected_anchor,first,0,69,74_001_000),
+                    (2,"Handoff","78"*32,regular,1,79,88_041_000)):
+                descriptor = {"cid":cid,"anchor":{"block":{"block_id":anchor}},
+                              "plan":{"cause":kind,"session":{"beta":1,"r":r},"window":{"h_min":h,"h_max":h+9}}}
+                raw = self.put(f"{reader}-{kind}.json",{"events":[{"body":{"SessionAssigned":{"descriptor":descriptor}}}]})
+                e = Event({"seq":base+offset,"delivery":{"delivered_tick_us":tick+index*5_000}},
+                          {"artifact":"events.jsonl","record":f"line {base+offset}"},archive.ref(raw))
+                events.append(e)
+                if r == 0:
+                    facts.g_history[reader].append(GState(base+offset,e.tick,[],None,None,at,1,e.location))
+            for height in range(69,80):
+                facts.g_verified[reader,height] = {"state_observed":True,"native_hash":f"h{height}",
+                   "post_state_root":f"root{height}","metadata":[height,(10+height)*1_000_000,32],"kept":[],
+                   "physical":True,"physical_hash":f"{height}"*32,"physical_parent":f"{height-1}"*32,
+                   "cid":first if height<79 else regular,"session":(1,int(height==79))}
+            for height,offset,tick in ((78,2,88_041_000),(79,3,89_074_000)):
+                facts.g_history[reader].append(GState(base+offset,tick+index*5_000,[],None,
+                    facts.g_verified[reader,height],(tick,"espresso",(height,)),1,
+                    {"artifact":"events.jsonl","record":f"line {base+offset}"}))
+        for index,reader in enumerate(("d_a","d_b")):
+            facts.d_cuts[reader,resume.position] = (0,{"derived_anchor_id":expected_anchor},resume)
+            by_height = {h:{**facts.g_verified["gfr_a",h],"cause":("batch",(45,0,0))}
+                         for h in range(69,80)}
+            facts.d_history[reader].append(SimpleNamespace(event_seq=301+index,tick_us=91_500_000+index*10_000,
+                by_height=by_height,source={"artifact":f"{reader}.json","record":"whole file"}))
+        return archive, events, resume, facts
+
+    def test_regular_stop_reads_both_dual_routes_and_finds_wrong_parent(self):
+        _, events, resume, facts = self.regular_inputs()
+        case = Case(facts,{})
+        rows = chain_coordinates(events,facts,resume,case)
+        self.assertFalse(facts.differences or facts.gaps)
+        self.assertEqual(max(rows.values(),key=lambda r:r["seq"])["tick_us"],91_510_000)
+        facts.g_verified["gfr_b",79]["physical_parent"] = "bad"
+        chain_coordinates(events,facts,resume,case)
+        self.assertEqual(facts.differences[0]["check_id"],"stop/gfr_b/regular")
+        facts.d_history["d_b"].clear()
+        with self.assertRaisesRegex(FileNotFoundError,"d_b independently executed"):
+            chain_coordinates(events,facts,resume,case)
+
+    def test_regular_stop_does_not_trust_reported_last_tick_or_hub_flag(self):
+        archive, events, resume, facts = self.regular_inputs()
+        events = [Event({"seq":i,"kind":"g_commit","recipient":name,"outcome":"COMMITTED",
+                 "delivery":{"delivered_tick_us":91_510_000},"public_key_us":91_500_000,
+                 "replay_position":None,"l1_position":None}, {"artifact":"events.jsonl","record":f"line {i}"},
+                 position=(91_500_000,"espresso",(20,))) for i,name in ((1,"gfr_a"),(2,"gfr_b"))]
+        capture_positions = {role:{"key_us":91_500_000,"kind":"Espresso","index":{"Espresso":20}}
+                             for role in ("gfr_a","gfr_b")}
+        declared = {"seq":2,"tick_us":91_510_000,"reader":"gfr_b","public_key_us":91_500_000,
+                    "replay_position":None,"l1_position":None}
+        manifest = {"positions":capture_positions,"last_committed_event":declared,"last_tick_us":91_510_000,
+                    "termination":"complete",
+                    "event_count":2,"limits":{"max_events":1_000_000},"stop_reason":"hub_says_complete"}
+        scenario = {"case_id":"E2","end":{"hard_end_us":160_000_000,"stop":NEXT_REGULAR_STOP,"freeze":{"kind":"none"}}}
+        profile = {"limits":{"max_events":1_000_000}}
+        facts.d_frontiers["d_a"] = SimpleNamespace(resumes=[resume])
+        with (
+                patch("regular_stop.chain_coordinates",return_value={"d_b":{"seq":2,"tick_us":91_510_000}}),
+                patch("regular_stop.terminal_slot",return_value={"seq":2,"tick_us":91_510_000}),
+        ):
+            verify_stop(archive,manifest,scenario,profile,events,Case(facts,manifest))
+            self.assertFalse(facts.differences or facts.gaps)
+            manifest["last_tick_us"] -= 10_000
+            verify_stop(archive,manifest,scenario,profile,events,Case(facts,manifest))
+            self.assertEqual(facts.differences[0]["check_id"],"stop/last-committed")
+            facts.differences.clear()
+            manifest.update(last_tick_us=160_000_000,event_count=3,positions=None,termination="truncated")
+            events.append(Event({"seq":3,"outcome":"WAIT","recipient":"gfr_a"},
+                                {"artifact":"events.jsonl","record":"line 3"}))
+            verify_stop(archive,manifest,scenario,profile,events,Case(facts,manifest))
+        self.assertFalse(facts.differences)
+        self.assertEqual({g["check_id"] for g in facts.gaps},{"stop/clock-and-commit","stop/final-public-cursors"})
+        self.assertEqual(capture_pc({"key_us":24,"kind":"SessionEnd","index":{"Session":{"beta":0,"r":0}}}),
+                         (24,"session_end",(0,0)))
+        with self.assertRaisesRegex(ValueError,"cursor variant"):
+            capture_pc({"key_us":24,"kind":"Espresso","index":{"Height":9}})
+        self.assertTrue(recovery_stop_case(scenario))
+        for name in ("E1","DA-reader-wait","E2-quorum-after-expire","resume-long-v2"):
+            self.assertFalse(recovery_stop_case({**scenario,"case_id":name}))
+        input_ = decode(archive.ref(self.manifest["scenario"]).raw)
+        input_["end"]["stop"] = NEXT_REGULAR_STOP
+        self.assertEqual(scenario_files(archive,self.put("early-stop.json",input_))[0]["end"]["stop"],NEXT_REGULAR_STOP)
+
+    def test_regular_stop_terminal_slot_needs_each_original_signer(self):
+        archive, _, resume, facts = self.regular_inputs()
+        cfg, tx, block_hash = "aa"*32,"0x"+"bb"*32,"0x"+"cc"*32
+        resume.tx_hash, resume.block_hash = tx, block_hash
+        actual_pos = {"block":32,"tx":0,"log":1}
+        applied = {"key_us":74_000_000,"kind":"Resume","index":{"L1":actual_pos}}
+        observations, events = [], []
+        for member in range(3):
+            birth = {"run_id":self.run_id,"source":"live-signer","recipient":f"signer-{member}",
+                     "event_id":100+member,"seq":51+member,"source_seq":100+member,
+                     "produced_us":90_000_000,"delivered_us":90_000_000}
+            source = self.put(f"live-{member}.json",{"kind":"live_signer_observation","reader":f"signer{member}",
+                     "trace_seq":51+member,"input_receipts":[],
+                     "delivery":{"event_id":100+member,"producer_seq":100+member,
+                                 "produced_tick_us":90_000_000,"delivered_tick_us":90_000_000}})
+            obs = {"signer_id":member,"delivered_event":{**birth,"raw_ref":source}}
+            observations.append({"observation":obs})
+            ref = self.put(f"decision-{member}.json",{"decision":{"observation":obs}})
+            events.append(Event({"seq":member+1,"kind":"governance_evidence","run_id":self.run_id,
+                                  "outcome":"COMMITTED","delivery":{"delivered_tick_us":90_000_000}},
+                                {"artifact":"events","record":str(member)},archive.ref(ref)))
+        checkpoint = {"binding":{"run_id":self.run_id,"config_hash":cfg},"state":{
+            "last_tick":90_000_000,"applied_floor":applied,"signers":observations,"outbox":None,
+            "sign_at":[None]*3,"sign_refs":[None]*3,"send_at":None,"eligible_at":None,
+            "requests":{"active":None,"history":{"1":{
+                "payload":{"request_id":1,"control_seq":1,"target_height":68},
+                "stage":{"APPLIED":applied},"released":True,"prepared":{"hash":tx,"nonce":2},
+                "finalized":{"hash":tx,"block_hash":block_hash,"block":32,"tx":0,"control":actual_pos,
+                             "timestamp_s":64,"succeeded":True}}}}}}
+        ref = self.put("terminal-slot.json",checkpoint)
+        events.append(Event({"seq":4,"kind":"governance_frontier","run_id":self.run_id,"outcome":"COMMITTED",
+                             "delivery":{"delivered_tick_us":91_510_000}},{"artifact":"events","record":"line 4"},
+                            archive.ref(ref)))
+        facts.releases[tx] = {"verified":True}
+        case = Case(facts,{})
+        with patch("regular_stop.slot_release_binding"), patch("regular_stop.terminal_clock",return_value=None):
+            slot = terminal_slot(archive,events,{"config_ref":cfg},resume,case)
+            self.assertFalse(facts.gaps or facts.differences)
+            self.assertEqual(set(slot["signers"]),{"signer0","signer1","signer2"})
+            terminal_slot(archive,[events[0],events[1],events[3]],{"config_ref":cfg},resume,case)
+            old = observations[2]["observation"]["delivered_event"]
+            new_source = self.put("new-signer2.json",{"kind":"live_signer_observation","reader":"signer2",
+                     "trace_seq":54,"input_receipts":[],
+                     "delivery":{"event_id":105,"producer_seq":105,
+                                 "produced_tick_us":91_000_000,"delivered_tick_us":91_000_000}})
+            newer = {"signer_id":2,"delivered_event":{**old,"seq":54,"source_seq":105,"event_id":105,
+                     "produced_us":91_000_000,"delivered_us":91_000_000,"raw_ref":new_source}}
+            new_ref = self.put("new-terminal-decision.json",{"decision":{"observation":newer}})
+            event = Event({"seq":4,"kind":"governance_evidence","outcome":"COMMITTED","run_id":self.run_id,
+                           "delivery":{"delivered_tick_us":91_000_000}},
+                          {"artifact":"events","record":"line 4"},archive.ref(new_ref))
+            events[-1].row["seq"] = 5
+            terminal_slot(archive,[*events[:3],event,events[-1]],{"config_ref":cfg},resume,case)
+            self.assertEqual(facts.differences[-1]["check_id"],"stop/signer2/terminal")
+            checkpoint["state"]["sign_at"] = []
+            events[-1].raw = archive.ref(self.put("short-terminal-slot.json",checkpoint))
+            with self.assertRaisesRegex(ValueError,"three durable signer slots"):
+                terminal_slot(archive,events,{"config_ref":cfg},resume,case)
+        self.assertEqual(facts.gaps[-1]["check_id"],"stop/signer2/terminal")
+
+    def test_pair_projections_reject_equal_but_unbound_stream(self):
+        original = self.put("source.bin",b"source")
+        sequence = [
+            ("native_grant","hub","worker-1"),("native_ack","worker-1","hub"),
+            ("control_release","committee","anvil"),("batch_release","batcher","anvil"),
+            ("g_append","gfr","gfr_a"),("d_snapshot","derivation","d_a"),("d_snapshot","derivation","d_b"),
+        ]
+        events = [{"seq":i,"kind":kind,"producer":producer,"recipient":recipient,"outcome":"COMMITTED",
+                   "raw_ref":original,"committed_ack_ref":None,"outcome_ref":None}
+                  for i,(kind,producer,recipient) in enumerate(sequence,1)]
+        event_ref = self.put("pair-events.jsonl",b"".join(json.dumps(row).encode()+b"\n" for row in events))
+        normalized = [{**row,"raw_ref":original["sha256"]} for row in events]
+        frames = b"".join(struct.pack(">BII",direction,1,6)+b"source" for direction in (0,1))
+        result = {"frames":self.put("test-tape.bin",frames)}
+        for name,records in (("controls",normalized[2:3]),("batches",normalized[3:4]),
+                             ("g_rows",normalized[4:5]),("d_rows",normalized[5:])):
+            result[name] = self.put(f"{name}-projected.jsonl",b"".join(json.dumps(r).encode()+b"\n" for r in records))
+        fault = {"operations_ref":original,"hit_ref":None,"before_after_ref":None}
+        fault_ref = self.put("fault-source.jsonl",json.dumps(fault).encode()+b"\n")
+        result["fault_receipts"] = self.put("fault-pair.jsonl",
+            json.dumps({**fault,"operations_ref":original["sha256"]}).encode()+b"\n")
+        manifest = {"events":event_ref,"fault_receipts":fault_ref,"pair_streams":result}
+        archive, facts = Archive(self.root), Results()
+        verify_streams(archive,manifest,Case(facts,manifest),"baseline")
+        self.assertEqual(len(facts.passed),6)
+        self.assertFalse(facts.differences or facts.gaps)
+        optional = {**manifest,"case_id":"P1","pair_streams":{"batches":result["batches"]}}
+        partial = Results()
+        wall_pair(archive,optional,Case(partial,optional))
+        self.assertEqual(partial.passed,{"pair/baseline/batches-original"})
+        self.assertFalse(partial.differences or partial.gaps)
+        result["batches"] = self.put("bad-but-repeatable.jsonl",b'{"verdict":"PASS"}\n')
+        verify_streams(archive,manifest,Case(facts,manifest),"baseline")
+        self.assertEqual(facts.differences[0]["check_id"],"pair/baseline/batches-original")
+        self.assertEqual(facts.differences[0]["evidence"][0]["record"],"line 4")
+
+    def test_named_pair_streams_are_only_required_for_pair_cases(self):
+        archive = Archive(self.root)
+        for case_id in ("P1","B1","E2","resume-long-v2"):
+            manifest = {"case_id":case_id,"events":{"path":"original-events.jsonl"}}
+            with patch("suite.verify_streams") as verify:
+                wall_pair(archive,manifest,Case(Results(),manifest))
+            self.assertEqual(verify.called,case_id in {"E2","resume-long-v2"})
 
     def test_missing_ack_and_does_not_credit_truncated_case(self):
         self.add("regional_result", "publisher", self.put("region.bin", b"H3RS"))
@@ -217,6 +479,7 @@ class CheckerTest(unittest.TestCase):
         scenario = decode((self.root / self.manifest["scenario"]["path"]).read_bytes())
         scenario["case_id"] = "E1"
         scenario["end"]["hard_end_us"] = 16_000_000
+        self.manifest["last_tick_us"] = 16_000_000
         self.manifest["scenario"] = self.put("e1.signature.json", scenario)
         profile = decode((self.root / scenario["profile"]["path"]).read_bytes())
         self.rows = self.rows[:1]

@@ -73,8 +73,12 @@ class CaptureTest(unittest.TestCase):
             original = plan["cases"][case]["compare_to"]
             baseline = run.load_json(run.HERE / f"cases/{original}.json")
             candidate = run.load_json(run.HERE / f"cases/{case}.json")
-            for key in ("profile", "seeds", "fault_batches", "end"):
+            for key in ("profile", "seeds", "fault_batches"):
                 self.assertEqual(candidate[key], baseline[key], (case, key))
+            expected_end = dict(baseline["end"])
+            if case in directed:
+                expected_end["stop"] = "at_hard_end"
+            self.assertEqual(candidate["end"], expected_end, (case, "end"))
             self.assertNotEqual(candidate["run_id"], baseline["run_id"])
 
     def test_verified_named_directed_input_binds_original_digests(self):
@@ -211,7 +215,7 @@ class CaptureTest(unittest.TestCase):
         records["reconcile_same_original_tx"] = (release, original)
         self.assertFalse(bundle.reconcile_complete(records, policy))
 
-    def test_typed_boundary_digest_and_unmodified_e2(self):
+    def test_typed_boundary_digest_and_e2_stop_only_change(self):
         for case, expected in (("E2", None), ("B1-recovery-b61", 61)):
             root = self.root / case
             root.mkdir()
@@ -228,7 +232,18 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual(wire["scenario"], ref)
             if expected is None:
                 self.assertNotIn("boundary_plan_ref", wire)
-                self.assertEqual(ref["sha256"], "fa8585ce1289f7548c93c70c0135bd6b54069e586e9dcb29e1f5d20fe6d9ab9b")
+                current = bundle.checked_ref(root, ref).read_bytes()
+                stop = b'"stop": "both_d_verify_next_regular"'
+                self.assertEqual(current.count(stop), 1)
+                original = current.replace(stop, b'"stop": "at_hard_end"')
+                self.assertEqual(force.digest(original),
+                                 "fa8585ce1289f7548c93c70c0135bd6b54069e586e9dcb29e1f5d20fe6d9ab9b")
+                self.assertEqual(ref["sha256"], "e523532e95b93854e7d284958b32d8e73ac269a067ef91417ecbf55152e2716e")
+                self.assertEqual(scenario["end"], {
+                    "freeze": {"kind": "none"},
+                    "stop": "both_d_verify_next_regular",
+                    "hard_end_us": 160_000_000,
+                })
                 continue
             plan = wire["boundary_plan_ref"]
             self.assertEqual(plan, manifest["boundary_plan"])

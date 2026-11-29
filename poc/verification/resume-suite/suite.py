@@ -2,12 +2,15 @@
 
 from itertools import zip_longest
 from pathlib import Path
+from subprocess import CalledProcessError, check_output
 
-from archive import Archive, REPO, decode, digest, l1_position, order, position, uint
+from archive import Archive, NEXT_REGULAR_STOP, REPO, decode, digest, l1_position, order, position, uint
+from pair_evidence import STREAMS, verify_pause, verify_streams
+from p1_evidence import force_window, publisher_path
 from prefixes import hex_value
+from release_entry import installed_anchor
 from rules import DRIVER_READER, SIGNERS, issue, recovery_reason
 
-STREAMS = ("frames", "controls", "batches", "g_rows", "d_rows", "fault_receipts")
 SHORT_NO_CONTROL = {
     "E1": 2, "E1-freeze-theta": 2, "E3a": 4, "B1-batcher-b30": 3, "B1-batcher-b31": 3,
     "B1-certifier-b30": 3, "B1-certifier-b31": 3, "DA-reader-wait": 2, "E2-one-signer": 1,
@@ -35,6 +38,18 @@ FAULT_START_US = (50, 325, 600, 875, 1150, 1425)
 FREEZE_US = 1_800_000_000
 DRAIN_US = 1_860_000_000
 G_COMMITS = {"g_append", "g_commit", "gfr_resume", "g_replace", "gfr_expire", "g_expire"}
+POSITIONED_RECOVERY = {
+    "B1-t14-fill-wait", "B1-t14-first-child-wait",
+    "B1-x05-before-cut", "B1-x05-after-apply", "B1-x05-after-first-batch",
+    "B1-x02-da-bytes-without-receipt", "B1-x02-included-before-reconcile",
+}
+
+
+def recovery_stop_case(scenario):
+    name = scenario["case_id"]
+    full_observation = STOP_ONLY | {"B1-recovery-b62"}
+    return ((name in POSITIVES or name in POSITIONED_RECOVERY) and name not in full_observation
+            and scenario["end"]["freeze"]["kind"] == "none")
 
 
 class Case:
@@ -65,21 +80,36 @@ def capture(archive, manifest, scenario, case):
     valid = (manifest.get("execution") == "EXECUTED" and manifest.get("synthetic") is False
              and (manifest["layer"] == "end_to_end" or scenario["case_id"] in DIRECTED_T11 and
                   manifest["layer"] == "component") and manifest.get("checkout_before", {}).get("dirty") is False
-             and manifest.get("runtime", {}).get("exit_code") == 0 and manifest["termination"] == "complete"
+             and manifest.get("runtime", {}).get("exit_code") == 0
              and payload.get("termination") == "complete" and payload.get("schema_version") == 1
              and payload.get("run_id") == scenario["run_id"]
              and payload.get("last_tick_us") == manifest.get("last_tick_us")
              and payload.get("events") == manifest.get("events") and bool(payload.get("stop_reason"))
+             and (scenario["end"]["stop"] != NEXT_REGULAR_STOP or payload.get("stop_reason") == manifest.get("stop_reason"))
              and payload.get("last_public_positions") == manifest.get("positions"))
-    if not case.check(valid if manifest["termination"] == "complete" else None, "suite/capture", "schedule",
-                      "bounded execution stops at a committed position", "complete bound capture",
-                      manifest["termination"], source.loc(), manifest.get("last_tick_us")):
+    complete = manifest["termination"] == "complete"
+    case.check(valid if complete else None, "suite/capture", "schedule",
+               "bounded execution stops at a committed position", "complete bound capture",
+               manifest["termination"], source.loc(), manifest.get("last_tick_us"))
+    byte_cap = (manifest["termination"] == "truncated"
+                and "evidence volume exceeds profile cap" in manifest.get("pending", ())
+                and manifest.get("indexed_payload_bytes", 0) > manifest.get("limits", {}).get("max_evidence_bytes", 0))
+    if not valid or not (complete or byte_cap):
         return False
     corpus = REPO / "poc/scenarios/resume-suite"
     catalog = decode((corpus / "catalog.json").read_bytes())
     entry = catalog["cases"].get(scenario["case_id"])
     if entry is not None:
-        expected = digest((corpus / entry["scenario"]).read_bytes())
+        scenario_path = corpus / entry["scenario"]
+        if manifest.get("candidate_commit") is not None:
+            try:
+                frozen = check_output(["git","-C",str(REPO),"show",
+                                       f"{manifest['candidate_commit']}:{scenario_path.relative_to(REPO)}"])
+            except CalledProcessError as error:
+                raise FileNotFoundError("committed scenario for the evaluated candidate") from error
+        else:
+            frozen = scenario_path.read_bytes()
+        expected = digest(frozen)
         case.check(archive.ref(manifest["scenario"]).sha256 == expected, "suite/corpus", "schedule",
                    "exact frozen RS06 scenario bytes", expected, manifest["scenario"]["sha256"], source.loc())
     end = scenario["end"]
@@ -158,7 +188,13 @@ def pair_rows(archive, ref):
 
 
 def wall_pair(archive, paused, case):
+    if paused.get("case_id") not in {"E2", "resume-long-v2"}:
+        if paused.get("pair_streams") and paused.get("events"):
+            verify_streams(archive,paused,case,"baseline",required=False)
+        return
     if paused.get("wall_pause") is None:
+        if paused.get("events"):
+            verify_streams(archive,paused,case,"baseline")
         return
     reference = paused.get("paired_baseline")
     receipt = paused.get("wall_pause_receipt")
@@ -172,10 +208,13 @@ def wall_pair(archive, paused, case):
     fields = ("candidate_commit", "binary_sha256", "scenario", "profile", "materials", "run_id", "seeds")
     expected = {key: paused.get(key) for key in fields}
     compatible = {key: normal.get(key) for key in fields} == expected and normal.get("wall_pause") is None
-    if not case.check(compatible and normal.get("execution") == "EXECUTED"
-                      and normal.get("termination") == "complete", "pair/identity", "pair",
+    if not case.check(compatible, "pair/identity", "pair",
                       "same run inputs and binary", expected, {key: normal.get(key) for key in fields},
                       original.loc()):
+        return
+    if any(run.get("execution") != "EXECUTED" or run.get("termination") != "complete" for run in (normal,paused)):
+        case.check(None, "pair/complete-inputs", "pair", "both full sealed runs",
+                   "complete execution", [normal.get("termination"),paused.get("termination")], original.loc())
         return
     observed = archive.ref(receipt)
     row = decode(observed.raw)
@@ -189,6 +228,9 @@ def wall_pair(archive, paused, case):
     if events is None or normal.get("events") is None:
         case.check(None, "pair/events", "pair", "normalized event pair", "both committed event prefixes", None)
         return
+    verify_pause(archive,paused,observed,archive.ref(events),case)
+    verify_streams(other,normal,case,"baseline")
+    verify_streams(archive,paused,case,"paused")
     for left, right in zip_longest(pair_rows(other, normal["events"]), pair_rows(archive, events)):
         if left != right:
             case.check(False, "pair/events", "pair", "first differing virtual event", left, right,
@@ -289,11 +331,19 @@ def terminal(case, scenario):
         return
     if name != "resume-long-v2":
         observed = (len(facts.resumes), len(controls))
-        case.check((observed == (1, 1)) if full_history or observed[1] > 1 else None, "case/one-resume", "l1",
+        unobserved = scenario["end"].get("stop") == NEXT_REGULAR_STOP and observed == (0,0)
+        case.check(None if unobserved else (observed == (1, 1)) if full_history or observed[1] > 1 else None,
+                   "case/one-resume", "l1",
                    "one successful RESUME and no Force", 1, len(controls), facts.source)
         for resume in facts.resumes:
             if name not in STOP_ONLY | {"B1-recovery-b62"} and prefix_ready:
                 window(case, resume.target + 1, resume.target + 11, resume)
+        if len(results.l1_control_sends) > 1:
+            sends = sorted(results.l1_control_sends.values(), key=lambda row: row["command_id"])
+            second = sends[1]
+            case.check(False, "case/one-original-control-send", "l1", "one original driver governance write",
+                       1, sends, {"artifact":f"runtime/l1/{second['command_id']:08}-rpc.json",
+                                  "record":"eth_sendRawTransaction"}, second["tick_us"])
     for resume in facts.resumes:
         release = results.releases.get(resume.tx_hash)
         case.check(True if release else None, "governance/eligible-release", "governance",
@@ -308,7 +358,7 @@ def terminal(case, scenario):
                and results.release_frontier >= case.manifest["last_tick_us"] else None,
                "case/release-prefix", "governance", "original durable outbox covers terminal interval",
                case.manifest["last_tick_us"], results.release_frontier)
-    if complete and full_history and not controls:
+    if complete and full_history and not controls and scenario["end"].get("stop") != NEXT_REGULAR_STOP:
         case.check(False, "case/control-count", "l1", "recovery case sees successful controls", ">0", 0, facts.source)
 
 
@@ -435,16 +485,6 @@ def window(case, start, end, resume):
                     case.check(rows[0]["tick_us"] <= included <= rows[0]["tick_us"] + 6_000_000,
                                "case/first-batch-budget", "l1", "actual first ordinary batch included within 6s",
                                (rows[0]["tick_us"], rows[0]["tick_us"]+6_000_000), included)
-            if case.manifest.get("case_id") == "E2":
-                entries = facts.native_enter[rows[0]["cid"]]
-                times = sorted(r["tick_us"] for r in entries.values())
-                actual = [{"pid":pid, **row} for pid,row in sorted(entries.items())]
-                case.check(None if len(times) < 4 else times[3] <= resume.act_us+500_000,
-                           "case/R2-fourth-enter", "regional", "four original ready participants by the health budget",
-                           resume.act_us+500_000, actual)
-                case.check(True if len(set(times[:4])) == 4 else None,
-                           "case/R2-enter-stagger", "regional", "specified Hub-tick Enter stagger",
-                           "separate virtual Enter ticks", actual)
     if resume is not None:
         early, late = (facts.g_verified["gfr_a", h] for h in (start, end))
         case.check(early["cid"] != late["cid"] and early["session"][0] == late["session"][0]
@@ -456,11 +496,92 @@ def first_batch(facts, height):
     return next((batch for batch in facts.batches if any(row["height"] == height for row in batch.records)), None)
 
 
+def recovered_enter_coverage(case, resume):
+    selected = case.results.g_verified.get(("gfr_a", resume.target + 1)) if resume else None
+    entries = case.results.native_enter.get(selected["cid"], {}) if selected else {}
+    participants = [dict(pid=pid, **row) for pid,row in entries.items() if 10 <= pid <= 14]
+    actual = sorted(participants, key=lambda row: (row["tick_us"], row.get("seq", -1)))
+    ticks = [row["tick_us"] for row in actual]
+    groups = [(t, sum(p <= t for p in ticks)) for t in sorted(set(ticks))]
+    strides = [right-left for left,right in zip(ticks,ticks[1:])]
+    first_off = next((row for row, delta in zip(actual[1:],strides) if delta != 3_000), None)
+    applied = next((g for g in case.results.g_history["gfr_a"]
+                    if resume is not None and g.position == (resume.act_us,"resume",resume.position)), None)
+    final = (case.results.native_finals.get((selected["cid"],selected.get("physical_hash")))
+             if selected is not None else None)
+    case.results.recovery_enter = {"cid":selected and selected["cid"],"act_us":resume and resume.act_us,
+                                   "applied_tick_us":applied and applied.tick_us, "entries":actual,
+                                   "native_active_counts":groups, "hub_tick_deltas_us":strides,
+                                   "first_final":final}
+    if len(actual) >= 4 and resume is not None:
+        fourth = actual[3]
+        deadline = min(resume.act_us+500_000, (11+resume.target)*1_000_000-1_000)
+        case.check(fourth["tick_us"] <= deadline, "case/R2-fourth-enter", "regional",
+                   "four original ready participants before the health and earliest local slot bounds",
+                   deadline, fourth, fourth.get("event"), fourth["tick_us"])
+    else:
+        case.check(None, "case/R2-fourth-enter", "regional", "four original ready participants", 4, actual)
+    staggered = len(groups) == 5 and [count for _,count in groups[-3:]] == [3,4,5]
+    case.check(True if staggered else None, "case/R2-enter-stagger", "regional", "observed Hub-tick 3→4→5",
+               "five separate native Enter ticks", groups,
+               first_off and first_off.get("event"), first_off and first_off["tick_us"])
+    if staggered:
+        case.check(True if strides == [3_000]*4 else None, "case/R2-enter-interval", "regional",
+                   "release stagger reference achieved", [3_000]*4, strides,
+                   first_off and first_off.get("event"), first_off and first_off["tick_us"])
+    for row in actual:
+        if applied is not None and row["tick_us"] < applied.tick_us:
+            case.check(False, "case/R2-enter-before-assignment", "regional",
+                       "Start follows the authoritative RESUME application",
+                       applied.tick_us, row, row.get("event"), row["tick_us"])
+            break
+    starts = [(row.get("genesis_digest"),row.get("native_config_hash"),row.get("epoch")) for row in actual]
+    common = len(starts) >= 4 and all(all(value is not None for value in state) for state in starts)
+    other = next((row for row,state in zip(actual[1:],starts[1:]) if state != starts[0]), None)
+    case.check(len(set(starts)) == 1 if common else None, "case/R2-one-native-state", "regional",
+               "same original genesis, native engine configuration and epoch", 1, starts,
+               other and other.get("event"), other and other["tick_us"])
+    signer_rows = [] if final is None else final["signers"]
+    causal = final is not None and all(s["pid"] in entries for s in signer_rows)
+    case.check(
+        len({s["pid"] for s in signer_rows}) >= 4 and all(
+            10 <= s["pid"] <= 14 and entries[s["pid"]]["seq"] < s["sign_seq"] < final["seq"] for s in signer_rows)
+        if causal else None, "case/R2-final-after-enter", "regional",
+        "at least four distinct R2 contributors created the Final vote after committed Start",
+        "four members of the restored CID", final, final and final["source"], final and final["tick_us"])
+
+
 def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
     name, facts = scenario["case_id"], case.results
     da = facts.d_frontiers.get("d_a")
     receipts = None if da is None else da.resumes
     eq = case.check
+    if name in {"E2", "P1"}:
+        resume = receipts[0] if receipts and len(receipts) == 1 else None
+        recovered_enter_coverage(case, resume)
+        if resume is not None:
+            try:
+                installed_anchor(archive, manifest, case, resume)
+            except (OSError, KeyError) as error:
+                eq(None, "case/R2-installed-cut", "regional", "original worker Ready, Start and install at the frozen cut",
+                   "five sealed worker proofs", str(error))
+        release = facts.release_details.get(resume.tx_hash) if resume is not None else None
+        reconcile = release and release["reconciliations"]
+        eq(True if reconcile else None, "case/control-release-reconcile", "governance",
+           "original driver submit and subsequent same-hash/nonce/command reconciliation", True, release,
+           release and release["source"], release and release["tick_us"])
+        if name == "P1" and set(hits) == {1, 2}:
+            profile = decode(archive.ref(scenario["profile"]).raw)
+            try:
+                publisher_path(archive, manifest, scenario, case, public, events, profile)
+            except (OSError, KeyError) as error:
+                eq(None, "P1/publisher-originals", "publisher", "sealed Publisher queue and endpoint originals",
+                   "actual h2 held/reopened and independently verified h69 recorded", str(error))
+            try:
+                force_window(archive, events, case, public, profile)
+            except (OSError, KeyError) as error:
+                eq(None, "P1/force-window-budget", "governance", "actual early per-signer observations and budget",
+                   "two verified earliest Force activation bounds", str(error))
     if name in {"E2", "E2-freeze-theta", "E3b", "P1"}:
         cover = min((p["finalized_us"] for p in public.values() if p["key_us"] >= 24_000_000), default=None)
         if cover is not None:

@@ -1,5 +1,5 @@
 use super::{M1Result, check, problem, profile::PublicInputs};
-use super::force_suite::types::{FileRef, L1Enqueue, L1EnqueueReceipt, L1EnqueueStatus};
+use super::force_suite::types::{FileRef, L1Enqueue, L1EnqueueReceipt, L1EnqueueStatus, L1Lane};
 use super::resume_suite::api::{HistoricalCut, ReaderId};
 use batch_services::{ServiceConfig, accepted_view::{FinalizedBlock, InboxGateway}, crypto::{InboxSigners, SigningKey, decode_fixed}};
 use poc_types::domain::{
@@ -114,6 +114,7 @@ pub(super) struct SuiteL1 {
     pub finalized_slot: u64,
     deployment_verified: bool,
     batch_reservation: Option<batch_services::transaction::LegacyTerms>,
+    boundary_reservation: Option<(L1Lane, Hash32, u64)>,
     queued: Vec<(L1Enqueue, L1EnqueueReceipt, u64)>,
     submit_records: std::collections::BTreeMap<Hash32, (l1_adapter::Command, l1_adapter::Reply)>,
     caller_frontier: std::collections::BTreeMap<u64, u64>,
@@ -128,6 +129,22 @@ pub(super) struct DeliveryKeys {
     pub submitter: SigningKey,
     pub certifier: SigningKey,
     pub da: SigningKey,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct DriverSubmitReceipt {
+    pub command_id: u64,
+    pub command_reply_ref: FileRef,
+    pub rpc_ref: FileRef,
+    pub queue_receipt: L1EnqueueReceipt,
+    pub driver_ready: bool,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct DriverReconciliation {
+    pub queue_receipt: L1EnqueueReceipt,
+    pub original_command_reapplied: bool,
+    pub driver_observation_ref: FileRef,
 }
 
 impl SuiteL1 {
@@ -208,7 +225,7 @@ impl SuiteL1 {
         let mut host = Self { gateway, config, signers, signing: Rc::new(RefCell::new(port)),
             deployment: string(&bootstrap,"deployment_raw")?, deployment_hash: string(&bootstrap,"deployment_hash")?,
             next_id: 1, directory, next_nonce:0, included_slot:0, finalized_slot:0,
-            deployment_verified:false, batch_reservation:None, queued:Vec::new(),
+            deployment_verified:false, batch_reservation:None, boundary_reservation:None, queued:Vec::new(),
             submit_records: std::collections::BTreeMap::new(),
             caller_frontier: std::collections::BTreeMap::from([(0, 0)]),
         };
@@ -375,11 +392,115 @@ impl SuiteL1 {
         Ok(receipt)
     }
 
+    pub fn submission_receipt(&self, root: &Path, action: &L1Enqueue)
+        -> M1Result<DriverSubmitReceipt> {
+        let (queue_receipt, command, reply) = self.original_submission(action)?;
+        let command_id = command.id;
+        Ok(DriverSubmitReceipt {
+            command_id,
+            command_reply_ref: self.driver_ref(root, &format!("{command_id:08}-command.json"))?,
+            rpc_ref: self.driver_ref(root, &format!("{command_id:08}-rpc.json"))?,
+            queue_receipt: queue_receipt.clone(),
+            driver_ready: matches!(reply.outcome, l1_adapter::Outcome::Ready { .. }),
+        })
+    }
+
+    /// Reuse the original driver command to resolve an unknown submit. The driver
+    /// looks up the pending hash on the original ID and preserves the first RPC record.
+    pub fn reconcile_submission(&mut self, root: &Path, action: &L1Enqueue, tick: u64, first: bool)
+        -> M1Result<Option<DriverReconciliation>> {
+        let (previous, command, original_reply) = self.original_submission(action)?;
+        if !first && previous.status != L1EnqueueStatus::Unknown {
+            return Ok(None);
+        }
+        let previous = previous.clone();
+        let mut receipt = previous.clone();
+        let command = command.clone();
+        let original_command_reapplied = receipt.status == L1EnqueueStatus::Unknown
+            && matches!(original_reply.outcome, l1_adapter::Outcome::Wait { .. });
+        let reply = if original_command_reapplied {
+            self.gateway.apply(command.clone())
+        } else {
+            original_reply.clone()
+        };
+        let rpc = original_command_reapplied.then(|| self.gateway.drain_rpc_evidence());
+        receipt.status = match &reply.outcome {
+            l1_adapter::Outcome::Ready { result } => {
+                check(result["submitted_tx_hash"] == batch_services::crypto::hex(action.tx_hash.as_bytes()),
+                    "driver reconciliation resolved a different transaction")?;
+                L1EnqueueStatus::Queued
+            }
+            l1_adapter::Outcome::Wait { .. } | l1_adapter::Outcome::Infrastructure { .. } =>
+                L1EnqueueStatus::Unknown,
+            _ => return Err(problem(format!("RESUME driver reconciliation {reply:?}"))),
+        };
+        let driver_observation_ref = if let Some(rpc) = rpc {
+            let name = format!("reconcile-{:08}-{tick:016}.json", command.id);
+            super::worker::durable_file(&self.directory.join(&name),
+                &serde_json::to_vec(&json!({"command": command, "reply": reply, "rpc": rpc}))?)?;
+            self.driver_ref(root, &name)?
+        } else {
+            self.driver_ref(root, &format!("{:08}-command.json", command.id))?
+        };
+        if !first && previous == receipt {
+            return Ok(None);
+        }
+        let (_, current, _) = self.queued.iter_mut().find(|(row, _, _)| row == action)
+            .ok_or_else(|| problem("original release missing from the driver queue"))?;
+        *current = receipt.clone();
+        Ok(Some(DriverReconciliation {
+            queue_receipt: receipt,
+            original_command_reapplied,
+            driver_observation_ref,
+        }))
+    }
+
+    pub fn original_submission(&self, action: &L1Enqueue)
+        -> M1Result<(&L1EnqueueReceipt, &l1_adapter::Command, &l1_adapter::Reply)> {
+        let (_, receipt, _) = self.queued.iter().find(|(row, _, _)| row == action)
+            .ok_or_else(|| problem("original release missing from the driver queue"))?;
+        let (command, reply) = self.submit_records.get(&action.tx_hash)
+            .ok_or_else(|| problem("missing original driver submission"))?;
+        Ok((receipt, command, reply))
+    }
+
+    fn driver_ref(&self, root: &Path, name: &str) -> M1Result<FileRef> {
+        let path = self.directory.join(name);
+        let relative = path.strip_prefix(root)?.to_str()
+            .ok_or_else(|| problem("invalid driver evidence path"))?;
+        Ok(FileRef {
+            path: relative.into(),
+            sha256: poc_types::hex(&super::force_suite::config::sha(&fs::read(&path)?)),
+        })
+    }
+
+    pub fn command_reply_ref(&self, root: &Path, command_id: u64) -> M1Result<FileRef> {
+        self.driver_ref(root, &format!("{command_id:08}-command.json"))
+    }
+
+    pub fn command_rpc_ref(&self, root: &Path, command_id: u64) -> M1Result<FileRef> {
+        self.driver_ref(root, &format!("{command_id:08}-rpc.json"))
+    }
+
     pub fn lane_available(&self, lane: super::force_suite::types::L1Lane) -> bool {
         self.deployment_verified
+            && self.boundary_reservation.is_none()
             && !(lane == super::force_suite::types::L1Lane::Governance
                 && self.batch_reservation.is_some_and(|terms|terms.nonce == self.next_nonce))
             && !self.queued.iter().any(|(action,_,slot)|*slot == self.included_slot + 1 && action.lane == lane)
+    }
+
+    pub fn hold_boundary_nonce(&mut self, lane: L1Lane, hash: Hash32, nonce: u64) -> M1Result<()> {
+        check(self.lane_available(lane) && nonce == self.next_nonce, "boundary cannot reserve this caller nonce")?;
+        self.boundary_reservation = Some((lane, hash, nonce));
+        Ok(())
+    }
+
+    pub fn release_boundary_nonce(&mut self, lane: L1Lane, hash: Hash32, nonce: u64) -> M1Result<()> {
+        check(self.boundary_reservation == Some((lane, hash, nonce)) && nonce == self.next_nonce,
+            "boundary changed the original caller nonce reservation")?;
+        self.boundary_reservation = None;
+        Ok(())
     }
 
     pub fn batch_reservation(&mut self, terms: Option<batch_services::transaction::LegacyTerms>) -> M1Result<()> {
