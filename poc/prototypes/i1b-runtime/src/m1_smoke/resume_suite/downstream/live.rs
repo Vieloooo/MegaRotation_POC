@@ -21,6 +21,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
+#[path = "capability.rs"]
+pub mod capability;
+
 /// The actual source and ancestry for the ResultKey in a committed Append effect.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RegionalProvenance {
@@ -111,6 +114,7 @@ pub struct LiveDelivery {
     certifier: String,
     pending_blocks: BTreeMap<String, BTreeMap<u64, PendingBlock>>,
     started: bool,
+    capability_state: capability::State,
     da_requests: BTreeMap<(ReaderId, L1Position), DaRequest>,
     projections: BTreeMap<(ReaderId, Vec<u8>), Projection>,
 }
@@ -148,6 +152,8 @@ impl LiveDelivery {
             "live batch services require their own named L1 reads and Certifier GFR",
         )?;
         let store = config.artifacts.clone();
+        let capability_state =
+            capability::State::new(config.config.clone(), routes.service.signers.da);
         Ok(Self {
             port: Downstream::open(config)?,
             store,
@@ -155,6 +161,7 @@ impl LiveDelivery {
             batcher,
             certifier,
             started: false,
+            capability_state,
             pending_blocks: BTreeMap::new(),
             da_requests: BTreeMap::new(),
             projections: BTreeMap::new(),
@@ -166,6 +173,7 @@ impl LiveDelivery {
             self.port
                 .enable_batcher_process(at, process.program, process.submitter_key)?;
         self.started = true;
+        self.invalidate_capabilities();
         Ok(opened)
     }
 
@@ -231,7 +239,34 @@ impl LiveDelivery {
             outputs.extend(own);
         }
         if service {
+            let prior = self
+                .port
+                .batch
+                .as_mut()
+                .expect("live batching")
+                .feed(&name)?
+                .prefix
+                .len();
+            let gap_was_known = self
+                .pending_blocks
+                .get(&name)
+                .is_some_and(|rows| !rows.is_empty());
             self.deliver_service_blocks(at, block, &source_ref, &mut outputs)?;
+            let updated = self
+                .port
+                .batch
+                .as_mut()
+                .expect("live batching")
+                .feed(&name)?
+                .prefix
+                .len();
+            let gap_is_known = self
+                .pending_blocks
+                .get(&name)
+                .is_some_and(|rows| !rows.is_empty());
+            if prior != updated || gap_was_known != gap_is_known {
+                self.invalidate_capabilities();
+            }
         }
         Ok(FinalizedStep {
             source_ref,
@@ -438,6 +473,7 @@ impl LiveDelivery {
         fresh_terms: Option<LegacyTerms>,
     ) -> PortResult<BatchPoll> {
         validate_delivery(at)?;
+        self.expire_capabilities(at.delivered_tick_us);
         let batch = self.port.batch.as_mut().expect("live batching");
         if !self.started {
             return Ok(BatchPoll {
@@ -476,6 +512,8 @@ impl LiveDelivery {
         if batch.delivery.reserved_terms().is_none() {
             batch.terms = fresh_terms;
         }
+        let prior_reservation = batch.delivery.reserved_terms();
+        let prior_raw = batch.outbox.as_ref().map(|tx| tx.tx_hash);
         let mut intent = None;
         let mut outputs = Vec::new();
         for output in self.port.delivery(at, DeliveryInput::Poll)? {
@@ -488,6 +526,12 @@ impl LiveDelivery {
                 }
                 other => outputs.push(other),
             }
+        }
+        let batch = self.port.batch.as_ref().expect("live batching");
+        if prior_reservation != batch.delivery.reserved_terms()
+            || prior_raw != batch.outbox.as_ref().map(|tx| tx.tx_hash)
+        {
+            self.invalidate_capabilities();
         }
         if intent.is_none() && outputs.is_empty() {
             let batch = self.port.batch.as_ref().expect("live batching");
@@ -525,7 +569,7 @@ impl LiveDelivery {
                 "batcher_process_not_started".into(),
             )]);
         }
-        self.port.delivery(
+        let outputs = self.port.delivery(
             at,
             match feedback {
                 BatchFeedback::Enqueue(receipt) => DeliveryInput::EnqueueReceipt(receipt),
@@ -536,7 +580,9 @@ impl LiveDelivery {
                 }
                 BatchFeedback::DaWritable(writable) => DeliveryInput::DaWritable(writable),
             },
-        )
+        )?;
+        self.invalidate_capabilities();
+        Ok(outputs)
     }
 
     pub fn historical_cut(&self, reader: ReaderId, position: L1Position) -> Option<&HistoricalCut> {
@@ -856,9 +902,21 @@ impl LiveDelivery {
                 },
             );
         }
+        let outputs = outputs?;
+        if native.reader == ReaderId::GfrA {
+            self.observe_capability_g(
+                &commit,
+                native.record,
+                native
+                    .after
+                    .entries
+                    .last()
+                    .map_or(native.after.genesis.anchor.block.height, height),
+            );
+        }
         Ok(GStep {
             commit: Some(commit),
-            outputs: outputs?,
+            outputs,
         })
     }
 }

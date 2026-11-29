@@ -2,6 +2,7 @@
 
 mod evidence;
 pub mod live;
+pub use live::capability;
 mod reader;
 mod source;
 
