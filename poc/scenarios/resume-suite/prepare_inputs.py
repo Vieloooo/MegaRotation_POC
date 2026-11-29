@@ -9,6 +9,8 @@ from schedule import END_US, FREEZE_US, SCHEDULE, SEEDS, espresso, long_schedule
 
 HERE = Path(__file__).resolve().parent
 NEXT_REGULAR_SUCCESS_CASES = {
+    "B1-x02-da-bytes-without-receipt",
+    "B1-x02-included-before-reconcile",
     "E2",
     "E2-freeze-theta",
     "E3b",
@@ -226,6 +228,12 @@ def generate():
     case("B1-t14-first-child-wait", b1,
          "GFR B 已应用 h′ 后，只扣自身验证 h′+1 的真实依赖。原 h′ 分配依然提交，B 在首子块等待。",
          profile="n28-batches", adapters=["RS01 具名逐高首子块输入及 RS05 T14 首子块 WAIT 检查"])
+    case("B1-x02-da-bytes-without-receipt", b1,
+         "在 B1 实际重开后匹配原 h2 job 已持久正文、DA 回执尚未发布的边界，观察真实退出和重开。",
+         profile="n28-batches", adapters=["RS03 原始 DA 未发布边界及 RS01 具名 Batcher 重开"])
+    case("B1-x02-included-before-reconcile", b1,
+         "在 B1 实际重开后匹配原 h2 job 成功收录但未本地记账，退出重开后按原 raw 交易对账。",
+         profile="n28-batches", adapters=["RS03 原始收录未记账边界及 RS01 具名 Batcher 重开"])
     case(SCHEDULE, long_schedule(), "六轮真实 seed 日程；1800 秒冻结 p*，1860 秒检查双 D 与命中覆盖。",
          profile="n64-long", stop=END_US, schedule=SCHEDULE)
 

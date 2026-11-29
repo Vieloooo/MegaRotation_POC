@@ -415,6 +415,26 @@
       "check": "GFR B 已应用 h′ 后，只扣自身验证 h′+1 的真实依赖。原 h′ 分配依然提交，B 在首子块等待。",
       "verification_scope": "case"
     },
+    "B1-x02-da-bytes-without-receipt": {
+      "scenario": "cases/B1-x02-da-bytes-without-receipt.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "RS03 原始 DA 未发布边界及 RS01 具名 Batcher 重开"
+      ],
+      "check": "在 B1 实际重开后匹配原 h2 job 已持久正文、DA 回执尚未发布的边界，观察真实退出和重开。"
+    },
+    "B1-x02-included-before-reconcile": {
+      "scenario": "cases/B1-x02-included-before-reconcile.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "RS03 原始收录未记账边界及 RS01 具名 Batcher 重开"
+      ],
+      "check": "在 B1 实际重开后匹配原 h2 job 成功收录但未本地记账，退出重开后按原 raw 交易对账。"
+    },
     "resume-long-v2": {
       "scenario": "cases/resume-long-v2.json",
       "input_status": "PREPARED",

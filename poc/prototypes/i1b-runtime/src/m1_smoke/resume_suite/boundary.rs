@@ -275,6 +275,7 @@ enum Rule {
         reader: ReaderId,
         phase: RestartPhase,
     },
+    BatcherRestartBoundary { phase: X02Phase, first_height: u64, after_reopen_batch_id: u64 },
     HeartbeatWindows {
         sustained_from_us: u64,
         reconcile: Option<ReconcilePlan>,
@@ -320,6 +321,14 @@ fn resume_identity(intent: &TxIntent) -> Value {
     json!({"lane":intent.lane, "action_id":intent.action_id, "tx_hash":intent.tx_hash,
            "nonce":intent.nonce, "raw_tx_ref":intent.raw_tx_ref, "request_or_job_ref":intent.request_or_job_ref})
 }
+
+/// Static selection. The real RS03 Batcher verifies the stage and supplies the hit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum X02Phase { DaBytesWithoutReceipt, IncludedBeforeReconcile }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct X02Arm { pub phase: X02Phase, pub first_height: u64 }
 
 #[derive(Deserialize)]
 struct Invocation {
@@ -419,6 +428,8 @@ struct Enabled {
     reconcile: Option<ReconcileRun>,
     restart: Option<PendingRestart>,
     material_applied: Option<FileRef>,
+    x02_armed_tick: Option<u64>,
+    x02_result: Option<(FileRef, FileRef)>,
 }
 
 pub(crate) struct Boundary(Option<Enabled>);
@@ -505,6 +516,8 @@ impl Boundary {
             reconcile: None,
             restart: None,
             material_applied: None,
+            x02_armed_tick: None,
+            x02_result: None,
         })))
     }
 
@@ -550,6 +563,47 @@ impl Boundary {
             ordering,
             restart,
         })
+    }
+
+    /// Call after actual committed B1 feedback has reopened the original child.
+    pub(crate) fn take_x02_arm(&mut self, receipt: &super::api::FaultReceipt) -> PortResult<Option<X02Arm>> {
+        let Some(state) = self.0.as_mut() else { return Ok(None); };
+        let Rule::BatcherRestartBoundary { phase, first_height, after_reopen_batch_id } = state.rule
+            else { return Ok(None); };
+        if receipt.batch_id != after_reopen_batch_id || receipt.status != super::api::FaultStatus::Committed {
+            return Ok(None);
+        }
+        check(!state.finished && receipt.run_id == state.run_id
+              && receipt.resolved_tick_us <= state.hard_end, "invalid X02 baseline reopen receipt")?;
+        if let Some(previous) = state.x02_armed_tick {
+            check(previous == receipt.resolved_tick_us, "X02 baseline reopen receipt changed")?;
+            return Ok(None);
+        }
+        state.x02_armed_tick = Some(receipt.resolved_tick_us);
+        Ok(Some(X02Arm { phase, first_height }))
+    }
+
+    /// Record the two true owner artifacts after the original process exit and reopen.
+    pub(crate) fn record_x02_restart(&mut self, at: Delivery, hit: &FileRef, continuation: &FileRef)
+        -> PortResult<Option<Receipt>> {
+        let Some(state) = self.0.as_mut() else { return Ok(None); };
+        let Rule::BatcherRestartBoundary { phase, first_height, .. } = state.rule else {
+            return Ok(None);
+        };
+        let start = state.x02_armed_tick.ok_or_else(|| problem("X02 continuation has no actual reopen arm"))?;
+        let tick = at.delivered_tick_us;
+        check(!state.finished && tick >= start && tick >= state.last_tick && tick <= state.hard_end
+              && hit.sha256 != continuation.sha256, "X02 continuation lacks original causal evidence")?;
+        let refs = (hit.clone(), continuation.clone());
+        if let Some(previous) = &state.x02_result {
+            check(*previous == refs, "X02 original process evidence changed")?;
+            return Ok(None);
+        }
+        state.x02_result = Some(refs);
+        state.last_tick = tick;
+        Ok(Some(state.receipt(tick, Some(at), Note::new(Status::Hit, "x02_restart_continued",
+            Route::Pass, json!({"phase":phase, "first_height":first_height, "armed_tick_us":start,
+                                 "hit_ref":hit,"continuation_ref":continuation})))))
     }
 
     pub(crate) fn finish(&mut self, tick_us: u64) -> PortResult<Vec<Receipt>> {
@@ -653,6 +707,14 @@ impl Rule {
                     ),
                     "restart phase does not belong to the named GFR/D reader",
                 )?;
+            }
+            Self::BatcherRestartBoundary { first_height, after_reopen_batch_id, .. } => {
+                let actual_reopen = input.scenario.fault_batches.iter().any(|batch| {
+                    batch.id == *after_reopen_batch_id && batch.operations.iter().any(|op| matches!(op,
+                        FaultOperation::Service { role: super::config::ServiceRole::Batcher, running: true }))
+                });
+                check(actual_reopen && (1..=input.profile.limits.dep_through_height).contains(first_height),
+                      "X02 needs the bound B1 reopen batch and valid first height")?;
             }
             Self::HeartbeatWindows {
                 sustained_from_us,
@@ -1755,6 +1817,10 @@ impl Enabled {
 
     fn unreleased(&self, notes: &mut Vec<Note>) {
         match &self.rule {
+            Rule::BatcherRestartBoundary { .. } if self.x02_result.is_none() =>
+                notes.push(Note::miss("x02_actual_restart_not_observed", None)),
+            Rule::BatcherRestartBoundary { .. } => {}
+
             Rule::HoldAuthorizedResume {
                 directed_only: true,
                 directed_authorization: None,
