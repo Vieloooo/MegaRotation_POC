@@ -1,7 +1,7 @@
 use super::{M1Result, check, checked, profile::*, worker::durable_file};
 use super::resume_suite::api::{HistoricalCut, ReaderId};
 use poc_authorization::HistoricalPlan;
-use poc_core::{fixture::CheckedSetup, metadata::RegionalMetadata};
+use poc_core::{fixture::{CheckedSetup, DepProvider}, metadata::RegionalMetadata};
 use poc_publication_bridge::{
     AttemptCustody, BridgeError, BridgeInputs, BridgeResult, BridgeStateCodec, ContextVerifier,
     CustodyBinding, CustodyOperation, DurableCommitPort, NativePublicationVerifier, RecordDelivery,
@@ -19,6 +19,7 @@ use sim_espresso::{
     SimEspresso, TickUs, TimestampPolicy,
 };
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -95,6 +96,24 @@ pub(super) struct DeliveryPublicReader {
     espresso: ReaderState,
     replay: Option<ReplayState>,
     coverage: L1Position,
+    withheld_dep: BTreeSet<u64>,
+}
+
+struct NamedDep<'a> {
+    underlying: &'a dyn DepProvider,
+    withheld: &'a BTreeSet<u64>,
+}
+
+impl DepProvider for NamedDep<'_> {
+    fn config_ref(&self) -> ConfigRef { self.underlying.config_ref() }
+
+    fn at(&self, metadata: &Metadata) -> InputStatus<Vec<Vec<u8>>> {
+        if self.withheld.contains(&metadata.height) {
+            InputStatus::Wait(InputMissing::Dep(metadata.height))
+        } else {
+            self.underlying.at(metadata)
+        }
+    }
 }
 
 pub(super) struct DeliveryPublicCommit {
@@ -132,6 +151,7 @@ impl DeliveryPublicReader {
             l1,
             espresso: checked(ReaderState::with_capacity(SOURCE.to_vec(), name.as_bytes().to_vec(), capacity))?,
             replay: Some(genesis.clone()),
+            withheld_dep: BTreeSet::new(),
             // Genesis is the initial complete prefix, before any L1 receipt.
             coverage: L1Position {
                 block: 0,
@@ -226,7 +246,12 @@ impl DeliveryPublicReader {
         public: &Public,
         use_inputs: impl FnOnce(&ReplayReads<'_>, &ReplayServices<'_>) -> M1Result<T>,
     ) -> M1Result<T> {
-        public.with_replay_inputs(&self.espresso, &self.l1, use_inputs)
+        let dep = NamedDep { underlying:public.setup.dep(), withheld:&self.withheld_dep };
+        public.with_replay_inputs(&self.espresso, &self.l1, &dep, use_inputs)
+    }
+
+    pub fn withhold_dep(&mut self, height: u64, withheld: bool) {
+        if withheld { self.withheld_dep.insert(height); } else { self.withheld_dep.remove(&height); }
     }
 
     pub fn ordering_tip(&self) -> Option<(u64, u64)> {
@@ -238,7 +263,8 @@ impl DeliveryPublicReader {
     }
 
     pub fn plan_resume_position(&self, public: &Public) -> M1Result<(ReplayStatus, Option<ReplayState>)> {
-        public.next_resume_position(self.replay(), &self.espresso, &self.l1)
+        let dep = NamedDep { underlying:public.setup.dep(), withheld:&self.withheld_dep };
+        public.next_resume_position(self.replay(), &self.espresso, &self.l1, &dep)
     }
 
     pub fn commit_resume_position(&mut self, next: ReplayState) {
@@ -916,7 +942,12 @@ impl Public {
         l1: &dyn L1ControlReader,
         through: &ReplayPosition,
     ) -> M1Result<ReplayResult> {
-        let replay = self.with_replay_inputs(reader, l1, |reads, services|
+        self.advance_reader_with_dep(state, reader, l1, self.setup.dep(), through)
+    }
+
+    fn advance_reader_with_dep(&self, state:&ReplayState, reader:&ReaderState, l1:&dyn L1ControlReader,
+        dep:&dyn DepProvider, through:&ReplayPosition) -> M1Result<ReplayResult> {
+        let replay = self.with_replay_inputs(reader, l1, dep, |reads, services|
             Ok(gfr::advance_global(state, reads, services, Some(through))))?;
         if let ReplayStatus::Reject(error @ gfr::GfrError::ReplayCapacity { .. }) = &replay.status {
             return Err(Box::new(error.clone()));
@@ -928,6 +959,7 @@ impl Public {
         &self,
         reader: &ReaderState,
         l1: &dyn L1ControlReader,
+        dep: &dyn DepProvider,
         use_inputs: impl FnOnce(&ReplayReads<'_>, &ReplayServices<'_>) -> M1Result<T>,
     ) -> M1Result<T> {
         let metadata = RegionalMetadata::new(&self.inputs.config, l1)?;
@@ -937,7 +969,7 @@ impl Public {
                 config: &self.inputs.config,
                 plan: &self.finality.0,
                 metadata: &metadata,
-                dep: self.setup.dep(),
+                dep,
                 finality: Some(VerifierBinding {
                     verifier: &self.finality,
                     basis: &self.finality,
@@ -1052,12 +1084,12 @@ impl Public {
     }
 
     pub fn plan_resume_position(&self) -> M1Result<(ReplayStatus, Option<ReplayState>)> {
-        self.next_resume_position(&self.replay, &self.reader, self.public_l1())
+        self.next_resume_position(&self.replay, &self.reader, self.public_l1(), self.setup.dep())
     }
 
     /// Plan a single transaction without moving the reader's public prefix.
     fn next_resume_position(
-        &self, replay: &ReplayState, reader: &ReaderState, l1: &dyn L1ControlReader,
+        &self, replay: &ReplayState, reader: &ReaderState, l1: &dyn L1ControlReader, dep:&dyn DepProvider,
     ) -> M1Result<(ReplayStatus, Option<ReplayState>)> {
         let Some((q, theta)) = reader.tip() else {
             return Ok((ReplayStatus::Ready, None));
@@ -1065,13 +1097,13 @@ impl Public {
         let bound = ReplayPosition {
             key_us: theta.0, kind: ReplayKind::Espresso, index: ReplayIndex::Espresso(q),
         };
-        let pending = self.advance_reader(replay, reader, l1, &bound)?;
+        let pending = self.advance_reader_with_dep(replay, reader, l1, dep, &bound)?;
         check(matches!(pending.status, ReplayStatus::Ready | ReplayStatus::Wait { .. }),
             format!("RESUME public replay failed: {:?}", pending.status))?;
         let Some(first) = pending.added_records.first() else {
             return Ok((pending.status, None));
         };
-        let next = self.advance_reader(replay, reader, l1, &first.position)?;
+        let next = self.advance_reader_with_dep(replay, reader, l1, dep, &first.position)?;
         check(next.status == ReplayStatus::Ready && next.added_records.as_slice() == [first.clone()]
             && next.state.public_state().pc.as_ref() == Some(&first.position),
             "RESUME public reader missed its first committed position")?;

@@ -479,7 +479,7 @@ use super::resume_suite::{
     api::{Delivery as ResumeDelivery, DeliveryInput as ResumeDeliveryInput, DownstreamOutput, EventRecord, FaultReceipt, FaultStatus, FileRef as ResumeFileRef, GChange, GCommit, GovernanceOutput, L1Enqueue, L1Stage, L1Transaction, PublisherStage, ReaderId as ResumeReader, RegionalResult as ResumeRegional, UpstreamInput, UpstreamOutput},
     capture::Termination as CaptureTermination,
     config::{FaultBatch as ResumeFaultBatch, FaultOperation as ResumeFaultOperation, ReaderStream as ResumeReaderStream, ServiceRole as ResumeService, Trigger as ResumeTrigger},
-    downstream::live::{BatchFeedback, BatchService, DaRequest},
+    downstream::live::{BatchFeedback, BatchService, DaFetch, DaRequest},
     live_governance::{DriverReceipt, LiveConfig, LiveGovernance, SignerInput},
     runtime::{BATCHER_L1_READER, DELIVERY_READERS, UpstreamRun, UpstreamRuntime, l1_reader_name},
     runtime_capture::RuntimeCapture,
@@ -497,6 +497,8 @@ enum Event {
     ResumeSecondaryL1(u64),
     ResumeFreeze,
     ResumeReleaseReader(u64),
+    ResumeReleaseDep(T14Delivery),
+    ResumeReleaseDa(DirectedDa),
     ResumeDrainFinality(u64),
     ResumeReopenGfrB,
     ResumeRedeliverGfrBCut,
@@ -786,6 +788,20 @@ struct LiveBoundary {
     finalized_l1: BTreeMap<u64, (Hash32, ResumeFileRef, u64)>,
     held_reader_inputs: BTreeMap<u64, Vec<(ResumeDelivery, HeldGfrB)>>,
     recorded_reader_hold: bool,
+    material_phase: Option<boundary::MaterialPhase>,
+    gate_da: bool,
+}
+
+struct T14Delivery {
+    object: boundary::ReaderObject,
+    reference: ResumeFileRef,
+    origin: ResumeDelivery,
+}
+
+struct DirectedDa {
+    request: DaRequest,
+    body: ResumeFileRef,
+    origin: ResumeDelivery,
 }
 
 struct BoundaryControl {
@@ -865,9 +881,14 @@ impl LiveBoundary {
             "B1-cut-reader-delay" => Some(GfrBStream::Cut),
             _ => None,
         };
+        let material_phase = match input.scenario.case_id.as_str() {
+            "B1-t14-fill-wait" => Some(boundary::MaterialPhase::Fill),
+            "B1-t14-first-child-wait" => Some(boundary::MaterialPhase::FirstChild),
+            _ => None,
+        };
         Ok(Some(Self { selector, receipt_stream, controls: BTreeMap::new(), held_tx: None, batch_sources,
             gfr_b_stream, finalized_l1: BTreeMap::new(), held_reader_inputs: BTreeMap::new(),
-            recorded_reader_hold: false }))
+            recorded_reader_hold: false, material_phase, gate_da:input.scenario.case_id == "DA-reader-wait" }))
     }
 
     fn write_receipts(&mut self, receipts: &[boundary::Receipt]) -> M1Result<()> {
@@ -3213,7 +3234,8 @@ impl Hub<'_> {
                     _ => None,
                 };
                 let observe = reader == ResumeReader::GfrB
-                    && live.boundary.as_ref().is_some_and(|boundary| boundary.gfr_b_stream.is_some())
+                    && live.boundary.as_ref().is_some_and(|boundary| boundary.gfr_b_stream.is_some()
+                        || boundary.material_phase.is_some())
                     && waiting.as_ref().is_some_and(|wait| {
                         actor.wait.as_ref().is_none_or(|prior| prior.next_gfr_position != wait.next_gfr_position
                             || prior.l1_position != wait.l1_position || prior.missing != wait.missing)
@@ -3237,6 +3259,9 @@ impl Hub<'_> {
             let actor = self.live.as_mut().expect("live committee").readers.get_mut(&reader).expect("named replay");
             actor.public.commit_resume_position(next);
             actor.latest_record = Some(archive.clone());
+            if reader == ResumeReader::GfrB && let Some(basis) = record.resume_material() {
+                self.resume_t14_after_apply(basis.position, &archive)?;
+            }
             if reader == ResumeReader::GfrB && record.record().position.kind == ReplayKind::Resume
                 && self.resume_gfr_b_restart_point(&record.record().position, &archive)? {
                 return Ok(());
@@ -3566,8 +3591,42 @@ impl Hub<'_> {
     }
 
     fn resume_da_at(&mut self, request: DaRequest, at: ResumeDelivery) -> M1Result<()> {
-        let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
-            .expect("batch relay").live.da(at, &request)?;
+        let directed = self.live.as_ref().and_then(|live| live.boundary.as_ref()).is_some_and(|boundary| boundary.gate_da);
+        let relay = &mut self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut().expect("batch relay").live;
+        let outputs = if directed {
+            match relay.fetch_da(at, &request)? {
+                DaFetch::Ready(body) => return self.resume_route_da(DirectedDa {request,body,origin:at}, at, false),
+                DaFetch::Wait(outputs) => outputs,
+            }
+        } else {
+            relay.da(at, &request)?
+        };
+        self.resume_da_outputs(&request, at, outputs)
+    }
+
+    fn resume_route_da(&mut self, original: DirectedDa, at: ResumeDelivery, redelivery: bool) -> M1Result<()> {
+        let request = &original.request;
+        let decision = self.live.as_mut().expect("live").boundary.as_mut().expect("DA boundary")
+            .observe(at, boundary::Observation::ReaderOffer {
+                origin:original.origin,reader:request.reader,
+                object:boundary::ReaderObject::Da {commitment:request.commitment},raw_ref:&original.body,
+            })?;
+        match decision.route {
+            boundary::Route::HoldUntilTick {tick_us} => {
+                check(!redelivery && tick_us > self.now.tick, "DA hold did not advance time")?;
+                self.schedule(tick_us, Event::ResumeReleaseDa(original))
+            }
+            boundary::Route::Pass => {
+                let outputs = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+                    .live.deliver_da(at, request, original.body)?;
+                self.resume_da_outputs(request,at,outputs)
+            }
+            _ => Err(problem("DA reader boundary requires a virtual tick")),
+        }
+    }
+
+    fn resume_da_outputs(&mut self, request: &DaRequest, at: ResumeDelivery, outputs: Vec<DownstreamOutput>)
+        -> M1Result<()> {
         for item in &outputs {
             if self.capture.is_some() && let DownstreamOutput::Evidence(reference) = item
                 && reference.path.starts_with("rs03/live-da-delivery/") {
@@ -3578,7 +3637,7 @@ impl Hub<'_> {
                     x05.record_d_b(reader_recovery::InputKind::Da, at, reference.clone());
                 }
                 self.capture_resume_event(at, "da", resume_capture_reader(request.reader), "d_da", raw.clone(), None, None)?;
-                self.resume_d_b_after_first_batch(&request, at, raw, reference.clone())?;
+                self.resume_d_b_after_first_batch(request, at, raw, reference.clone())?;
             }
         }
         self.resume_batch_outputs(outputs)
@@ -5055,8 +5114,12 @@ impl Hub<'_> {
             let at = self.resume_delivery()?;
             let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("boundary");
             boundary.observe(at, boundary::Observation::ResumeFinalized { pair: &pair, activation_us })?;
-            check(boundary.controls.insert(pair.resume_recorded, BoundaryControl { pair, activation_us }).is_none(),
+            let resume = pair.resume_recorded;
+            check(boundary.controls.insert(resume, BoundaryControl { pair, activation_us }).is_none(),
                 "duplicate boundary finalized position")?;
+            if boundary.material_phase == Some(boundary::MaterialPhase::Fill) {
+                self.resume_offer_t14_dep(resume, boundary::MaterialPhase::Fill)?;
+            }
         }
         for accepted in block.accepted() {
             let wire = accepted.submission();
@@ -5073,6 +5136,64 @@ impl Hub<'_> {
                 .observe(at, boundary::Observation::BatchAccepted { batch: &batch })?;
         }
         Ok(())
+    }
+
+    fn resume_t14_after_apply(&mut self, resume: L1Position, application: &ResumeFileRef) -> M1Result<()> {
+        let Some(boundary) = self.live.as_ref().and_then(|live| live.boundary.as_ref()) else { return Ok(()); };
+        if boundary.material_phase != Some(boundary::MaterialPhase::FirstChild) { return Ok(()); }
+        let pair = boundary.controls.get(&resume).ok_or_else(|| problem("T14 GFR B application lacks its finalized pair"))?.pair.clone();
+        let at = self.resume_delivery()?;
+        self.live.as_mut().expect("live").boundary.as_mut().expect("boundary")
+            .observe(at, boundary::Observation::ReaderResumeApplied {
+                reader:ResumeReader::GfrB, pair:&pair, application_ref:application,
+            })?;
+        self.resume_offer_t14_dep(resume, boundary::MaterialPhase::FirstChild)
+    }
+
+    fn resume_offer_t14_dep(&mut self, resume: L1Position, phase: boundary::MaterialPhase) -> M1Result<()> {
+        let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("T14 boundary");
+        let pair = &boundary.controls.get(&resume).ok_or_else(|| problem("T14 DEP offer lacks the actual control"))?.pair;
+        let height = pair.target_height.checked_add(u64::from(phase == boundary::MaterialPhase::FirstChild))
+            .ok_or_else(|| problem("T14 actual DEP height overflow"))?;
+        let object = boundary::ReaderObject::ResumeDependency {
+            position:resume,tx_hash:pair.tx_hash,height,phase,
+        };
+        let dep = &self.public.inputs.dep;
+        let index = height.checked_sub(dep.first_height).and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| problem("T14 height precedes the bound DEP material"))?;
+        let row = dep.rows.get(index).ok_or_else(|| problem("T14 height is outside the bound DEP material"))?;
+        let encoded = row.iter().map(|credit| credit.encode_raw()).collect::<Vec<_>>();
+        let reference = self.resume_raw(&json!({
+            "source_ref":self.upstream.as_ref().expect("RESUME").input.profile.materials.dep,
+            "reader":ResumeReader::GfrB,"height":height,"credits":encoded,"position":resume,"phase":phase,
+        }))?;
+        let origin = self.resume_delivery()?;
+        self.resume_route_t14_dep(T14Delivery { object, reference, origin }, origin, false)
+    }
+
+    fn resume_route_t14_dep(&mut self, original: T14Delivery, at: ResumeDelivery, redelivery: bool) -> M1Result<()> {
+        let boundary::ReaderObject::ResumeDependency { height, .. } = original.object else {
+            return Err(problem("T14 delivery is not a positioned DEP row"));
+        };
+        let decision = self.live.as_mut().expect("live").boundary.as_mut().expect("T14 boundary")
+            .observe(at, boundary::Observation::ReaderOffer {
+                origin:original.origin, reader:ResumeReader::GfrB, object:original.object, raw_ref:&original.reference,
+            })?;
+        let actor = &mut self.live.as_mut().expect("live").readers.get_mut(&ResumeReader::GfrB).expect("GFR B").public;
+        match decision.route {
+            boundary::Route::HoldUntilTick { tick_us } => {
+                check(!redelivery && tick_us > self.now.tick, "T14 DEP hold did not advance time")?;
+                actor.withhold_dep(height, true);
+                self.schedule(tick_us, Event::ResumeReleaseDep(original))
+            }
+            boundary::Route::Pass => {
+                actor.withhold_dep(height, false);
+                self.capture_resume_event(at,"dep","gfr_b","dep_delivery",original.reference,None,None)?;
+                if redelivery { self.resume_follower_replay(ResumeReader::GfrB)?; }
+                Ok(())
+            }
+            _ => Err(problem("T14 DEP release requires a virtual tick")),
+        }
     }
 
     fn resume_gfr_b_l1(&mut self, slot: u64) -> M1Result<()> {
@@ -5649,6 +5770,14 @@ impl Hub<'_> {
                 Event::ResumeDa(request) => self.resume_da(request)?,
                 Event::ResumeSecondaryL1(slot) => self.resume_gfr_b_l1(slot)?,
                 Event::ResumeReleaseReader(tick) => self.resume_release_gfr_b(tick)?,
+                Event::ResumeReleaseDep(original) => {
+                    let at = ResumeDelivery {delivered_tick_us:self.now.tick,causal_wave:self.now.wave,..original.origin};
+                    self.resume_route_t14_dep(original, at, true)?;
+                }
+                Event::ResumeReleaseDa(original) => {
+                    let at = ResumeDelivery {delivered_tick_us:self.now.tick,causal_wave:self.now.wave,..original.origin};
+                    self.resume_route_da(original,at,true)?;
+                }
                 Event::ResumeFreeze => {
                     if self.events.first_key_value().is_some_and(|(key, _)| key.tick == self.now.tick) {
                         self.schedule(self.now.tick, Event::ResumeFreeze)?;

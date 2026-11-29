@@ -80,6 +80,11 @@ pub struct DaRequest {
     pub source_ref: FileRef,
 }
 
+pub enum DaFetch {
+    Ready(FileRef),
+    Wait(Vec<DownstreamOutput>),
+}
+
 /// Original named inputs and the executed first child at the X05 batch boundary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FirstRecoveredBatch {
@@ -491,22 +496,30 @@ impl LiveDelivery {
 
     /// Acquire the DA body at this scheduled delivery. Withhold by leaving this event pending.
     pub fn da(&mut self, at: Delivery, request: &DaRequest) -> PortResult<Outputs> {
+        match self.fetch_da(at, request)? {
+            DaFetch::Ready(body_ref) => self.deliver_da(at, request, body_ref),
+            DaFetch::Wait(outputs) => Ok(outputs),
+        }
+    }
+
+    /// Fetch and persist the real service result before the Hub releases it to the named reader.
+    pub fn fetch_da(&mut self, at: Delivery, request: &DaRequest) -> PortResult<DaFetch> {
         validate_delivery(at)?;
         self.check_da(request)?;
         if self.reader_recovering(request.reader) {
-            return Ok(vec![wait(
+            return Ok(DaFetch::Wait(vec![wait(
                 request.reader,
                 None,
                 Some(request.position),
                 "named_d_recovery_in_progress".into(),
-            )]);
+            )]));
         }
         match self.port.retrieve_da(at, request.commitment) {
             Ok(object) => {
                 let body_ref = self
                     .store
                     .record_bytes("live-da-body", "bin", object.payload())?;
-                self.deliver_da(at, request, body_ref)
+                Ok(DaFetch::Ready(body_ref))
             }
             Err(error) => match error.downcast::<ReadError>() {
                 Ok(error) => match *error {
@@ -517,7 +530,7 @@ impl LiveDelivery {
                                 "delivery":at,"request":request,"reason":reason,
                             }),
                         )?;
-                        Ok(vec![
+                        Ok(DaFetch::Wait(vec![
                             DownstreamOutput::Evidence(reference),
                             wait(
                                 request.reader,
@@ -525,7 +538,7 @@ impl LiveDelivery {
                                 Some(request.position),
                                 format!("accepted_da_missing:{:?}", request.commitment),
                             ),
-                        ])
+                        ]))
                     }
                     other => Err(other.into()),
                 },
