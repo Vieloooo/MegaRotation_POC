@@ -161,6 +161,7 @@ struct Signer {
     probe_floors: [Option<u64>; 3],
     anchor: [Option<(AnchorPath, FileRef)>; 3],
     anchor_produced: BTreeMap<String, String>,
+    anchor_basis: Option<(u64, FileRef)>,
     last_receipt: u64,
     observations: BTreeMap<u64, (u64, u64, Option<FileRef>)>,
     received: BTreeMap<u64, (u64, u64, Hash32)>,
@@ -918,6 +919,7 @@ impl<'a> LiveGovernance<'a> {
         reader.pending_receipts.clear();
         reader.needs_observation = false;
         reader.anchor_expiry = anchor_expiry;
+        reader.anchor_basis = Some((state.branch, g_source));
         Ok(outputs)
     }
 
@@ -1154,6 +1156,7 @@ impl Signer {
             probe_floors: [None; 3],
             anchor: [None, None, None],
             anchor_produced: BTreeMap::new(),
+            anchor_basis: None,
             last_receipt: 0,
             observations: BTreeMap::new(),
             received: BTreeMap::new(),

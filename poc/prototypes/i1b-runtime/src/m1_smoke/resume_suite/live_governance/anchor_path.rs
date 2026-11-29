@@ -40,6 +40,7 @@ struct Snapshot {
     reader: ReaderId,
     region: RegionId,
     branch: u64,
+    gfr_ref: FileRef,
     l1: L1Tip,
     tip: Tip,
     issued: Delivery,
@@ -123,7 +124,7 @@ pub(crate) fn retrieve_at_region(
             && grant.produced_tick_us <= grant.delivered_tick_us,
         "regional work is outside its actual delivery interval",
     )?;
-    if grant.delivered_tick_us - snapshot.issued.delivered_tick_us > READY_US {
+    if !timely(snapshot.issued.delivered_tick_us, grant.delivered_tick_us) {
         return Ok(None);
     }
     let Some(raw_request) = delivered(bytes, &request.reference)? else {
@@ -236,6 +237,12 @@ impl LiveGovernance<'_> {
         let id = signer_id(reader)?;
         let slot = &self.readers[id];
         check_time(slot, at)?;
+        let Some((observed_branch, gfr_ref)) = &slot.anchor_basis else {
+            return Ok(None);
+        };
+        if *observed_branch != branch {
+            return Ok(None);
+        }
         let Some((l1, tip)) = slot.delivery.as_ref().and_then(current_tip) else {
             return Ok(None);
         };
@@ -278,6 +285,10 @@ impl LiveGovernance<'_> {
             let Some(reference) = named_da_delivery else {
                 return Ok(None);
             };
+            check(
+                reference.path == format!("rs03/live-da-delivery/{}.json", reference.sha256),
+                "anchor DA input is not an original RS03 delivery artifact",
+            )?;
             let mut link: NamedDa = match reference_bytes(&host.root, reference) {
                 Ok(raw) => serde_json::from_slice(&raw)?,
                 Err(_) => return Ok(None),
@@ -305,6 +316,7 @@ impl LiveGovernance<'_> {
             reader,
             region,
             branch,
+            gfr_ref: gfr_ref.clone(),
             l1: l1.clone(),
             tip,
             issued: at,
@@ -335,9 +347,17 @@ impl LiveGovernance<'_> {
                 && snapshot.config_hash == self.config_hash
                 && work.request_ref == request.reference
                 && work.member.region() == snapshot.region
-                && work.grant.delivered_tick_us <= at.delivered_tick_us,
+                && work.grant.delivered_tick_us <= at.produced_tick_us,
             "committed regional work does not belong to this anchor request",
         )?;
+        if !timely(snapshot.issued.delivered_tick_us, at.delivered_tick_us)
+            || slot
+                .anchor_basis
+                .as_ref()
+                .is_none_or(|(branch, _)| *branch != snapshot.branch)
+        {
+            return Ok(None);
+        }
         let host = self.host.borrow();
         check(
             reference_bytes(&host.root, &request.reference)? == serde_json::to_vec(snapshot)?
@@ -362,6 +382,7 @@ impl LiveGovernance<'_> {
             "anchor-ready",
             &json!({
                 "kind": "anchor_path_ready", "issued": snapshot.issued, "committed": at,
+                "elapsed_through_commit_us": at.delivered_tick_us - snapshot.issued.delivered_tick_us,
                 "request_ref": request.reference, "region_work_ref": committed_reply_ref,
                 "probe_ref": report_ref, "probe_close_tick_us": close, "member": work.member,
                 "native_hash": work.native_hash, "checked_root": work.checked_root,
@@ -394,6 +415,13 @@ impl LiveGovernance<'_> {
         let id = signer_id(reader)?;
         let slot = &self.readers[id];
         check_time(slot, at)?;
+        if slot
+            .anchor_basis
+            .as_ref()
+            .is_none_or(|(current, _)| *current != branch)
+        {
+            return Ok(None);
+        }
         let l1 = slot
             .delivery
             .as_ref()
@@ -494,6 +522,12 @@ fn corroborating_probe(
         .then_some(round.close_us))
 }
 
+fn timely(issued: u64, completed: u64) -> bool {
+    completed
+        .checked_sub(issued)
+        .is_some_and(|elapsed| elapsed <= READY_US)
+}
+
 fn validity(now: u64, complete: u64, probe_close: u64) -> Option<u64> {
     if now < complete || now < probe_close {
         return None;
@@ -577,6 +611,7 @@ mod tests {
             reader: ReaderId::Signer0,
             region: RegionId::new(2).unwrap(),
             branch: 0,
+            gfr_ref: service.save("named-gfr", &json!("fixture replay")),
             l1,
             tip: Tip {
                 height: 2,
@@ -653,6 +688,11 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(timely(request.snapshot.issued.delivered_tick_us, at_limit));
+        assert!(!timely(
+            request.snapshot.issued.delivered_tick_us,
+            at_limit + 1
+        ));
         let valid_until = 60_000_000 + ONLINE_AGE_US + 1;
         assert_eq!(
             validity(valid_until - 1, 60_010_000, 60_000_000),
