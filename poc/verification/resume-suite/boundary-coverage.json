@@ -2354,6 +2354,868 @@
         },
         "failed_targets": {}
       }
+    },
+    "rs02-governance-0ede0cc-t02": {
+      "producer_commit": "0ede0cc612304e068a571adc2fe8855657a943bc",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundaries-result.json",
+          "sha256": "92b08d42e168a17f4ec9639d23d03c7b754ccfae3e5e7dfe1592cfd8ca7b8093"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust-tests.log",
+          "sha256": "b39fcf019bc411ea762d15861b94dd9035b5b64f073cf76203cab68308ea7f82"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-equal/rs02-assertions.json",
+          "sha256": "e10d9aea78a3f2ed489794d689e4b4061f4d587f07c2403961df58b853973860"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-equal/rs04-governance/4fccab33826d2fa9939687ffd4d059d331d4f656264adb40bee24e3e43930dfd.json",
+          "sha256": "4fccab33826d2fa9939687ffd4d059d331d4f656264adb40bee24e3e43930dfd"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-equal/rs04-governance/checkpoint.json",
+          "sha256": "b9fdd3a2549df5e63551f11c394ac7769dcd6e2c37cfad4e9d37a9d0e8ef6cbc"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-lag/rs02-assertions.json",
+          "sha256": "ea4ec43d8a826f080bd32f52777f0b059f68a8a5886768d1ca2518e722500fdf"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-lag/rs04-governance/473c4ccddd0637873ad4896eb1cf4122c6eb34ad4957aa704563b0a9f55402cc.json",
+          "sha256": "473c4ccddd0637873ad4896eb1cf4122c6eb34ad4957aa704563b0a9f55402cc"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-lag/rs04-governance/checkpoint.json",
+          "sha256": "4ca6ddb6db0f60bb2268ad57a6ed6cbb465e56b8f1f56711f43888c5b6432ed3"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-one-over/rs02-assertions.json",
+          "sha256": "9acfe7729143612d42b3aa356d9a05dbde0d5b51949aeb1ada3ce0878e2d18f2"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-one-over/rs04-governance/6f3ae84b025de1532e0d97b210e42b395bae7d158269463d6aa73c9ae36df6c3.json",
+          "sha256": "6f3ae84b025de1532e0d97b210e42b395bae7d158269463d6aa73c9ae36df6c3"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t02-one-over/rs04-governance/checkpoint.json",
+          "sha256": "05930561938b4b952c6de519c6b2f62acfbda68d6fe13385df6d03a46e4946d9"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-independent.qLpAeI/check_reducer.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-reducer.json",
+        "sha256": "952d5a1d86da469aae76e6d902c8421361a666cca951af94f712303a41ff89d1"
+      },
+      "observed": "D 落后或等于 HALT 高度均无恢复理由；恰好高一块后才具备 HALTED_D_ADVANCED。"
+    },
+    "rs02-governance-0ede0cc-t03": {
+      "producer_commit": "0ede0cc612304e068a571adc2fe8855657a943bc",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundaries-result.json",
+          "sha256": "92b08d42e168a17f4ec9639d23d03c7b754ccfae3e5e7dfe1592cfd8ca7b8093"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust-tests.log",
+          "sha256": "b39fcf019bc411ea762d15861b94dd9035b5b64f073cf76203cab68308ea7f82"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-lease-end-s0/rs04-governance/e9649aeb326223bcc4a25995c6babccc93cae5ed40ab5d18366286b6777fe259.json",
+          "sha256": "e9649aeb326223bcc4a25995c6babccc93cae5ed40ab5d18366286b6777fe259"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-lease-end-s0/rs04-governance/checkpoint.json",
+          "sha256": "ffbc35fc6af427a87aefd853265f5438854140b11c666835410c32a6365d2d16"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-lease-end-s1/rs04-governance/c96a742446ecd9e1fe8fdd29ec69b1a1577446765588c3254b111853d2c814c6.json",
+          "sha256": "c96a742446ecd9e1fe8fdd29ec69b1a1577446765588c3254b111853d2c814c6"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-lease-end-s1/rs04-governance/checkpoint.json",
+          "sha256": "672863573547e648758681a9f4913ded40909990c4e81f6c029fe8ac5893701f"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-lease-end-s2/rs04-governance/35b86abf906f598fca53961fa130626b894e74c6b6b6a11b0709b155dc23f4a2.json",
+          "sha256": "35b86abf906f598fca53961fa130626b894e74c6b6b6a11b0709b155dc23f4a2"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-lease-end-s2/rs04-governance/checkpoint.json",
+          "sha256": "ee869d333efba61360cfd4a755ae0267c4c5796ee93ac615dfcd7712424a2c49"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-negative-local-age-s0/rs04-governance/8dd4c522f8c069ca0b20478d73194182263e9800b4b399717fdc413ad945c92c.json",
+          "sha256": "8dd4c522f8c069ca0b20478d73194182263e9800b4b399717fdc413ad945c92c"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-negative-local-age-s0/rs04-governance/checkpoint.json",
+          "sha256": "b6ac237e377f2fffbd628982517d11c4a0e756b1046e25b3ef3e9bfeb0dbc7b3"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-negative-local-age-s1/rs04-governance/987fe5418274215de646d6bcd8396bd38b08ebbd7128db39aed5be22869b86b8.json",
+          "sha256": "987fe5418274215de646d6bcd8396bd38b08ebbd7128db39aed5be22869b86b8"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-negative-local-age-s1/rs04-governance/checkpoint.json",
+          "sha256": "4f04199a4e54d81eb978769340c18c5427c46b336c39ad9fdb9102e791d5d140"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-negative-local-age-s2/rs04-governance/8e39e1a1098de5a9f570be773bcc1954e446c17395da10d2c4ce7a30fee7f7b3.json",
+          "sha256": "8e39e1a1098de5a9f570be773bcc1954e446c17395da10d2c4ce7a30fee7f7b3"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-negative-local-age-s2/rs04-governance/checkpoint.json",
+          "sha256": "2a1c553d7e3d845fd434f03437b85461419b0f399150a427e0133f7d5aa4c9df"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-one-second-plus-one-s0/rs04-governance/4422da8c1df029039171b0851a47790929543bad7c978bce518c844e93679027.json",
+          "sha256": "4422da8c1df029039171b0851a47790929543bad7c978bce518c844e93679027"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-one-second-plus-one-s0/rs04-governance/checkpoint.json",
+          "sha256": "6e8e1719c120ee3ab32115e964b1d76c3a3b739b8c5041c230800fa8e9988f58"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-one-second-plus-one-s1/rs04-governance/e11357d31c51c57675ad0c6abb57be4729105d872aed5f14ed6b744d805d07c8.json",
+          "sha256": "e11357d31c51c57675ad0c6abb57be4729105d872aed5f14ed6b744d805d07c8"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-one-second-plus-one-s1/rs04-governance/checkpoint.json",
+          "sha256": "a90fbfba94064c9718bb7d7e5a58f5b54a41cced908e1f32d47a587e665a45dd"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-one-second-plus-one-s2/rs04-governance/a48b2ce8c503edb1dc6a461f214efd56333ba8d90872af6c93a90d1221b9883e.json",
+          "sha256": "a48b2ce8c503edb1dc6a461f214efd56333ba8d90872af6c93a90d1221b9883e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t03-one-second-plus-one-s2/rs04-governance/checkpoint.json",
+          "sha256": "39c451c563b3ad1980d847ba07174a9f4a5644a977022dcacdb22bf27033b644"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-independent.qLpAeI/check_reducer.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-reducer.json",
+        "sha256": "952d5a1d86da469aae76e6d902c8421361a666cca951af94f712303a41ff89d1"
+      },
+      "observed": "三名成员逐人核对 lease 等号失效、负本地年龄和含不确定度的 1,000,001µs WAIT；与旧实际 0/1s 边界原件合并。"
+    },
+    "rs02-governance-0ede0cc-t04": {
+      "producer_commit": "0ede0cc612304e068a571adc2fe8855657a943bc",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundaries-result.json",
+          "sha256": "92b08d42e168a17f4ec9639d23d03c7b754ccfae3e5e7dfe1592cfd8ca7b8093"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust-tests.log",
+          "sha256": "b39fcf019bc411ea762d15861b94dd9035b5b64f073cf76203cab68308ea7f82"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-height-overflow/rs04-governance/7bab451a045a4832d80a9e625c1fadfdff3f64d5732fcdf967baf5208a7bff39.json",
+          "sha256": "7bab451a045a4832d80a9e625c1fadfdff3f64d5732fcdf967baf5208a7bff39"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-height-overflow/rs04-governance/checkpoint.json",
+          "sha256": "dd01f44d7ff0628ddc6dfab4109cfd48fd0ad027fa1041372d397e7b1868eb6e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-inclusive-time/rs04-governance/20c052f34b2fd5738868ae40f68dbfa33dfa0fa5fdf2a4d6107e79bf17864b7e.json",
+          "sha256": "20c052f34b2fd5738868ae40f68dbfa33dfa0fa5fdf2a4d6107e79bf17864b7e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-inclusive-time/rs04-governance/checkpoint.json",
+          "sha256": "1925a742cac353885a4738ec13d2e93aaac8d4ee8875a8389d880bcbdcfb6d11"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-no-candidate/rs04-governance/69296d03df5531cdf8c38d909606f31fa40b2343e35d4f3181b857a698e2ddca.json",
+          "sha256": "69296d03df5531cdf8c38d909606f31fa40b2343e35d4f3181b857a698e2ddca"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-no-candidate/rs04-governance/checkpoint.json",
+          "sha256": "0e5946b475e6c726141bde35e40f4bb38053dbab4b8b0d0671d9e0d6a694c012"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-off-slot/rs04-governance/7732d09fdfd58fe013f2856bb54ccac6ab69b8eaad25fe677b5c2d28ab2f01fe.json",
+          "sha256": "7732d09fdfd58fe013f2856bb54ccac6ab69b8eaad25fe677b5c2d28ab2f01fe"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-off-slot/rs04-governance/checkpoint.json",
+          "sha256": "2954d0b077e1e8961e90e0be197685b59a7076c90127b845ea9a272751852f40"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-request-guard/rs02-request-guard.json",
+          "sha256": "be8d2c074f04ef043735e31e80b8ed4bbd32a7b6908cb92753e5287a369883a9"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-request-guard/rs04-governance/checkpoint.json",
+          "sha256": "76b6edcab95f1b0ef813e6ae80ab5bac22095b90d97adf71f72bb62905f672fd"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-reversed/rs04-governance/bccb692cca027e368994329c8fb78dd362ce9f5314444917dd6e567a4b4913c6.json",
+          "sha256": "bccb692cca027e368994329c8fb78dd362ce9f5314444917dd6e567a4b4913c6"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-reversed/rs04-governance/checkpoint.json",
+          "sha256": "e4695f93746c8b75b4b22b95633360ffbd81f6769025dd0228d63ab8ca00fbef"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-strict-h-guard/rs04-governance/5271dba3f7ac12831e46be0c29b102bef4249c6bfa5b4c621886ea5d472a5700.json",
+          "sha256": "5271dba3f7ac12831e46be0c29b102bef4249c6bfa5b4c621886ea5d472a5700"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-strict-h-guard/rs04-governance/checkpoint.json",
+          "sha256": "cb90f138991e9a4588f7175a67c60e211e715b0970ef12f1bbcc1f0f4689ab57"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-time-overflow/rs04-governance/b66cc76d3dffd303d087b0b58b6076a125570f4838b5180a2882ea378de967ef.json",
+          "sha256": "b66cc76d3dffd303d087b0b58b6076a125570f4838b5180a2882ea378de967ef"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-time-overflow/rs04-governance/checkpoint.json",
+          "sha256": "74b456f14d73218868a5810a9e36a8d46f2421574c6c06552fdc6a4b9e39fb52"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-ttl-equal/rs04-governance/ad9344a403e0316aa9365fbe9a564c187d1b262adc7265f35e1bb83c4c7a0945.json",
+          "sha256": "ad9344a403e0316aa9365fbe9a564c187d1b262adc7265f35e1bb83c4c7a0945"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-ttl-equal/rs04-governance/checkpoint.json",
+          "sha256": "60b7fdc8d57a1020a3a6d5f74c19e3d3701491ca74a54f18f0c45dc083b97c2b"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-ttl-plus-one/rs04-governance/49a2208be8586427c55cb979b1bfd131bee88c8eeb4e9c9e52e32c1f32257478.json",
+          "sha256": "49a2208be8586427c55cb979b1bfd131bee88c8eeb4e9c9e52e32c1f32257478"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t04-ttl-plus-one/rs04-governance/checkpoint.json",
+          "sha256": "fd80d74d4af252d74dc5c6cc285c7ea1f59531c8bc7b1ebe335bb540caabb0d2"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-independent.qLpAeI/check_reducer.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-reducer.json",
+        "sha256": "952d5a1d86da469aae76e6d902c8421361a666cca951af94f712303a41ff89d1"
+      },
+      "observed": "使用认证的四个不同回复复算 TTL 2,300,000µs 等号与 +1；无候选、逆序和溢出拒绝；[64,66] 的 h68 等号成立而 H_guard=68 拒绝。"
+    },
+    "rs02-governance-0ede0cc-t05": {
+      "producer_commit": "0ede0cc612304e068a571adc2fe8855657a943bc",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundaries-result.json",
+          "sha256": "92b08d42e168a17f4ec9639d23d03c7b754ccfae3e5e7dfe1592cfd8ca7b8093"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust-tests.log",
+          "sha256": "b39fcf019bc411ea762d15861b94dd9035b5b64f073cf76203cab68308ea7f82"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t05-candidate-change/rs02-assertions.json",
+          "sha256": "a86d5b7c304354c6a99e410e2e96371130db6021e88e4fce1df57b07977c48e9"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t05-candidate-change/rs04-governance/checkpoint.json",
+          "sha256": "7247af7843d226e196f7523820e450a52cec09a1c59c298a57e8bbb33a01e574"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t05-watermark/rs02-assertions.json",
+          "sha256": "f5687e023fbbc5c5b2a14e2b9ad4d48dccda98ab5ee5199b0708f7271e1c7809"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-t05-watermark/rs04-governance/checkpoint.json",
+          "sha256": "94ba7bf170372b031fee9da47a4c6a52c0cd68bc0dcd710191d67746430c5715"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-independent.qLpAeI/check_reducer.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-reducer.json",
+        "sha256": "952d5a1d86da469aae76e6d902c8421361a666cca951af94f712303a41ff89d1"
+      },
+      "observed": "同一请求两签后，水位失鲜或 R2→R1 更换导致 SEND_GUARD_LOST；保留原签名且无发送，恢复后 r2/seq2 原始签署与 nonce1 释放。后继 b33 回馈为组件夹具。"
+    },
+    "rs02-governance-0ede0cc-x04": {
+      "producer_commit": "0ede0cc612304e068a571adc2fe8855657a943bc",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundaries-result.json",
+          "sha256": "92b08d42e168a17f4ec9639d23d03c7b754ccfae3e5e7dfe1592cfd8ca7b8093"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust-tests.log",
+          "sha256": "b39fcf019bc411ea762d15861b94dd9035b5b64f073cf76203cab68308ea7f82"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x04-1-alive/committee/member-1-exit-g1.json",
+          "sha256": "5e7fded8c950a38f48882c901db7fcad766a8480df8cf551ce51fb733b2f44ce"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x04-1-alive/committee/member-2-exit-g1.json",
+          "sha256": "316babeabea9c11efb2ac161db338c62defd261c25bc6890489c49c2032f2932"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x04-2-alive/committee/member-0-exit-g1.json",
+          "sha256": "3e595b5f7feda4b617c0993a376dfd5a95a4611cd26e284bbc53c344011376d0"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x04-2-alive/committee/member-1-exit-g1.json",
+          "sha256": "f4dcbc5dce6fb8dbe6f6ed552e59d83ae62f282ef78c2e4afed4a9e874802808"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x04-2-alive/committee/member-2-exit-g1.json",
+          "sha256": "a5ff32efe989e100e707c37f5330b8c10017c225779bda0b5a132fdf98ac8174"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x04-2-alive/committee/member-2-exit-g2.json",
+          "sha256": "5a07925082d77263b6b71fb45983e796241f06c60a369d7a8879dc0d0349c18c"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-independent.qLpAeI/check_reducer.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-reducer.json",
+        "sha256": "952d5a1d86da469aae76e6d902c8421361a666cca951af94f712303a41ff89d1"
+      },
+      "observed": "签署子进程实际退出：一人缺席时另两人保持原 outbox 并可签，两人缺席时零新控制；委员会重开保持身份。"
+    },
+    "rs02-governance-0ede0cc-x06": {
+      "producer_commit": "0ede0cc612304e068a571adc2fe8855657a943bc",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundaries-result.json",
+          "sha256": "92b08d42e168a17f4ec9639d23d03c7b754ccfae3e5e7dfe1592cfd8ca7b8093"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust-tests.log",
+          "sha256": "b39fcf019bc411ea762d15861b94dd9035b5b64f073cf76203cab68308ea7f82"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x06-native-original/rs02-native-threshold.json",
+          "sha256": "9255cb0ba119f425e0aa2bc55f432735f4dc625d78d2552b34bc37d590313978"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x06-released-policy/rs02-assertions.json",
+          "sha256": "f71e9ee882d41d22418ca09a0a47326cc788ab799dcf283e418700593d3a1cb4"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust/rs02-x06-released-policy/rs04-governance/checkpoint.json",
+          "sha256": "cfb9bad5d1df23a5b5413c816c01942af257b13cb58d03581e3f5186f669aefe"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/archived-native.log",
+          "sha256": "c74f3da6ab7e9123e888890246166b7684c7ed66e09fcbb68471fe1549f60047"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-originals.json",
+          "sha256": "8898c5c43d30cef2757cca92fda494c8a8394ec838abfe3b22bbd06ec65eca21"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-independent.qLpAeI/check_reducer.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-rust.794XXa/rust",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-reducer.json",
+        "sha256": "952d5a1d86da469aae76e6d902c8421361a666cca951af94f712303a41ff89d1"
+      },
+      "observed": "实际已释放原 policy、nonce 和 hash 保持；三票拒绝和原归档 h69 四签 Final、q275 分别成立。",
+      "archived_native_validation": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-originals.json",
+        "sha256": "8898c5c43d30cef2757cca92fda494c8a8394ec838abfe3b22bbd06ec65eca21"
+      }
+    },
+    "rs02-governance-4c3fdda-t04-actual-reverts": {
+      "producer_commit": "4c3fdda926a2305112600054a134f170ccaefa61",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-evidence.jQfqqr/anvil",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundaries-result.json",
+          "sha256": "92b08d42e168a17f4ec9639d23d03c7b754ccfae3e5e7dfe1592cfd8ca7b8093"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-evidence.jQfqqr/anvil/raw-rpc-bundle.json",
+          "sha256": "b77a785634be3c4a0f24cf1014fecda06b67cb202680104cf1504f13bd922598"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-evidence.jQfqqr/anvil/driver-trace.json",
+          "sha256": "0a06317e738982050b2a3146928c34b9e26ef27d7e2d9f564e91a747e26532e5"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-evidence.jQfqqr/anvil/rs02-resume-revert-verification.json",
+          "sha256": "73c1bb340fbb6bf2e80d90cf1f23b2bea18d3eb03e62735439899efa3afa22fb"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-evidence.jQfqqr/anvil/negative-inputs.json",
+          "sha256": "a75f743160b8dd015381311c0d17bc2918b87773c947bdeb3cf695660ed3f3d2"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/governance-boundary-independent.qLpAeI/check_originals.py",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc",
+          "--run",
+          "<链接 rust 与 anvil 原档的临时根>",
+          "--authority-artifact",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/forge-out/CommitteeControlAuthority.sol/CommitteeControlAuthority.json",
+          "--native-checker",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/independent-40b9f96/check_slice2.py"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs02-raw-originals.json",
+        "sha256": "8898c5c43d30cef2757cca92fda494c8a8394ec838abfe3b22bbd06ec65eca21"
+      },
+      "observed": {
+        "authority_artifact_sha256": "8a20178a83b5a1b7ba362bad7d84c4e4a9eee57588a617c6c66ceb7b8b6e23ae",
+        "cases": [
+          {
+            "block": 32,
+            "case": "one_signer",
+            "nonce": 1,
+            "receipt_logs": 0,
+            "receipt_status": 0,
+            "signer_indices_for_submitted_digest": [
+              0
+            ],
+            "timestamp_s": 64,
+            "tx_hash": "0x7b758439840510725a5aaa57c0749699590748cf2f680ea2e30d9db9b090a817"
+          },
+          {
+            "block": 33,
+            "case": "duplicate_member",
+            "nonce": 2,
+            "receipt_logs": 0,
+            "receipt_status": 0,
+            "signer_indices_for_submitted_digest": [
+              0,
+              0
+            ],
+            "timestamp_s": 66,
+            "tx_hash": "0xfd362aafc9cfce83036e179d30ca2c45b1680542ccfa28c478ec75cbd18a79c1"
+          },
+          {
+            "block": 34,
+            "case": "other_digest_sequence",
+            "nonce": 3,
+            "receipt_logs": 0,
+            "receipt_status": 0,
+            "signer_indices_for_submitted_digest": [
+              0,
+              null
+            ],
+            "timestamp_s": 68,
+            "tx_hash": "0x477db81fcc4971007deeb2a2354bb7133bff63a0e80c6740cdec71515d74a47e"
+          }
+        ],
+        "cursor_retained": {
+          "cursor": [
+            0,
+            3,
+            "0x0000000000000000000000000000000000000000000000000000000000000000",
+            0,
+            "0x"
+          ],
+          "writtenAt": [
+            3,
+            0,
+            0
+          ]
+        },
+        "driver_commands": 94,
+        "inputs_sha256": {
+          "driver-trace.json": "0a06317e738982050b2a3146928c34b9e26ef27d7e2d9f564e91a747e26532e5",
+          "negative-inputs.json": "a75f743160b8dd015381311c0d17bc2918b87773c947bdeb3cf695660ed3f3d2",
+          "raw-rpc-bundle.json": "b77a785634be3c4a0f24cf1014fecda06b67cb202680104cf1504f13bd922598",
+          "rs02-resume-revert-verification.json": "73c1bb340fbb6bf2e80d90cf1f23b2bea18d3eb03e62735439899efa3afa22fb"
+        },
+        "remaining_control_seq": null,
+        "status": "PASS"
+      }
+    },
+    "rs03-x02-r2-b30": {
+      "producer_commit": "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b30-r1",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/matrix-summary.json",
+          "sha256": "7551bb86f0001c44b0e838e5d3b2bb6ff43160c88f69373c4b17ca4b56b6d349"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b30-r1/evidence.sha256",
+          "sha256": "03d12f6e138d48d890ad937ae7163b438c4369b709d6b61ad9b688fa5be5a7a7"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b30-r1/raw-rpc-bundle.json",
+          "sha256": "d261edb5174d8ee40d1bb1e59b3c2ade9caa34eaf9d1f6d7e7d465db062d1ce6"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b30-r1/composition-events.json",
+          "sha256": "a4ae8dae27d18e924171fe61b8c4604a629aba884243c4b0c711202279fb5c89"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/x02/live_audit.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b30-r1",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc",
+          "--candidate",
+          "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+          "--inclusion",
+          "30",
+          "--output",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs03-x02-b30.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs03-x02-b30.json",
+        "sha256": "e200dd4e81e8424e049b3755b6fa04c21bc81883f992c10560838a363406337e"
+      },
+      "observed": {
+        "status": "PASS",
+        "candidate": "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+        "scope": "one sequential X02 component arm",
+        "actual_h2_receipt": "0x1104bc7ae9987a04f1cfcc3cf0c8cc636c2fdca6c80bd1a29bd0c6f0b8208efc",
+        "actual_inclusion": 30,
+        "cutoff": 31,
+        "h2_native_hash": "415f7ed4bfcb7497d66bc45250e7cd36aa8eb0c5c7615b551df3bedf67886b6f",
+        "h2_cause": [
+          "batch",
+          [
+            30,
+            0,
+            0
+          ],
+          "0xc94ab7cc38a02837ad98198247bec9e0ba468b91ab888ab61362deef677acc8e",
+          0
+        ],
+        "ordered_after_inclusion": {
+          "mine": {
+            "causal_wave": 2,
+            "delivered_tick_us": 60000000,
+            "event_id": 318,
+            "produced_tick_us": 60000000,
+            "producer_seq": 318
+          },
+          "exit": {
+            "causal_wave": 6,
+            "delivered_tick_us": 60000000,
+            "event_id": 322,
+            "produced_tick_us": 60000000,
+            "producer_seq": 322
+          },
+          "open": {
+            "causal_wave": 14,
+            "delivered_tick_us": 61500000,
+            "event_id": 336,
+            "produced_tick_us": 61500000,
+            "producer_seq": 336
+          },
+          "first_named_read_us": 61500000,
+          "named_read_at": {
+            "causal_wave": 16,
+            "delivered_tick_us": 61500000,
+            "event_id": 338,
+            "produced_tick_us": 61500000,
+            "producer_seq": 338
+          }
+        },
+        "phase_order": [
+          "before_assembly",
+          "da_bytes_without_receipt",
+          "da_durable",
+          "signed_unsent",
+          "broadcast_before_receipt",
+          "included_before_reconcile"
+        ]
+      }
+    },
+    "rs03-x02-r2-b31": {
+      "producer_commit": "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b31-r1",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/matrix-summary.json",
+          "sha256": "7551bb86f0001c44b0e838e5d3b2bb6ff43160c88f69373c4b17ca4b56b6d349"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b31-r1/evidence.sha256",
+          "sha256": "8c5096dd9dc66d663a52cd5c0efbb20cc4b0959d92074b7a6cb3695a14b2ccfc"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b31-r1/raw-rpc-bundle.json",
+          "sha256": "3caea908a278bd282b5a7beebb0dec4183c6ddfa5198ab5a1bb140d7adfe3a73"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b31-r1/composition-events.json",
+          "sha256": "2999fd226fb38e7dbf804322b5598120e85f551809a8b8cf60a1c4ba5e820f0e"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/x02/live_audit.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b31-r1",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc",
+          "--candidate",
+          "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+          "--inclusion",
+          "31",
+          "--output",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs03-x02-b31.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs03-x02-b31.json",
+        "sha256": "3366be7a60fb6bcea12fc39c0fba77a412375324ba1780eb6237a4d8a5a4f9c8"
+      },
+      "observed": {
+        "status": "PASS",
+        "candidate": "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+        "scope": "one sequential X02 component arm",
+        "actual_h2_receipt": "0x1104bc7ae9987a04f1cfcc3cf0c8cc636c2fdca6c80bd1a29bd0c6f0b8208efc",
+        "actual_inclusion": 31,
+        "cutoff": 31,
+        "h2_native_hash": "415f7ed4bfcb7497d66bc45250e7cd36aa8eb0c5c7615b551df3bedf67886b6f",
+        "h2_cause": [
+          "batch",
+          [
+            31,
+            0,
+            0
+          ],
+          "0xc94ab7cc38a02837ad98198247bec9e0ba468b91ab888ab61362deef677acc8e",
+          0
+        ],
+        "ordered_after_inclusion": {
+          "mine": {
+            "causal_wave": 2,
+            "delivered_tick_us": 62000000,
+            "event_id": 326,
+            "produced_tick_us": 62000000,
+            "producer_seq": 326
+          },
+          "exit": {
+            "causal_wave": 6,
+            "delivered_tick_us": 62000000,
+            "event_id": 330,
+            "produced_tick_us": 62000000,
+            "producer_seq": 330
+          },
+          "open": {
+            "causal_wave": 14,
+            "delivered_tick_us": 63500000,
+            "event_id": 344,
+            "produced_tick_us": 63500000,
+            "producer_seq": 344
+          },
+          "first_named_read_us": 63500000,
+          "named_read_at": {
+            "causal_wave": 16,
+            "delivered_tick_us": 63500000,
+            "event_id": 346,
+            "produced_tick_us": 63500000,
+            "producer_seq": 346
+          }
+        },
+        "phase_order": [
+          "before_assembly",
+          "da_bytes_without_receipt",
+          "da_durable",
+          "signed_unsent",
+          "broadcast_before_receipt",
+          "included_before_reconcile"
+        ]
+      }
+    },
+    "rs03-x02-r2-b32": {
+      "producer_commit": "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b32-r1",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/matrix-summary.json",
+          "sha256": "7551bb86f0001c44b0e838e5d3b2bb6ff43160c88f69373c4b17ca4b56b6d349"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b32-r1/evidence.sha256",
+          "sha256": "a490ec5488fb7ee22b846acc551a4b271af770f0a2596f157a4948a037f17a45"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b32-r1/raw-rpc-bundle.json",
+          "sha256": "c4dce153454bec15d53931727f94bdcdfb4c2b4787277637194199ae4c1f1b80"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b32-r1/composition-events.json",
+          "sha256": "8a9e9588b49ac1fa7e6182469f093ea813bcfa3ef8fab33aae3b93e755f25d37"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/x02/live_audit.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/x02-fixture/live-2e159c6-b32-r1",
+          "--repo",
+          "/home/jy/.codex/worktrees/9119/megaroation_poc",
+          "--candidate",
+          "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+          "--inclusion",
+          "32",
+          "--output",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs03-x02-b32.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_result": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/boundary-update-0ede0cc-2e159c6/rs03-x02-b32.json",
+        "sha256": "6835b270ee374eedf355951a7d9552994aab18581db4931bbc54032b34c1d6f1"
+      },
+      "observed": {
+        "status": "PASS",
+        "candidate": "2e159c6789a96dceb121fc017e323c2fd80d85d6",
+        "scope": "one sequential X02 component arm",
+        "actual_h2_receipt": "0x1104bc7ae9987a04f1cfcc3cf0c8cc636c2fdca6c80bd1a29bd0c6f0b8208efc",
+        "actual_inclusion": 32,
+        "cutoff": 31,
+        "h2_native_hash": "ee6873c9c57960f89561a903e78689d3b16eb38b08b670ebf367a9e75aa1abb0",
+        "h2_cause": [
+          "fallback",
+          31,
+          31
+        ],
+        "ordered_after_inclusion": {
+          "mine": {
+            "causal_wave": 2,
+            "delivered_tick_us": 64000000,
+            "event_id": 334,
+            "produced_tick_us": 64000000,
+            "producer_seq": 334
+          },
+          "exit": {
+            "causal_wave": 6,
+            "delivered_tick_us": 64000000,
+            "event_id": 338,
+            "produced_tick_us": 64000000,
+            "producer_seq": 338
+          },
+          "open": {
+            "causal_wave": 14,
+            "delivered_tick_us": 65500000,
+            "event_id": 352,
+            "produced_tick_us": 65500000,
+            "producer_seq": 352
+          },
+          "first_named_read_us": 65500000,
+          "named_read_at": {
+            "causal_wave": 16,
+            "delivered_tick_us": 65500000,
+            "event_id": 354,
+            "produced_tick_us": 65500000,
+            "producer_seq": 354
+          }
+        },
+        "phase_order": [
+          "before_assembly",
+          "da_bytes_without_receipt",
+          "da_durable",
+          "signed_unsent",
+          "broadcast_before_receipt",
+          "included_before_reconcile"
+        ]
+      }
     }
   },
   "matrix": [
@@ -2410,12 +3272,13 @@
         {
           "condition": "D 落后、等于冻结 G、恢复后恰好越过的各自边界",
           "required_layer": "component",
-          "status": "PARTIAL",
+          "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
-            "rs04-vectors"
+            "rs04-vectors",
+            "rs02-governance-0ede0cc-t02"
           ],
-          "observed": "E3b 和 P1 组件有同读者越过后的正例。",
-          "missing": "现有重验只定位到越过正例和兼容 NEXT，尚缺记录精确 D 等于 HALT、D 落后两臂的独立出站观察。"
+          "observed": "D 落后或等于 HALT 高度均无恢复理由；恰好高一块后才具备 HALTED_D_ADVANCED。",
+          "missing": null
         },
         {
           "condition": "两 signer 分别扣必要原始前缀，一名不足以发送；补齐后逐人原位置重评",
@@ -2445,12 +3308,13 @@
         {
           "condition": "时钟/lease 失效清空；年龄 [0,1s] 含等号、1s+1µs 与负值 WAIT",
           "required_layer": "component",
-          "status": "PARTIAL",
+          "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
-            "rs04-vectors"
+            "rs04-vectors",
+            "rs02-governance-0ede0cc-t03"
           ],
-          "observed": "clock-gap 与 watermark 原件含 lease 中断、新一轮起数及 1,000,000µs 等号。",
-          "missing": "新同 reader 原始可核验的负年龄与 1,000,001µs 两个持久观测；后一数值旧生产入口直接测试在封存 Rust 日志。"
+          "observed": "三名成员逐人核对 lease 等号失效、负本地年龄和含不确定度的 1,000,001µs WAIT；与旧实际 0/1s 边界原件合并。",
+          "missing": null
         }
       ]
     },
@@ -2460,13 +3324,15 @@
         {
           "condition": "签署门槛、重复成员、异摘要/序号、直接错门槛回滚",
           "required_layer": "component",
-          "status": "PARTIAL",
+          "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
             "historical-committee",
-            "rs04-Anvil-pair"
+            "rs04-Anvil-pair",
+            "rs02-governance-0ede0cc-t04",
+            "rs02-governance-4c3fdda-t04-actual-reverts"
           ],
-          "observed": "历史实际 Anvil 阈值、重复成员、异 seq/rid 的失败收据；本轮两签真实早/晚收录。",
-          "missing": "旧失败交易属于 Force；本轮 RESUME 缺错误门槛及异摘要的实际回滚向量。"
+          "observed": "实际 RESUME b32 少签、b33 重复成员、b34 异摘要序号分别收录回滚，状态 0、无日志、cursor 保持。逐成员摘要及签署者由原始 calldata/EIP-712 复算。",
+          "missing": null
         },
         {
           "condition": "同轮四个不同回复、exact close 与 +1µs、只三人",
@@ -2482,12 +3348,13 @@
         {
           "condition": "无可用候选、报告 TTL 等号、无推进界、无整数解、H_guard 上界等号与非法/溢出",
           "required_layer": "component",
-          "status": "PARTIAL",
+          "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
-            "rs04-vectors"
+            "rs04-vectors",
+            "rs02-governance-0ede0cc-t04"
           ],
-          "observed": "RS04 B1 bound 恢复、guard-equality、no-integer/N28/N64 replay 支持冻结求解数值。",
-          "missing": "精确报告 TTL 两侧、输入溢出/逆序和各允许上下界的原始端口输出仍待补齐。"
+          "observed": "使用认证的四个不同回复复算 TTL 2,300,000µs 等号与 +1；无候选、逆序和溢出拒绝；[64,66] 的 h68 等号成立而 H_guard=68 拒绝。",
+          "missing": null
         }
       ]
     },
@@ -2507,12 +3374,13 @@
         {
           "condition": "发送前独立水位失鲜或目标改变，各自产生销记；同臂后来用新 ID/seq",
           "required_layer": "component",
-          "status": "PARTIAL",
+          "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
-            "rs04-vectors"
+            "rs04-vectors",
+            "rs02-governance-0ede0cc-t05"
           ],
-          "observed": "P1 延迟原件另证旧单签过期，随后 r2 两签。",
-          "missing": "同一已两签臂的时钟失鲜、候选变化以及实际恢复后重新签发，含完整 outbox/收据。"
+          "observed": "同一请求两签后，水位失鲜或 R2→R1 更换导致 SEND_GUARD_LOST；保留原签名且无发送，恢复后 r2/seq2 原始签署与 nonce1 释放。后继 b33 回馈为组件夹具。",
+          "missing": null
         },
         {
           "condition": "真实 Hub 与 Publisher 在同一运行内把撤回送至指定成员，不可用调度开关代替",
@@ -2571,7 +3439,10 @@
           "required_layer": "component",
           "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
-            "rs03-subprocess"
+            "rs03-subprocess",
+            "rs03-x02-r2-b30",
+            "rs03-x02-r2-b31",
+            "rs03-x02-r2-b32"
           ],
           "observed": "dfb967 实际 Batcher 恢复仍使用 nonce2；b32 只有一次真实 h2 接纳，双 D 未覆写。",
           "missing": null
@@ -2583,7 +3454,10 @@
           "actual_evidence": [
             "before",
             "boundary",
-            "after"
+            "after",
+            "rs03-x02-r2-b30",
+            "rs03-x02-r2-b31",
+            "rs03-x02-r2-b32"
           ],
           "observed": "五个具名观察对照各自 D 输入，b30/b31 执行普通 h2，b32 保留 b31 已确定的 deposit-only。",
           "missing": null
@@ -2595,9 +3469,12 @@
           "actual_evidence": [
             "rs01-b1",
             "after",
-            "rs03-subprocess"
+            "rs03-subprocess",
+            "rs03-x02-r2-b30",
+            "rs03-x02-r2-b31",
+            "rs03-x02-r2-b32"
           ],
-          "observed": "RS01 真实 B1 probe 到 b31 的 h2/回退分歧与同目录重开；普通/迟批续用在 RS03 真实交付组件。",
+          "observed": "RS01 真实 B1 probe 到 b31 的 h2/回退分歧与同目录重开；普通/迟批续用在 RS03 真实交付组件。 RS03 三个具名组件臂同一原 h2、nonce2 实发一次，b30/b31 执行普通 h2，b32 原收据成功但双 D 保留 b31 已确定的仅存款 h2。",
           "missing": "同次运行的实际 b30/b31/b32、共同高度 G/D、相应治理、首次完整恢复窗口。"
         }
       ]
@@ -2878,7 +3755,10 @@
           "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
             "rs03-subprocess",
-            "m2-crash"
+            "m2-crash",
+            "rs03-x02-r2-b30",
+            "rs03-x02-r2-b31",
+            "rs03-x02-r2-b32"
           ],
           "observed": "六次 SIGKILL/reap 及不同 PID，保持原目录、身份、配置和 journal/job；历史 M2 另有 DA-before-bytes。",
           "missing": null
@@ -2890,7 +3770,10 @@
           "actual_evidence": [
             "rs03-subprocess",
             "m2-crash",
-            "rs01-b1"
+            "rs01-b1",
+            "rs03-x02-r2-b30",
+            "rs03-x02-r2-b31",
+            "rs03-x02-r2-b32"
           ],
           "observed": "RS03 发送在 Batcher 停机期间，b32 成功后先停在旧 b31，补 b32 后唯一接纳；M2 另证 send 后 reply 前实际 SIGKILL。",
           "missing": null
@@ -2902,10 +3785,13 @@
           "actual_evidence": [
             "rs03-subprocess",
             "after",
-            "recover-after"
+            "recover-after",
+            "rs03-x02-r2-b30",
+            "rs03-x02-r2-b31",
+            "rs03-x02-r2-b32"
           ],
-          "observed": "有恢复后续用和实际截止边界各自的组件记录。",
-          "missing": "本轮真实部分写入且不能生成承诺、以及成功已发生后而本地记账尚未发生时独立注入退出，带原始过程区间。"
+          "observed": "有恢复后续用和实际截止边界各自的组件记录。 RS03 三个组件臂有真实退出和具名重开。完整 DA 正文落盘但回执未发布时实际 WAIT；实际收录成功尚未记账也有真实退出，重开后按原 nonce2、raw 和收据完整接纳一次。",
+          "missing": "缺确切部分物理 DA 写入与正式 N28 Hub 的同跑自动治理、真实区域 Final 和整窗。组件层有实际六段进程证据。"
         }
       ]
     },
@@ -2939,12 +3825,13 @@
         {
           "condition": "单成员缺席时另两名可签、两缺席时零新控制，跨重开保持请求身份",
           "required_layer": "component",
-          "status": "PARTIAL",
+          "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
-            "rs04-vectors"
+            "rs04-vectors",
+            "rs02-governance-0ede0cc-x04"
           ],
-          "observed": "RS04 fixture 同请求两有效人和独立其他成员缺材料；重开前后原交易对账。",
-          "missing": "没有实际成员关停进程的两臂，缺完整零成功观察。"
+          "observed": "签署子进程实际退出：一人缺席时另两人保持原 outbox 并可签，两人缺席时零新控制；委员会重开保持身份。",
+          "missing": null
         },
         {
           "condition": "广播前换候选、签署者重启/重投及广播后丢应答",
@@ -2993,10 +3880,11 @@
           "required_layer": "component",
           "status": "PARTIAL",
           "actual_evidence": [
-            "force-k4"
+            "force-k4",
+            "rs02-governance-0ede0cc-x06"
           ],
-          "observed": "历史 Force K4 真实签后 R1 mask 从 15 降到 0，仍按原名单应用，未扩展 G，随后公开 HALT。",
-          "missing": "该臂原控制是 Force，参与人数变化并非本轮 RESUME R2 的 3→4。"
+          "observed": "实际已释放原 policy、nonce 和 hash 保持；三票拒绝和原归档 h69 四签 Final、q275 分别成立。",
+          "missing": "缺同次具名故障运行内 R2 的 3→4、可在实际公开截止前续接及过期后新依据。"
         },
         {
           "condition": "原已发送 RESUME 后 R2 三人，再恢复第四人；合法槽或已过期开新依据两臂",

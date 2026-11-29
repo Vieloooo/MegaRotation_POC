@@ -138,6 +138,9 @@
         "required": ["seq", "tick_us", "command_id", "nonce", "raw_tx_sha256", "source", "reconciliations"]
       }
     },
+    "batch_release_evidence": {
+      "type": "object"
+    },
     "publisher_evidence": {
       "type": "object"
     },

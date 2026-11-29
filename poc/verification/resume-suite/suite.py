@@ -189,7 +189,7 @@ def pair_rows(archive, ref):
 
 def wall_pair(archive, paused, case):
     if paused.get("wall_pause") is None:
-        if (paused.get("case_id") == "E2" and paused["end"]["stop"] == NEXT_REGULAR_STOP
+        if (paused.get("case_id") in {"E2", "P1", "B1"} and paused["end"]["stop"] == NEXT_REGULAR_STOP
                 and paused.get("events")):
             verify_streams(archive,paused,case,"baseline")
         return
