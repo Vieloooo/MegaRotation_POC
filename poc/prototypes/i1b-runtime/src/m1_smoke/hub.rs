@@ -5006,7 +5006,7 @@ impl Hub<'_> {
                 Ok(OrderingDecision {origin,route})
             })?;
             for item in step.finalized {
-                check(finalized.insert(item.q,item).is_none(),"duplicate committed ordering finalization");
+                check(finalized.insert(item.q,item).is_none(),"duplicate committed ordering finalization")?;
             }
             step.outputs
         } else {
