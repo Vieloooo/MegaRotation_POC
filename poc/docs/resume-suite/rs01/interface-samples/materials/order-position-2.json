@@ -1,0 +1,8 @@
+{
+  "public_key_us": 76000000,
+  "next_l1_position": {
+    "block": 33,
+    "tx": 2,
+    "log": 1
+  }
+}

@@ -6,6 +6,7 @@ mod m4;
 mod m5;
 pub(crate) mod profile;
 mod public;
+pub mod resume_suite;
 mod worker;
 
 use poc_types::domain::Pid;
@@ -29,6 +30,13 @@ pub fn run_m4_driver(args:&[String])->M1Result<()> {m4::run_driver(args)}
 
 pub fn run(args: &[String]) -> M1Result<()> {
     match args {
+        [mode, scenario_flag, scenario, root_flag, root, output_flag, output]
+            if mode == "--resume-suite-check" && scenario_flag == "--scenario"
+                && root_flag == "--input-root" && output_flag == "--output" =>
+        {
+            let input = resume_suite::config::BoundInput::load(Path::new(scenario), Path::new(root))?;
+            resume_suite::config::check_receipt(&input, Path::new(output))
+        }
         [mode, profile_flag, profile, output_flag, output]
             if mode == "--force-suite-export" && profile_flag == "--profile" && output_flag == "--output" =>
         {

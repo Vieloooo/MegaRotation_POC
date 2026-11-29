@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "case_id": "p1-interface-shape",
+  "run_id": "abababababababababababababababababababababababababababababababab",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profile.synthetic.json",
+    "sha256": "75e9d20bbe86f63dedb4fc07bb5b05b2b86824858c416890f4a6532c3be28edd"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "publisher_before_submit",
+        "height": 2,
+        "armed_tick_us": 11250000,
+        "deadline_tick_us": 13000000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "publisher",
+          "running": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 30000000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "publisher",
+          "running": true
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "tick",
+      "tick_us": 130000000
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 160000000
+  }
+}

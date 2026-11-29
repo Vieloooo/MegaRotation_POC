@@ -1,0 +1,579 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RESUME suite scenario input v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "case_id",
+    "run_id",
+    "schedule_id",
+    "profile",
+    "seeds",
+    "fault_batches",
+    "end"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "case_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^(?!0{64}$)[0-9a-f]{64}$"
+    },
+    "schedule_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "profile": {
+      "$ref": "#/$defs/FileRef"
+    },
+    "seeds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheduler",
+        "workload",
+        "fault"
+      ],
+      "properties": {
+        "scheduler": {
+          "$ref": "#/$defs/UInt"
+        },
+        "workload": {
+          "$ref": "#/$defs/UInt"
+        },
+        "fault": {
+          "$ref": "#/$defs/UInt"
+        }
+      }
+    },
+    "fault_batches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "trigger",
+          "operations"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/UInt"
+          },
+          "trigger": {
+            "$ref": "#/$defs/Trigger"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Operation"
+            },
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "end": {
+      "$ref": "#/$defs/End"
+    }
+  },
+  "$defs": {
+    "UInt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "FileRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9_.-]+/)*(?!\\.{1,2}$)[A-Za-z0-9_.-]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^(?!0{64}$)[0-9a-f]{64}$"
+        }
+      }
+    },
+    "Reader": {
+      "enum": [
+        "gfr_a",
+        "gfr_b",
+        "d_a",
+        "d_b",
+        "signer0",
+        "signer1",
+        "signer2",
+        "certifier"
+      ]
+    },
+    "Operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "mode"
+          ],
+          "properties": {
+            "op": {
+              "const": "espresso"
+            },
+            "mode": {
+              "enum": [
+                "running",
+                "stop_finalized",
+                "freeze_theta"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "role",
+            "running"
+          ],
+          "properties": {
+            "op": {
+              "const": "service"
+            },
+            "role": {
+              "enum": [
+                "publisher",
+                "batcher",
+                "certifier",
+                "da_write",
+                "l1_mining",
+                "l1_finality"
+              ]
+            },
+            "running": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "reader",
+            "stream",
+            "object_key",
+            "withheld"
+          ],
+          "properties": {
+            "op": {
+              "const": "withhold"
+            },
+            "reader": {
+              "$ref": "#/$defs/Reader"
+            },
+            "stream": {
+              "enum": [
+                "espresso",
+                "l1",
+                "da",
+                "cut",
+                "publisher_path"
+              ]
+            },
+            "object_key": {
+              "type": "string",
+              "pattern": "^[!-~]{1,256}$"
+            },
+            "withheld": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "pid",
+            "object_key",
+            "withheld"
+          ],
+          "properties": {
+            "op": {
+              "const": "worker_material"
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 14
+            },
+            "object_key": {
+              "type": "string",
+              "pattern": "^[!-~]{1,256}$"
+            },
+            "withheld": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "signer",
+            "running"
+          ],
+          "properties": {
+            "op": {
+              "const": "signer"
+            },
+            "signer": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "running": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "region",
+            "mask"
+          ],
+          "properties": {
+            "op": {
+              "const": "reachability"
+            },
+            "region": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "mask": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 31
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "region",
+            "mask"
+          ],
+          "properties": {
+            "op": {
+              "const": "participation"
+            },
+            "region": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "mask": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 31
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "lane"
+          ],
+          "properties": {
+            "op": {
+              "const": "lose_broadcast_reply"
+            },
+            "lane": {
+              "enum": [
+                "governance",
+                "batch"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Trigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "tick_us"
+          ],
+          "properties": {
+            "kind": {
+              "const": "tick"
+            },
+            "tick_us": {
+              "$ref": "#/$defs/UInt"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "height",
+            "armed_tick_us",
+            "deadline_tick_us"
+          ],
+          "properties": {
+            "kind": {
+              "const": "publisher_before_submit"
+            },
+            "height": {
+              "$ref": "#/$defs/UInt"
+            },
+            "armed_tick_us": {
+              "$ref": "#/$defs/UInt"
+            },
+            "deadline_tick_us": {
+              "$ref": "#/$defs/UInt"
+            }
+          }
+        }
+      ]
+    },
+    "End": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "freeze",
+        "stop",
+        "hard_end_us"
+      ],
+      "properties": {
+        "freeze": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "tick_us"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "tick"
+                },
+                "tick_us": {
+                  "$ref": "#/$defs/UInt"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "height"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "first_g_covering"
+                },
+                "height": {
+                  "$ref": "#/$defs/UInt"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "none"
+                }
+              }
+            }
+          ]
+        },
+        "stop": {
+          "enum": [
+            "at_hard_end",
+            "both_d_cover_frozen_prefix"
+          ]
+        },
+        "hard_end_us": {
+          "$ref": "#/$defs/UInt"
+        }
+      }
+    },
+    "Profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile_version",
+        "profile_id",
+        "config_ref",
+        "sequence_window_blocks",
+        "expire_us",
+        "session_end_grace_us",
+        "reader_delays_us",
+        "materials",
+        "limits"
+      ],
+      "properties": {
+        "profile_version": {
+          "const": 1
+        },
+        "profile_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        },
+        "config_ref": {
+          "type": "string",
+          "pattern": "^(?!0{64}$)[0-9a-f]{64}$"
+        },
+        "sequence_window_blocks": {
+          "enum": [
+            28,
+            64
+          ]
+        },
+        "expire_us": {
+          "enum": [
+            12000000,
+            30000000
+          ]
+        },
+        "session_end_grace_us": {
+          "const": 3000000
+        },
+        "reader_delays_us": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "gfr",
+            "d",
+            "signer",
+            "certifier"
+          ],
+          "properties": {
+            "gfr": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UInt"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "d": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UInt"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "signer": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UInt"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "certifier": {
+              "$ref": "#/$defs/UInt"
+            }
+          }
+        },
+        "materials": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "registry",
+            "public_config",
+            "policy_history",
+            "l1_headers",
+            "dep",
+            "workload",
+            "clock_and_links"
+          ],
+          "properties": {
+            "registry": {
+              "$ref": "#/$defs/FileRef"
+            },
+            "public_config": {
+              "$ref": "#/$defs/FileRef"
+            },
+            "policy_history": {
+              "$ref": "#/$defs/FileRef"
+            },
+            "l1_headers": {
+              "$ref": "#/$defs/FileRef"
+            },
+            "dep": {
+              "$ref": "#/$defs/FileRef"
+            },
+            "workload": {
+              "$ref": "#/$defs/FileRef"
+            },
+            "clock_and_links": {
+              "$ref": "#/$defs/FileRef"
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_events",
+            "max_evidence_bytes",
+            "dep_through_height",
+            "l1_through_block"
+          ],
+          "properties": {
+            "max_events": {
+              "$ref": "#/$defs/UInt"
+            },
+            "max_evidence_bytes": {
+              "$ref": "#/$defs/UInt"
+            },
+            "dep_through_height": {
+              "$ref": "#/$defs/UInt"
+            },
+            "l1_through_block": {
+              "$ref": "#/$defs/UInt"
+            }
+          }
+        }
+      }
+    }
+  }
+}

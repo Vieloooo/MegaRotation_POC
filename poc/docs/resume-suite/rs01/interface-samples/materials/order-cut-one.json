@@ -1,0 +1,23 @@
+{
+  "position": {
+    "block": 33,
+    "tx": 1,
+    "log": 1
+  },
+  "expires_after_public_key": true,
+  "case": "synthetic_first_cut",
+  "before_branch": 0,
+  "after_branch": 1,
+  "target_height": 70,
+  "cursor_set": {
+    "block": 33,
+    "tx": 1,
+    "log": 0
+  },
+  "cursor_set_rpc_log_index": 1,
+  "resume_rpc_log_index": 2,
+  "signed_origin": 32,
+  "actual_origin": 33,
+  "native_hash": "7070707070707070707070707070707070707070707070707070707070707070",
+  "post_state_root": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+}

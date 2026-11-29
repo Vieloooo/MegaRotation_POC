@@ -1,0 +1,60 @@
+{
+  "profile_version": 1,
+  "profile_id": "resume-n28-interface-shape-v1",
+  "config_ref": "1212121212121212121212121212121212121212121212121212121212121212",
+  "sequence_window_blocks": 28,
+  "expire_us": 12000000,
+  "session_end_grace_us": 3000000,
+  "reader_delays_us": {
+    "gfr": [
+      0,
+      10000
+    ],
+    "d": [
+      0,
+      10000
+    ],
+    "signer": [
+      0,
+      10000,
+      20000
+    ],
+    "certifier": 0
+  },
+  "materials": {
+    "registry": {
+      "path": "materials/registry.txt",
+      "sha256": "9fbf9dcf368ba79911a24095bed2b6dcf8cf019ec68b785893e6c9a391524a19"
+    },
+    "public_config": {
+      "path": "materials/public_config.txt",
+      "sha256": "30e0294d314aae4fc107f45b1ea7130bd7c1c0de9d24f5e972bd63374876d6c6"
+    },
+    "policy_history": {
+      "path": "materials/policy_history.txt",
+      "sha256": "77d4f56c61367a37ea96208ff23bcf131c6c41573c9472036cd6141c3a3b631b"
+    },
+    "l1_headers": {
+      "path": "materials/l1_headers.txt",
+      "sha256": "9fa2f1b3b809a7ff0fb17f4dc0b385708953222658184822237e2a8f35e788a1"
+    },
+    "dep": {
+      "path": "materials/dep.txt",
+      "sha256": "36139c4c0cf94ee0bef78ebc05388883de8c676c48453cce3a418a8d70ed9a50"
+    },
+    "workload": {
+      "path": "materials/workload.txt",
+      "sha256": "0f7034bd548f392f2dbcb46a792978985e6493601a668601ea9b75b1873f048c"
+    },
+    "clock_and_links": {
+      "path": "materials/clock_and_links.txt",
+      "sha256": "d34b7c2b1f0cd41b6852d2c720e75b5c2173a3fc59e92f493906262dea7bd58e"
+    }
+  },
+  "limits": {
+    "max_events": 1000000,
+    "max_evidence_bytes": 100000000,
+    "dep_through_height": 160,
+    "l1_through_block": 100
+  }
+}
