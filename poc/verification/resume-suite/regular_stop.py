@@ -4,6 +4,7 @@ from archive import decode, l1_position, position, uint
 from authorization import request_slot
 from live_evidence import original_observation
 from prefixes import hex_value
+from rules import CONTROL_DELAY
 
 G_READERS = ("gfr_a", "gfr_b")
 D_READERS = ("d_a", "d_b")
@@ -98,9 +99,66 @@ def execution_rows(rows):
     return [(row["native_hash"],row["post_state_root"],row["metadata"][2],row["kept"]) for row in rows]
 
 
+def last_committed(events):
+    return next((event for event in reversed(events) if event.row["outcome"] == "COMMITTED"), None)
+
+
+def slot_release_binding(archive, events, release, stored, resume, expected, case, last):
+    sent = next((e for e in events if e.row["seq"] == release["seq"] and e.raw is not None),None)
+    if sent is None:
+        raise FileNotFoundError("actual terminal slot's earlier authenticated control release")
+    raw = decode(sent.raw.raw)
+    intent = decode(archive.ref(raw["request_or_job_ref"]).raw)
+    signed, prepared = intent["signed"], stored["prepared"]
+    captured = {}
+    applied, application_event = None,None
+    g_activation = next((e for e in events if e.reader == "gfr_a" and e.position == (resume.act_us,"resume",resume.position)
+                         and e.row["kind"] in {"gfr_resume","g_replace"} and e.row["outcome"] == "COMMITTED"),None)
+    if g_activation is None:
+        raise FileNotFoundError("authoritative GFR original Resume application")
+    for e in events:
+        if e.row["seq"] >= last.row["seq"]:
+            break
+        if e.row["kind"] != "governance_evidence" or e.raw is None or e.row["outcome"] != "COMMITTED":
+            continue
+        row = decode(e.raw.raw)
+        if row.get("request") == intent["request"]:
+            if row["kind"] == "signature":
+                proof = row["proof"]
+                key = str(proof["signer"])
+                if captured.setdefault(key,proof) != proof:
+                    raise ValueError("conflicting original signer proof retained for the terminal request")
+            if row["kind"] == "control_applied" and row.get("applied") is True:
+                applied, application_event = row,e
+    contributors = {}
+    for reference in intent["signatures"]:
+        if reference is not None:
+            signed_proof = decode(archive.ref(reference).raw)["proof"]
+            contributors[str(signed_proof["signer"])] = signed_proof
+    escrow = stored["signatures"]
+    consistent = (stored["payload"] == intent["request"] and prepared["nonce"] == signed["nonce"] == raw["nonce"]
+                  and hex_value(stored["digest"]) == hex_value(prepared["digest"]) == hex_value(signed["digest"])
+                  and hex_value(prepared["hash"]) == hex_value(signed["hash"])
+                  and hex_value(prepared["raw"]) == hex_value(signed["raw"])
+                  and hex_value(prepared["sender"]) == hex_value(signed["caller"])
+                  and all(escrow.get(key) == proof for key,proof in contributors.items())
+                  and all((contributors | captured).get(key) == proof for key,proof in escrow.items()))
+    case.check(consistent, "stop/shared-slot-packet", "governance", "settled slot preserves the original authorization packet",
+               sorted(contributors), {"request":stored["payload"],"nonce":prepared["nonce"],"members":sorted(escrow)},
+               last.raw.loc(),last.tick)
+    if applied is None:
+        case.check(None, "stop/shared-slot-application", "governance", "original authority receipt and G apply",
+                   g_activation.location, None, last.raw.loc(), last.tick)
+    else:
+        case.check(applied["position"] == expected and applied["replay_ref"] == g_activation.row["raw_ref"]
+                   and g_activation.row["seq"] < application_event.row["seq"],
+                   "stop/shared-slot-application", "governance", "original authority receipt and exact named G apply",
+                   g_activation.location, applied["replay_ref"], application_event.location, application_event.tick)
+
+
 def terminal_slot(archive, events, profile, resume, case):
-    last = events[-1]
-    if last.row["kind"] != "governance_frontier" or last.row["outcome"] != "COMMITTED" or last.raw is None:
+    last = last_committed(events)
+    if last is None or last.row["kind"] != "governance_frontier" or last.raw is None:
         raise FileNotFoundError("final distinct original shared governance checkpoint")
     raw = decode(last.raw.raw)
     state = raw["state"]
@@ -116,9 +174,11 @@ def terminal_slot(archive, events, profile, resume, case):
     final = request["finalized"]
     target = {"block":resume.position[0], "tx":resume.position[1], "log":resume.position[2]}
     expected = {"key_us":resume.act_us,"kind":"Resume","index":{"L1":target}}
+    slot_release_binding(archive,events,release,request,resume,expected,case,last)
     receipt_matches = (set(released) == {resume.tx_hash} and final["succeeded"]
                        and hex_value(final["block_hash"]) == hex_value(resume.block_hash)
                        and hex_value(final["hash"]) == hex_value(resume.tx_hash)
+                       and final["timestamp_s"]*1_000_000 == resume.act_us-CONTROL_DELAY
                        and final["control"] == target and (final["block"],final["tx"]) == resume.position[:2]) if final else None
     case.check(receipt_matches, "stop/shared-slot-receipt", "governance", "durable slot retains the one verified original receipt",
                target, final, last.raw.loc(), last.tick)
@@ -127,15 +187,24 @@ def terminal_slot(archive, events, profile, resume, case):
     if applied is not None:
         case.check(applied == state["applied_floor"] == expected, "stop/shared-slot-applied", "governance",
                    "durable exact public Resume application", expected, applied, last.raw.loc(), last.tick)
+    if (not isinstance(state["signers"],list) or len(state["signers"]) != 3
+            or any(not isinstance(state[field],list) or len(state[field]) != 3 for field in ("sign_at","sign_refs"))):
+        raise ValueError("terminal governance checkpoint does not contain exactly three durable signer slots")
     cleared = (applied == expected and state["requests"]["active"] is None and state["outbox"] is None
                and state["send_at"] is None and state["eligible_at"] is None
                and not any(x is not None for field in ("sign_at","sign_refs") for x in state[field]))
-    case.check(True if cleared else None, "stop/terminal-shared-slot", "governance", "applied control with settled shared slot",
+    limit = case.manifest.get("end",{}).get("hard_end_us",0)
+    count_cap = case.manifest.get("limits",{}).get("max_events",0)
+    early = case.manifest.get("termination") == "complete" and last.tick < limit and len(events) < count_cap
+    case.check(True if cleared else False if early else None, "stop/terminal-shared-slot", "governance",
+               "applied control with settled shared slot",
                expected, {"applied":state["applied_floor"],"active":state["requests"]["active"],"released":released},
                last.raw.loc(), last.tick)
 
-    sources = {}
+    sources, identities = {}, {}
     for event in events:
+        if event.row["seq"] >= last.row["seq"]:
+            break
         if event.row["kind"] != "governance_evidence" or event.raw is None or event.row["outcome"] != "COMMITTED":
             continue
         decision = decode(event.raw.raw).get("decision")
@@ -143,9 +212,13 @@ def terminal_slot(archive, events, profile, resume, case):
         if obs is None:
             continue
         envelope = obs["delivered_event"]
-        if envelope.get("source") != "live-signer" or envelope["delivered_us"] > stored_tick:
+        if envelope.get("source") != "live-signer":
             continue
         member = obs["signer_id"]
+        for key in ("seq","event_id"):
+            identity = member,key,envelope[key]
+            if identities.setdefault(identity,obs) != obs:
+                raise ValueError(f"signer{member} reused terminal observation {key}")
         if member not in sources or envelope["seq"] > sources[member][0]["delivered_event"]["seq"]:
             sources[member] = obs,event
     views = {}
@@ -162,7 +235,8 @@ def terminal_slot(archive, events, profile, resume, case):
             raise FileNotFoundError(f"signer{member} original terminal observation")
         wrapper = linked[1]
         delivery = wrapper["delivery"]
-        valid = (actual == stored and wrapper["trace_seq"] == envelope["seq"]
+        valid = (actual == stored and envelope["delivered_us"] <= stored_tick
+                 and wrapper["trace_seq"] == envelope["seq"]
                  and (delivery["event_id"],delivery["producer_seq"],delivery["produced_tick_us"],delivery["delivered_tick_us"])
                  == (envelope["event_id"],envelope["source_seq"],envelope["produced_us"],envelope["delivered_us"]))
         case.check(valid, f"stop/signer{member}/terminal", "governance", "matching latest original signer input and settled slot",
@@ -174,10 +248,10 @@ def terminal_slot(archive, events, profile, resume, case):
 
 
 def verify_stop(archive, manifest, scenario, profile, events, case):
-    last = events[-1] if events else None
+    last = last_committed(events)
     declared = manifest.get("last_committed_event")
     if last is None or declared is None:
-        case.check(None, "stop/last-committed", "schedule", "actual final EventRecord", "last complete row", declared)
+        case.check(None, "stop/last-committed", "schedule", "actual final EventRecord", "last committed row", declared)
         return
     actual = {"seq":last.row["seq"],"tick_us":last.tick,"reader":last.reader,
               **{k:last.row[k] for k in ("public_key_us","replay_position","l1_position")}}
@@ -189,11 +263,21 @@ def verify_stop(archive, manifest, scenario, profile, events, case):
                            "g_replace","gfr_resume","g_expire","gfr_expire","g_append","g_commit"}),None)
         if marked is not None:
             cursors[reader] = marked.position
-    valid = (actual == declared and last.tick == manifest["last_tick_us"] and len(events) == manifest["event_count"]
-             and len(events) <= manifest["limits"]["max_events"] and last.tick <= scenario["end"]["hard_end_us"])
+    cap_us, cap_events = scenario["end"]["hard_end_us"], profile["limits"]["max_events"]
+    clock = manifest.get("last_tick_us")
+    case.check(cap_us <= 160_000_000 and cap_events <= 1_000_000 and cap_events == manifest["limits"]["max_events"],
+               "stop/frozen-caps", "schedule", "frozen hard virtual-time and event limits",
+               {"virtual_us":160_000_000,"max_events":1_000_000}, {"virtual_us":cap_us,"max_events":cap_events})
+    valid = (actual == declared and len(events) == manifest["event_count"] <= cap_events
+             and uint(clock) and last.tick <= clock <= cap_us)
     case.check(valid, "stop/last-committed", "schedule", "actual committed tick and exact sealed prefix",
                declared, actual, last.location,last.tick)
-    if len(cursors) == 2:
+    normal_early = (manifest.get("termination") == "complete" and uint(clock)
+                    and clock < cap_us and len(events) < cap_events)
+    case.check(True if clock == last.tick else False if normal_early else None,
+               "stop/clock-and-commit", "schedule", "actual committed tick binds terminal stop",
+               clock, last.tick, last.location,last.tick)
+    if len(cursors) == 2 and all(positions.get(reader) is not None for reader in G_READERS):
         case.check(all(pc == capture_pc(positions.get(reader)) for reader,pc in cursors.items()),
                    "stop/final-public-cursors", "g", "sealed G positions match the last committed reader originals",
                    cursors, positions, last.location,last.tick)
@@ -207,7 +291,9 @@ def verify_stop(archive, manifest, scenario, profile, events, case):
     slot = terminal_slot(archive,events,profile,resume,case)
     first_cover = max(readers.values(),key=lambda row:row["seq"])
     case.results.regular_stop_evidence = {"target":resume.target,"next_regular":resume.target+11,
-                                         "first_reader_cover":first_cover,"readers":readers,"slot":slot,"last":actual}
+                                         "first_reader_cover":first_cover,"readers":readers,"slot":slot,"last":actual,
+                                         "last_observed_seq":events[-1].row["seq"],
+                                         "after_reader_cover_us":last.tick-first_cover["tick_us"]}
     case.check(first_cover["seq"] <= last.row["seq"] and first_cover["tick_us"] <= last.tick,
                "stop/after-reader-and-slot", "schedule", "actual final commitment follows independent endpoint",
                first_cover, actual, last.location,last.tick)
@@ -218,12 +304,18 @@ def capture_pc(raw):
         return position(raw)
     if not isinstance(raw,dict):
         return None
-    kind, key, index = raw["kind"].lower(),raw["key_us"],raw["index"]
+    tag, key, index = raw["kind"],raw["key_us"],raw["index"]
+    kind = "session_end" if tag == "SessionEnd" else tag.lower()
+    variant = {"resume":"L1","force":"L1","expire":"Height","espresso":"Espresso","session_end":"Session"}.get(kind)
+    if variant is None or set(index) != {variant} or not uint(key):
+        raise ValueError("sealed public cursor variant differs from its original replay kind")
     if kind in {"resume","force"}:
         indexes = l1_position(index["L1"])
     elif kind in {"expire","espresso"}:
-        indexes = (next(iter(index.values())),)
+        indexes = (index[variant],)
     else:
-        session = next(iter(index.values()))
+        session = index[variant]
         indexes = session["beta"],session["r"]
+    if not all(uint(i) for i in indexes):
+        raise ValueError("sealed public cursor includes an invalid position index")
     return key,kind,indexes
