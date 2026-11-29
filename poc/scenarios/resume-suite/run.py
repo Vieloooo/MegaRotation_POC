@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""Prepare, capture, seal and independently replay RESUME suite attempts."""
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+from bundle import (
+    CHECKER, PAIR_STREAMS, REVIEW_FILES, attempt_path, bind_corpus, check_bundle,
+    checked_ref, collect_capture, compare_events, copy_inputs, decode, file_ref, index_runtime,
+    make_interface, read_manifest, valid_sha,
+)
+from force_tools import runner as force
+from inputs import InputError, HERE, load_json
+from schedule import SCHEDULE
+
+LOCK = Path("/tmp/megaroation-poc-heavy.lock")
+WALL_PAUSE = {"grant_boundary": force.PAUSE_GRANT, "duration_us": 650_000}
+SHORT_REQUIRED = {
+    "E1", "E2", "E2-freeze-theta", "E3a", "E3b", "P1", "P1-path-late", "B1",
+    "B1-batcher-b30", "B1-batcher-b31", "B1-certifier-b32", "E2-E-first", "E2-B-first",
+    "E2-late-control", "B1-late-control", "B1-recovery-b60", "B1-recovery-b61", "B1-recovery-b62",
+}
+
+
+class Pending(ValueError):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def manifest_base(path, mode):
+    return {"schema_version": 1, "attempt_id": path.name, "mode": mode, "candidate_commit": None,
+            "layer": "independent_replay", "input_status": "PENDING", "execution": "NOT_RUN",
+            "termination": None, "scenario": None, "events": None,
+            "last_tick_us": None, "last_committed_event": None, "positions": None, "binary_sha256": {},
+            "capture_argv": [sys.executable, *sys.orig_argv[1:]], "runtime": None, "pending": [],
+            "stop_reason": None, "wall_pause": None, "error": None, "started_utc": now()}
+
+
+def bind_sources(archive):
+    for path in REVIEW_FILES:
+        relative = path.relative_to(force.REPO).as_posix()
+        archive.copy(relative, f"inputs/source/{relative}", path)
+
+
+def bind_binary(args, archive, manifest):
+    actual = force.candidate_state()
+    force.require_candidate(args.candidate, actual)
+    manifest.update(candidate_commit=args.candidate, checkout_before=actual)
+    if not valid_sha(args.binary_sha256) or args.binary.name != "m1-smoke":
+        raise InputError("bind m1-smoke using its full SHA-256")
+    ref = archive.copy("m1-smoke", "inputs/bin/m1-smoke", args.binary)
+    if ref["sha256"] != args.binary_sha256:
+        raise InputError("archived m1-smoke bytes differ from supplied SHA-256")
+    archived = checked_ref(archive.root, ref)
+    archived.chmod(0o755)
+    manifest["binary_sha256"]["m1-smoke"] = ref["sha256"]
+    return archived
+
+
+def read_pinned(path, sha, label):
+    if not valid_sha(sha):
+        raise InputError(f"pin a full SHA-256 for {label}")
+    raw = force.regular_file(path).read_bytes()
+    if force.digest(raw) != sha:
+        raise InputError(f"SHA-256 mismatch for {label}")
+    return decode(raw)
+
+
+def approved_tools(args, archive, manifest):
+    # The same coordinator card binds the reviewed revision, binary and installed ports.
+    card = read_pinned(args.review_card, args.review_card_sha256, "independent review card")
+    if (card.get("status"), card.get("candidate_commit"), card.get("m1_smoke_sha256")) != (
+        "VERIFIED", args.candidate, args.binary_sha256
+    ):
+        raise Pending("independent review does not cover this named candidate and binary")
+    checker_pin = card.get("checker_sha256")
+    if checker_pin != checker_fingerprint():
+        raise Pending("RS05 checker bytes differ from independent review card")
+    if not (HERE / "l1.py").is_file() or card.get("runtime_capture_v1") is not True:
+        raise Pending("RS01 --resume-suite, L1 driver or native capture adapter is not registered")
+    for item in manifest["requested_adapters"]:
+        if item not in card.get("verified_adapters", []):
+            raise Pending(f"scenario adapter has no same-candidate review: {item}")
+    ref = archive.copy("review_card", "inputs/review-card.json", args.review_card)
+    if ref["sha256"] != args.review_card_sha256:
+        raise InputError("review card changed during intake")
+    if card.get("final_helper"):
+        helper = card["final_helper"]
+        ref = archive.copy("final_helper", "inputs/bin/final-helper", Path(helper["path"]))
+        if ref["sha256"] != helper["sha256"]:
+            raise InputError("independent Final helper digest differs from review card")
+        checked_ref(archive.root, ref).chmod(0o755)
+        manifest["binary_sha256"]["final_helper"] = ref["sha256"]
+    env = {}
+    for variable, tool in card.get("runtime_tools", {}).items():
+        if not variable.startswith(("RESUME_SUITE_", "FORCE_SUITE_")) or variable == "RESUME_SUITE_INVOCATION":
+            raise InputError(f"unexpected runtime dependency variable: {variable}")
+        path = Path(tool["path"]).resolve(strict=True)
+        if force.hash_file(path) != tool["sha256"]:
+            raise InputError(f"runtime dependency changed: {variable}")
+        env[variable] = str(path)
+        manifest["binary_sha256"][variable] = tool["sha256"]
+    return card, env
+
+
+def checker_fingerprint():
+    files = {path.name: force.hash_file(path) for path in CHECKER.parent.glob("*.py")
+             if not path.name.startswith("test_")}
+    return force.digest(force.json_bytes(files).rstrip(b"\n"))
+
+
+def checker_pass(record, manifest, case):
+    manifest_path = Path(record["manifest"]).resolve(strict=True)
+    old = read_manifest(manifest_path, record["manifest_sha256"])
+    report = read_pinned(Path(record["report"]), record["report_sha256"], "RS05 report")
+    provenance = report["provenance"]
+    if (old["termination"], old["execution"], old["layer"], old["case_id"], old.get("synthetic"), old["candidate_commit"],
+            old["binary_sha256"], report["status"], report["layer"], report["case_id"], report["run_id"],
+            provenance["candidate_commit"], provenance["binary_sha256"],
+            provenance["evidence_manifest_sha256"], provenance["checker_sha256"]) != (
+                "complete", "EXECUTED", "end_to_end", case, False, manifest["candidate_commit"],
+                manifest["binary_sha256"], "PASS", "end_to_end", case, old["run_id"],
+                manifest["candidate_commit"], manifest["binary_sha256"], record["manifest_sha256"],
+                checker_fingerprint()):
+        raise Pending(f"short acceptance lacks same-revision RS05 PASS: {case}")
+    return manifest_path.parent, old
+
+
+def long_preflight(card, manifest):
+    records = card.get("short_acceptance", {})
+    if not SHORT_REQUIRED <= records.keys():
+        raise Pending("N64 requires passing short attempts: " + ", ".join(sorted(SHORT_REQUIRED - records.keys())))
+    for case in sorted(SHORT_REQUIRED):
+        checker_pass(records[case], manifest, case)
+    if "e2_pause" not in card:
+        raise Pending("N64 requires the same revision E2 650 ms acceptance attempt")
+    paused_root, paused = checker_pass(card["e2_pause"], manifest, "E2")
+    normal_root, normal = checker_pass(records["E2"], manifest, "E2")
+    outcome = pair_capture(normal_root, normal, paused_root, paused)
+    if outcome["status"] != "MATCH":
+        raise Pending("N64 requires a complete E2 wall-pause comparison")
+    calibration = card.get("long_resource_calibration")
+    if calibration is None:
+        raise Pending("N64 requires measured event, byte and wall-time projection from short attempts")
+    _root, short = checker_pass(records[calibration["short_case"]], manifest, calibration["short_case"])
+    metrics = calibration["projections"]
+    for name in ("estimated_events", "estimated_evidence_bytes", "free_floor_bytes", "host_wall_limit_s"):
+        if type(metrics.get(name)) is not int or metrics[name] <= 0:
+            raise InputError(f"invalid measured N64 resource field: {name}")
+    if not short["event_count"] or not short["indexed_payload_bytes"] or not short["runtime"]["elapsed_us"]:
+        raise Pending("the N64 calibration source lacks short runtime measurements")
+    if (metrics["estimated_events"] > manifest["limits"]["max_events"]
+            or metrics["estimated_evidence_bytes"] > manifest["limits"]["max_evidence_bytes"]):
+        raise Pending("N64 projection exceeds the frozen event or archive cap")
+    manifest["resource_calibration"] = {"source_attempt": short["attempt_id"], **metrics}
+    return metrics
+
+
+def shutdown(proc):
+    """Signal only the session created for this attempt."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+def live_progress(root, manifest, runtime, started):
+    hint = None
+    path = root / "runtime/events.jsonl"
+    if path.is_file():
+        with path.open("rb") as stream:
+            stream.seek(max(0, path.stat().st_size - 65536))
+            for raw in reversed(stream.read(65536).splitlines(keepends=True)):
+                if not raw.endswith(b"\n"):
+                    continue
+                try:
+                    row = decode(raw)
+                    if row["run_id"] == manifest["run_id"] and row["outcome"] == "COMMITTED":
+                        hint = {"seq": row["seq"], "tick_us": row["delivery"]["delivered_tick_us"],
+                                "reader": row["recipient"], "replay_position": row["replay_position"]}
+                        break
+                except (ValueError, KeyError, TypeError):
+                    continue
+    snapshot = {"attempt_id": manifest["attempt_id"], "candidate_commit": manifest["candidate_commit"],
+                "host_elapsed_us": (time.monotonic_ns() - started) // 1000, "runtime_pid": runtime["pid"],
+                "host_observed_utc": now(), "candidate_emitted_hint": hint,
+                "disk_free_bytes": shutil.disk_usage(root).free}
+    temp = root / "live.tmp"
+    temp.write_bytes(force.json_bytes(snapshot))
+    temp.replace(root / "live.json")
+
+
+def launch(argv, root, name, env, manifest, wall_limit_s, disk_floor, formal):
+    limit = time.monotonic() + wall_limit_s
+    started = time.monotonic_ns()
+    runtime = {"argv": argv, "started_utc": now(), "wall_limit_s": wall_limit_s, "elapsed_us": None,
+               "exit_code": None, "wall_limited": False, "disk_limited": False, "stdout": None, "stderr": None}
+    manifest["runtime"] = runtime
+    with (root / f"{name}.stdout").open("xb") as out, (root / f"{name}.stderr").open("xb") as err:
+        proc = subprocess.Popen(argv, cwd=root, env=env, stdout=out, stderr=err, start_new_session=True)
+        runtime["pid"] = proc.pid
+        if formal:
+            manifest.update(execution="EXECUTED", layer="end_to_end", capture_argv=argv,
+                            termination="infrastructure_error")
+        try:
+            while proc.poll() is None:
+                left = limit - time.monotonic()
+                runtime["wall_limited"] = left <= 0
+                runtime["disk_limited"] = shutil.disk_usage(root).free < disk_floor
+                if formal:
+                    live_progress(root, manifest, runtime, started)
+                if runtime["wall_limited"] or runtime["disk_limited"]:
+                    break
+                try:
+                    proc.wait(timeout=max(0, min(5, left)))
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            shutdown(proc)
+            runtime.update(exit_code=proc.returncode, ended_utc=now(),
+                           elapsed_us=(time.monotonic_ns() - started) // 1000)
+            runtime["stdout"] = file_ref(root, f"{name}.stdout")
+            runtime["stderr"] = file_ref(root, f"{name}.stderr")
+    return proc.returncode
+
+
+def check_preflight(archive, manifest, binary):
+    root = archive.root
+    receipt = root / "native-input-receipt.json"
+    argv = [str(binary), "--resume-suite-check", "--scenario", manifest["scenario"]["path"],
+            "--input-root", str(root), "--output", str(receipt)]
+    code = launch(argv, root, "preflight", os.environ, manifest, 30, 0, False)
+    if code or not receipt.is_file():
+        raise Pending("native --resume-suite-check did not produce an input receipt")
+    value = load_json(receipt)
+    if (value["result"], value["run_id"], value["scenario_sha256"], value["profile_sha256"], value["materials"], value["config_ref"]) != (
+        "INTERFACE_INPUT_BOUND", manifest["run_id"], manifest["scenario"]["sha256"],
+        manifest["profile"]["sha256"], manifest["materials"], manifest["config_ref"],
+    ):
+        raise InputError("native input receipt failed version/run/digest binding")
+    manifest["native_input_receipt"] = file_ref(root, receipt.name)
+
+
+def reject_unusable_pair(normal, paused):
+    for row in (normal, paused):
+        if (row["execution"], row["termination"], row["layer"], row["checkout_before"]["dirty"],
+                row.get("synthetic")) != (
+            "EXECUTED", "complete", "end_to_end", False, False
+        ):
+            raise InputError("paired attempts must both be complete executions of a clean named candidate")
+    keys = ("candidate_commit", "scenario", "profile", "materials", "run_id", "seeds", "binary_sha256")
+    if any(normal.get(key) != paused.get(key) for key in keys):
+        raise InputError("pair candidate, seeds, binary or exact scenario bytes differ")
+    for field in ("genesis", "public_config_projection"):
+        if normal["files"][field] != paused["files"][field]:
+            raise InputError(f"paired {field} binding differs")
+    if normal["wall_pause"] is not None or paused["wall_pause"] != WALL_PAUSE:
+        raise InputError("pair requires one baseline and one named 650 ms wall pause")
+
+
+def pair_capture(normal_root, normal, paused_root, paused):
+    reject_unusable_pair(normal, paused)
+    for root, manifest in ((normal_root, normal), (paused_root, paused)):
+        checked_ref(root, manifest["scenario"])
+        for field in ("profile", "genesis", "public_config_projection"):
+            checked_ref(root, manifest["files"][field])
+        for ref in manifest["materials"].values():
+            checked_ref(root, ref)
+    pause = paused.get("wall_pause_receipt")
+    if pause is None:
+        return {"status": "INCONCLUSIVE", "missing": ["actual wall pause receipt"]}
+    witness = decode(checked_ref(paused_root, pause).read_bytes())
+    if any(witness.get(key) != value for key, value in WALL_PAUSE.items()) or (
+            witness.get("run_id") != paused["run_id"] or type(witness.get("elapsed_us")) is not int
+            or witness["elapsed_us"] < 650_000):
+        raise InputError("candidate pause receipt does not bind the requested duration and actual delay")
+    difference = compare_events((normal_root, normal["events"]), (paused_root, paused["events"]))
+    if difference is not None:
+        return {"status": "DIFFERENT", "stream": "events", "first_difference": difference}
+    missing = []
+    for name in (*PAIR_STREAMS, "frozen_prefix"):
+        if name == "frozen_prefix" and normal["end"]["freeze"]["kind"] == "none":
+            continue
+        left = normal.get(name) if name == "frozen_prefix" else normal.get("pair_streams", {}).get(name)
+        right = paused.get(name) if name == "frozen_prefix" else paused.get("pair_streams", {}).get(name)
+        if not left or not right:
+            missing.append(name)
+            continue
+        checked_ref(normal_root, left)
+        checked_ref(paused_root, right)
+        if left["sha256"] != right["sha256"]:
+            return {"status": "DIFFERENT", "stream": name, "baseline": left, "paused": right}
+    return {"status": "INCONCLUSIVE", "missing": missing} if missing else {"status": "MATCH"}
+
+
+def bind_baseline(args, archive, manifest):
+    path = args.paired_manifest.resolve(strict=True)
+    baseline = read_manifest(path, args.paired_manifest_sha256)
+    root = path.parent
+    # Reuse the compatibility gate against a prospective paused attempt.
+    reject_unusable_pair(baseline, {**manifest, "files": archive.files, "execution": "EXECUTED",
+                                    "termination": "complete", "layer": "end_to_end"})
+    checked_ref(root, baseline["scenario"])
+    checked_ref(root, baseline["events"])
+    ref = archive.copy("baseline", "inputs/baseline-manifest.json", path)
+    if ref["sha256"] != args.paired_manifest_sha256:
+        raise InputError("baseline manifest changed during binding")
+    manifest["paired_baseline"] = {"path": str(path), "sha256": ref["sha256"]}
+
+
+def execute(args, archive, manifest, binary):
+    root = archive.root
+    card, runtime_env = approved_tools(args, archive, manifest)
+    floor = 0
+    if manifest["schedule_id"] == SCHEDULE:
+        metrics = long_preflight(card, manifest)
+        floor = metrics["free_floor_bytes"]
+        if args.wall_limit_s != metrics["host_wall_limit_s"]:
+            raise Pending("host wall limit differs from approved measured N64 projection")
+    if args.paired_manifest:
+        manifest["wall_pause"] = WALL_PAUSE
+        bind_baseline(args, archive, manifest)
+    resource = shutil.disk_usage(root)
+    reserve = manifest["limits"]["max_evidence_bytes"]
+    manifest["resources"] = {"start_disk_free_bytes": resource.free, "runtime_byte_cap": reserve,
+                             "disk_floor_bytes": floor, "reserved_bytes": reserve}
+    if resource.free < reserve + floor:
+        raise Pending("insufficient data-disk space for evidence cap and calibrated reserve")
+
+    tmp = root / "tmp"
+    tmp.mkdir()
+    adapter_plan = load_json(HERE / "port-plan.json")["cases"].get(manifest["case_id"])
+    invocation = {"candidate": args.candidate, "attempt_id": manifest["attempt_id"],
+                  "run_id": manifest["run_id"], "wall_pause": manifest["wall_pause"],
+                  "inputs": manifest["materials"], "runtime_tools": runtime_env,
+                  "genesis": archive.files["genesis"],
+                  "public_config_projection": archive.files["public_config_projection"],
+                  "boundary_plan": adapter_plan, "limits": manifest["limits"]}
+    ref = archive.put("runtime_invocation", "inputs/runtime-invocation.json", force.json_bytes(invocation))
+    runtime_env.update(RESUME_SUITE_INVOCATION=str(root / ref["path"]), TMPDIR=str(tmp),
+                       M1_CANDIDATE=args.candidate, PYTHONDONTWRITEBYTECODE="1")
+    manifest["environment_overrides"] = runtime_env
+    argv = [str(binary), "--resume-suite", "--scenario", manifest["scenario"]["path"],
+            "--input-root", str(root), "--output", str(root / "runtime")]
+    archive.verify()
+    with LOCK.open("a") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Pending(f"host heavy-task lock is busy: {LOCK}") from exc
+        launch(argv, root, "runtime", {**os.environ, **runtime_env}, manifest, args.wall_limit_s, floor, True)
+    try:
+        collect_capture(root, manifest)
+    finally:
+        index_runtime(archive, manifest)
+    manifest["resources"]["finish_disk_free_bytes"] = shutil.disk_usage(root).free
+    manifest["checkout_after"] = force.candidate_state()
+    force.require_candidate(args.candidate, manifest["checkout_after"])
+    for variable, path in card.get("runtime_tools", {}).items():
+        if force.hash_file(Path(path["path"])) != manifest["binary_sha256"][variable]:
+            raise InputError(f"runtime dependency changed during execution: {variable}")
+    archive.verify()
+
+
+def capture(args):
+    root = attempt_path(args.output)
+    archive = force.Archive(root)
+    manifest = manifest_base(root, args.command)
+    exit_status = 0
+    try:
+        if args.command == "interface":
+            scenario_ref, scenario, profile, events = make_interface(archive)
+            manifest.update(events=events, synthetic=True, termination="complete")
+        else:
+            scenario_ref, scenario, profile = copy_inputs(archive, args.input_root, args.case)
+            entry = bind_corpus(archive, scenario, args.input_root.resolve(strict=True))
+            manifest.update(requested_adapters=entry["required_adapters"], synthetic=False)
+            if args.command == "prepare":
+                manifest["pending"].extend(entry["required_adapters"])
+        manifest.update(scenario=scenario_ref, profile=scenario["profile"], case_id=scenario["case_id"],
+                        run_id=scenario["run_id"], seeds=scenario["seeds"], schedule_id=scenario["schedule_id"],
+                        limits=profile["limits"], materials=profile["materials"], end=scenario["end"],
+                        config_ref=profile["config_ref"],
+                        fault_batch_count=len(scenario["fault_batches"]), input_status="PREPARED")
+        bind_sources(archive)
+        archive.verify()
+        if args.command in ("preflight", "execute"):
+            binary = bind_binary(args, archive, manifest)
+            if args.command == "preflight":
+                check_preflight(archive, manifest, binary)
+            else:
+                execute(args, archive, manifest, binary)
+                if manifest["termination"] != "complete":
+                    exit_status = 3
+    except Pending as exc:
+        exit_status = 3
+        manifest["pending"].append(str(exc))
+    except KeyboardInterrupt:
+        exit_status = 130
+        manifest["pending"].append("runner interrupted")
+        if manifest["execution"] == "EXECUTED":
+            manifest["termination"] = "truncated"
+            try:
+                collect_capture(root, manifest)
+                index_runtime(archive, manifest)
+            except (ValueError, OSError, KeyError) as exc:
+                manifest["pending"].append(str(exc))
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        exit_status = 4
+        manifest.update(error=str(exc), termination="infrastructure_error")
+    finally:
+        manifest.update(files=archive.files, finished_utc=now())
+        archive.finish(manifest)
+    sha = force.hash_file(root / "manifest.json")
+    outcome = manifest["termination"] or "not_started"
+    print(f"{manifest['input_status']} / {manifest['execution']} / {outcome} {root} {sha}", flush=True)
+    if manifest["pending"] or manifest["error"]:
+        print(manifest["error"] or "; ".join(manifest["pending"]), file=sys.stderr)
+    should_replay = manifest["events"] is not None and args.command in ("interface", "execute")
+    if should_replay:
+        helper = None
+        if "final_helper" in archive.files:
+            ref = archive.files["final_helper"]
+            helper = (root / ref["path"], ref["sha256"])
+        code = check_bundle(root, sha, root / "rs05-report.json",
+                            "interface" if args.command == "interface" else "case", helper=helper)
+        return exit_status or code
+    return exit_status
+
+
+def positive(token):
+    try:
+        value = int(token)
+        if value > 0:
+            return value
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("must be a positive integer")
+
+
+def main():
+    signal.signal(signal.SIGTERM, force.interrupted)
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="command", required=True)
+    for name in ("prepare", "preflight", "interface", "execute"):
+        command = subs.add_parser(name)
+        command.add_argument("--output", type=Path, required=True)
+        if name != "interface":
+            command.add_argument("--case", type=Path, required=True)
+            command.add_argument("--input-root", type=Path, default=HERE)
+        if name in ("preflight", "execute"):
+            command.add_argument("--candidate", required=True)
+            command.add_argument("--binary", type=Path, required=True)
+            command.add_argument("--binary-sha256", required=True)
+        if name == "execute":
+            command.add_argument("--review-card", type=Path, required=True)
+            command.add_argument("--review-card-sha256", required=True)
+            command.add_argument("--wall-limit-s", type=positive, required=True)
+            command.add_argument("--paired-manifest", type=Path)
+            command.add_argument("--paired-manifest-sha256")
+    pair = subs.add_parser("pair")
+    pair.add_argument("--baseline", type=Path, required=True)
+    pair.add_argument("--baseline-sha256", required=True)
+    pair.add_argument("--paused", type=Path, required=True)
+    pair.add_argument("--paused-sha256", required=True)
+    pair.add_argument("--report", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "pair":
+            baseline, paused = args.baseline.resolve(), args.paused.resolve()
+            result = pair_capture(baseline.parent, read_manifest(baseline, args.baseline_sha256),
+                                  paused.parent, read_manifest(paused, args.paused_sha256))
+            result.update(baseline_manifest=args.baseline_sha256, paused_manifest=args.paused_sha256)
+            with args.report.open("xb") as stream:
+                stream.write(force.json_bytes(result))
+            print(result["status"])
+            return {"MATCH": 0, "DIFFERENT": 1, "INCONCLUSIVE": 2}[result["status"]]
+        if args.command == "execute" and bool(args.paired_manifest) != bool(args.paired_manifest_sha256):
+            parser.error("pair requires both baseline manifest and baseline SHA-256")
+        return capture(args)
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        parser.exit(4, f"RS06: {exc}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

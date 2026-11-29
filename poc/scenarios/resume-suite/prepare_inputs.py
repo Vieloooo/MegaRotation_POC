@@ -167,6 +167,7 @@ def generate():
 
     output["catalog.json"] = json_bytes({
         "version": 1, "genesis": reference("materials/genesis.bin"),
+        "public_config_projection": reference("materials/public-config.projection.json"),
         "budgets_us": {"n28_first_slot_to_g": 2_000_000, "n28_g_to_inbox": 6_000_000,
                        "n64_g_to_inbox": 40_000_000, "enter_stagger": 3_000,
                        "resume_prepare": 12_000_000, "resume_activation_offset": 10_000_000,
