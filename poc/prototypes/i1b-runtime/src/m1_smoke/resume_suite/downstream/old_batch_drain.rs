@@ -17,19 +17,38 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Deserialize)]
+struct BoundaryPlan {
+    schema_version: u64,
+    old_batch_drain: OldBatchDrainAuthorization,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct OldBatchDrainAuthorization {
-    pub branch: u64,
-    pub first_height: u64,
-    pub last_height: u64,
+struct OldBatchDrainAuthorization {
+    kind: OldBatchDrainKind,
+    reopen_batch_id: u64,
+    service: OldBatchDrainService,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OldBatchDrainKind {
+    FirstCommittedFifoRange,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OldBatchDrainService {
+    Batcher,
+    Certifier,
 }
 
 pub(crate) struct OldBatchDrain {
-    authorization: OldBatchDrainAuthorization,
     authorization_ref: FileRef,
     binding: FileRef,
     prev: CurrentCursor,
+    branch: u64,
     selected: Option<Selected>,
     release: Option<FileRef>,
     terminal: Option<(JobTerminal, FileRef)>,
@@ -43,6 +62,8 @@ struct Selected {
     job_ref: FileRef,
     evidence: FileRef,
     commitment: Hash32,
+    first: u64,
+    last: u64,
 }
 
 pub(crate) struct DrainClosure {
@@ -71,7 +92,11 @@ impl LiveDelivery {
             self.started,
             "old batch drain requires a started live Batcher",
         )?;
-        let authorization: OldBatchDrainAuthorization = read(&self.store, &authorization_ref)?;
+        let authorization: BoundaryPlan = read(&self.store, &authorization_ref)?;
+        check(
+            authorization.schema_version == 1 && authorization.old_batch_drain.reopen_batch_id != 0,
+            "unsupported old batch drain authorization",
+        )?;
         let batch = self.port.batch.as_mut().expect("live batching");
         if let Some(armed) = &batch.old_batch_drain {
             check(
@@ -86,19 +111,14 @@ impl LiveDelivery {
             .as_ref()
             .ok_or_else(|| problem("old batch drain needs the named accepted cursor"))?;
         let source = &self.port.sources[&batch.batcher_g];
+        let branch = source.selected().1;
         check(
-            source.selected().1 == authorization.branch
-                && batch
-                    .batcher
-                    .prefix
-                    .last()
-                    .is_some_and(|block| block.height() == prev.as_of())
-                && prev.cursor().height.checked_add(1) == Some(authorization.first_height)
-                && authorization
-                    .last_height
-                    .checked_sub(authorization.first_height)
-                    .is_some_and(|width| width <= 1),
-            "old batch drain authorization conflicts with the actual cursor, branch or range",
+            batch
+                .batcher
+                .prefix
+                .last()
+                .is_some_and(|block| block.height() == prev.as_of()),
+            "old batch drain authorization needs a current named cursor",
         )?;
         let accepted = acceptance(&batch.batcher, prev.written_at())
             .filter(|accepted| &accepted.submission().next == prev.cursor())
@@ -106,14 +126,14 @@ impl LiveDelivery {
         let binding = self.store.record(
             "old-batch-drain-arm",
             &json!({"delivery":at,
-            "authorization_ref":authorization_ref,"authorization":authorization,
-            "old_cursor":prev,"prior_acceptance":accepted}),
+                "authorization_ref":authorization_ref,"authorization":authorization.old_batch_drain,
+                "old_branch":branch,"old_cursor":prev,"prior_acceptance":accepted}),
         )?;
         let mut drain = OldBatchDrain {
-            authorization,
             authorization_ref,
             binding: binding.clone(),
             prev: prev.clone(),
+            branch,
             selected: None,
             release: None,
             terminal: None,
@@ -142,6 +162,9 @@ impl LiveDelivery {
         let Some(selected) = &drain.selected else {
             return Ok(None);
         };
+        if !super::material(&self.store, &release_ref)? {
+            return Ok(None);
+        }
         let release: Value = read(&self.store, &release_ref)?;
         if release["tx_hash"] != json!(selected.tx) {
             return Ok(None);
@@ -168,7 +191,9 @@ impl LiveDelivery {
                 && driver["queue_receipt"] == json!(receipt),
             "old batch drain release differs from the selected outbox",
         )?;
-        release_driver(&self.store, driver, &selected.raw, selected.tx)?;
+        if !release_driver(&self.store, driver, &selected.raw, selected.tx)? {
+            return Ok(None);
+        }
         check(
             drain
                 .release
@@ -194,7 +219,7 @@ impl OldBatchDrain {
         outbox: Option<&PreparedBatch>,
     ) -> PortResult<Result<bool, &'static str>> {
         let branch = batcher.selected().1;
-        if branch != self.authorization.branch {
+        if branch != self.branch {
             let next = self
                 .terminal
                 .as_ref()
@@ -228,12 +253,7 @@ impl OldBatchDrain {
             return Ok(Err("old_batch_drain_prior_work_not_reconciled"));
         }
         match batcher.source.next_range(cursor.cursor().height)? {
-            Some((_, first, last))
-                if first == self.authorization.first_height
-                    && last == self.authorization.last_height =>
-            {
-                Ok(Ok(true))
-            }
+            Some(_) => Ok(Ok(true)),
             _ => Ok(Err("old_batch_drain_authorized_fifo_range_missing")),
         }
     }
@@ -258,19 +278,25 @@ impl OldBatchDrain {
         let job: BatchJob = serde_json::from_value(witness["job"].clone())?;
         let frame = verify_payload(job.commitment(), job.payload())?;
         let raw = store.read(&prepared.raw_tx_ref)?;
+        let first = witness["first"]
+            .as_u64()
+            .ok_or_else(|| problem("old batch drain missing first height"))?;
+        let last = witness["last"]
+            .as_u64()
+            .ok_or_else(|| problem("old batch drain missing last height"))?;
         let (_, branch, _, _, rows) = source.selected();
         let chosen = rows
             .iter()
             .filter(|row| {
                 let height = row.state.metadata.height;
-                (self.authorization.first_height..=self.authorization.last_height).contains(&height)
+                (first..=last).contains(&height)
             })
             .collect::<Vec<_>>();
         check(
-            branch == self.authorization.branch
+            branch == self.branch
                 && prepared.prev_written_at == self.prev.written_at()
-                && witness["first"] == self.authorization.first_height
-                && witness["last"] == self.authorization.last_height
+                && self.prev.cursor().height.checked_add(1) == Some(first)
+                && last.checked_sub(first).is_some_and(|width| width <= 1)
                 && witness["job"]["prev"] == json!(self.prev.cursor())
                 && job.id() == prepared.job_id
                 && commitment(&raw) == prepared.tx_hash
@@ -281,7 +307,7 @@ impl OldBatchDrain {
                     .records
                     .iter()
                     .map(|row| row.block_number)
-                    .eq(self.authorization.first_height..=self.authorization.last_height)
+                    .eq(first..=last)
                 && job
                     .execution_audit()
                     .iter()
@@ -301,6 +327,8 @@ impl OldBatchDrain {
             job_ref: prepared.job_ref.clone(),
             evidence: evidence.clone(),
             commitment: job.commitment(),
+            first,
+            last,
         });
         Ok(Some(evidence))
     }
@@ -365,8 +393,8 @@ impl OldBatchDrain {
                 && a.request_id() == selected.job
                 && a.commitment() == selected.commitment
                 && a.submission().prev == *self.prev.cursor()
-                && a.submission().first_height == self.authorization.first_height
-                && a.submission().last_height == self.authorization.last_height
+                && a.submission().first_height == selected.first
+                && a.submission().last_height == selected.last
                 && a.evidence().transaction["nonce"] == format!("0x{:x}", selected.nonce)
                 && json!(a)["identity"] == evidence["identity"],
             "old batch drain named acceptance differs from original transaction",
@@ -409,7 +437,7 @@ fn release_driver(
     driver: &Value,
     raw_ref: &FileRef,
     hash: Hash32,
-) -> PortResult<()> {
+) -> PortResult<bool> {
     let id = driver["command_id"]
         .as_u64()
         .filter(|id| *id > 0)
@@ -426,6 +454,9 @@ fn release_driver(
                 == Some(format!("{id:08}-rpc.json").as_str()),
         "old batch drain original command and RPC files disagree",
     )?;
+    if !super::material(store, &command_ref)? || !super::material(store, &rpc_ref)? {
+        return Ok(false);
+    }
     let original: Value = read(store, &command_ref)?;
     let rpc: Vec<Value> = read(store, &rpc_ref)?;
     let raw = hex(&store.read(raw_ref)?);
@@ -436,15 +467,15 @@ fn release_driver(
         original["command"] == json!({"id":id,"op":"submit","raw":raw})
             && reply["id"] == id
             && (recheck
-                || (reply["status"] == "ready" && reply["result"]["submitted_tx_hash"] == hash))
-            && rpc.iter().any(|exchange| {
-                exchange["request"]["method"] == "eth_sendRawTransaction"
-                    && exchange["request"]["params"] == json!([raw])
-                    && (recheck
-                        || (exchange["request"]["id"] == exchange["response"]["id"]
-                            && exchange["response"]["result"] == hash
-                            && exchange["result"]["Ok"] == hash))
-            }),
-        "old batch drain release lacks the original raw send exchange",
-    )
+                || (reply["status"] == "ready" && reply["result"]["submitted_tx_hash"] == hash)),
+        "old batch drain send command differs from the original raw transaction",
+    )?;
+    Ok(rpc.iter().any(|exchange| {
+        exchange["request"]["method"] == "eth_sendRawTransaction"
+            && exchange["request"]["params"] == json!([raw])
+            && (recheck
+                || (exchange["request"]["id"] == exchange["response"]["id"]
+                    && exchange["response"]["result"] == hash
+                    && exchange["result"]["Ok"] == hash))
+    }))
 }
