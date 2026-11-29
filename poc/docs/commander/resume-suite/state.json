@@ -237,14 +237,14 @@
       "matrix_index": ".build/commander-jobs/resume-suite-20261130/rs05/b813a51-matrix/index.json"
     },
     "RS06": {
-      "state": "running_e461f90_E2_pair_P1; scoped matrix waiting on pair gates; B1 groups held",
+      "state": "19 independent short cases released and waiting for host lock; 18 held for B1",
       "thread_id": "01a22858-569d-7d42-9355-28bd6cf714d5",
       "worktree": "/home/jy/.codex/worktrees/8b71/megaroation_poc",
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T07:27:23.195922+08:00",
-      "next_check_at": "2026-11-30T07:47:23.195922+08:00",
+      "last_checked_at": "2026-11-30T07:47:25.910440+08:00",
+      "next_check_at": "2026-11-30T08:07:25.910440+08:00",
       "start": "2026-11-30T01:26:47+08:00",
       "depends_on": "afcb41ad68ef38ce88122904c9258cbba021471e",
       "settings_evidence": {
@@ -304,7 +304,7 @@
       "E2 650 ms",
       "P1"
     ],
-    "status": "E2 baseline and pause independently PASS, pair MATCH. P1 executing.",
+    "status": "E2 baseline, pause and P1 PASS; E2 pair MATCH; independent short queue waiting for host lock",
     "review_card_sha256": "44662aecde9f60212797ec9baaa7bdc447bf671ac33ed2e4922c1a6e546346d2",
     "current_e2_attempt": ".build/commander-jobs/resume-suite-20261130/rs06/formal-e461f90-E2-20261129T224918279262987Z-002",
     "pair_report": ".build/commander-jobs/resume-suite-20261130/rs06/formal-e461f90-E2-pair-runner.json",
@@ -343,7 +343,7 @@
     "directed_T11_component_arms": 2,
     "suite_catalog_cases": 43,
     "queue_path": ".build/commander-jobs/resume-suite-20261130/rs06/b813a51-short-matrix",
-    "queue_handoff": "durable supervisor started; waiting for primary cases and reviewed replacement revision before deploying remaining 39",
+    "queue_handoff": "19 independent cases admitted; 18 held for B1; two retired case IDs excluded from all live queues.",
     "e461f90_independent_after_pair": 19,
     "b1_order_dependent_on_hold": 18,
     "next_card_sha256": "3a847945f618bd98686f9ee22809cc63b1484a8d1e7d27f18c693314a31f8655",
