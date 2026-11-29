@@ -613,13 +613,17 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
     headers, receipt_rows, _ = originals
     receipts = {raw["transactionHash"]: raw for raw, _ in receipt_rows}
     transactions = ctrl._transactions(originals, helpers)
-    need(set(transactions) == {"creation", "submitForce", "submitBatch"}, "unexpected original L1 transaction role")
+    roles = set(transactions)
+    if final_case and case_id == "long":
+        need({"creation", "submitBatch"} <= roles <= {"creation", "submitForce", "submitBatch"}, "unexpected original long L1 transaction role")
+    else:
+        need(roles == {"creation", "submitForce", "submitBatch"}, "unexpected original L1 transaction role")
     birth = delivery._one(transactions["creation"], "original Authority CREATE")
     boot, cfg, committee, caller = ctrl._bootstrap(birth, headers, archive.ref(files["binary_committee_authority"]), events, helpers)
     all_included = [tx for group in transactions.values() for tx in group]
     last_finalized = max((_detail(e)["height"] for e in _selected(events, "L1Finalized")), default=-1) if final_case and case_id == "long" else None
     verified = [ctrl._force(record, all_included, headers, events, helpers, cfg, committee, caller, allow_unfinalized_after=last_finalized)
-                for record in transactions["submitForce"]]
+                for record in transactions.get("submitForce", ())]
     controls, domains = [v[0] for v in verified], [v[1] for v in verified]
     scene = {"run_id": scenario["run_id"], "profile_hash": files["profile"]["sha256"]}
     kinds = {"SignerObservation", "Poll", "ProbeRoundDelivered", "SignDue", "Prepared", "ForceIncluded", "ForceFinalized", "ForceResolution"}
@@ -734,7 +738,9 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
     if final_case:
         final_case.check_history(report, case_id, archive, supplementary, records, assignments, launch[0], applied, g, cfg=config,
                                  grace=scenario["grace_us"], prefix=prefix, facts=facts, events=events, logs=logs, controls=controls, bootstrap=boot,
-                                 domains=domains, frontier=frontier, ctrl=ctrl, rules=helpers[-1], terminal=terminal)
+                                 domains=domains, frontier=frontier, ctrl=ctrl, rules=helpers[-1], terminal=terminal,
+                                 l1_originals=(indexes["l1_transactions_receipts"], headers, receipts) if case_id == "K2" else None,
+                                 policy=archive.ref(files["policy_history"]) if case_id == "long" else None)
     else:
         _check_k3(archive, report, facts, events, applied, assignments, headers, receipts, indexes, public, prefix)
 

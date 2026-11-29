@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from intake import Archive, Missing, Rejected, _local_decoder, digest
@@ -69,9 +70,9 @@ class PrefixPreparation(unittest.TestCase):
         tx_hash = "0x" + "ab" * 32
         initial = {"nonce":2,"tx_hash":tx_hash,"release_seq":10}
         status = {"queue_seq":2,"tx_hash":tx_hash,"status":"unknown"}
-        first = {"payload":{"request_id":1},"position":{"block":8},"tx_hash":tx_hash,"nonce":2,
+        first = {"payload":{"request_id":1},"position":{"block":8,"tx":0,"log":0},"tx_hash":tx_hash,"nonce":2,
                  "observed":{"ForceIncluded":{"trace_seq":22}},"originals":{"receipt":{}}}
-        release = {"request_id":1,"action":"Submit","queue_seq":2,"trace_seq":11,"receipt":status,"enqueue":initial,
+        release = {"request_id":1,"action":"Submit","queue_seq":2,"trace_seq":11,"tick_us":14_000_000,"receipt":status,"enqueue":initial,
                    "raw_transaction":{"sha256":digest(b'signed-source-fixture')},"original":{}}
         retry = {**release,"action":"Reconcile","trace_seq":20,"enqueue":{**initial,"release_seq":19}}
         files = {"runtime/l1/queue-00000002.json":Original({"queue_seq":2,"slot":8,"action":initial}),
@@ -79,8 +80,21 @@ class PrefixPreparation(unittest.TestCase):
         self.assertEqual(final._lost_ack(files,[release,retry],first)["nonce"],2)
         with self.assertRaisesRegex(Rejected, "nonce or queue|nonce, hash or queue"):
             final._lost_ack(files,[release,{**retry,"enqueue":{**retry["enqueue"],"nonce":3}}],first)
-        with self.assertRaisesRegex(Rejected, "before original inclusion"):
-            final._lost_ack(files,[release,{**retry,"trace_seq":23}],first)
+        included_retry = {**retry,"trace_seq":23,"receipt":{**status,"status":"included"}}
+        self.assertEqual(len(final._lost_ack(files,[release,included_retry],first)["retry_events"]),1)
+        with self.assertRaisesRegex(Missing, "named receipt lookup"):
+            final._lost_ack(files,[release],first)
+        receipt = {"transactionHash":tx_hash}
+        tx = {"hash":tx_hash,"nonce":"0x2"}
+        header = {"hash":"canonical-block-8","transactions":[tx]}
+        command = {"op":"read","reader":"signer-0","query":{"kind":"block","height":8}}
+        l1_reply = {"status":"ready","reference_us":17_500_000,"result":{"block":{"number":8,"hash":header["hash"],
+                    "header_and_transactions":header,"receipts":[receipt]}}}
+        lookup = {"00000001-command.json":Original({"command":command,"reply":l1_reply})}
+        found = final._lost_ack(files,[release],first,(lookup,{8:(header,{})},{tx_hash:receipt}))
+        self.assertEqual(len(found["lookup_or_resend"]),1)
+        with self.assertRaisesRegex(Rejected, "nonce, hash or queue"):
+            final._lost_ack(files,[release,{**included_retry,"action":"Submit"}],first)
 
     def test_regular_transition_binds_same_record_physical_anchor(self):
         final = _local_decoder("final_cases")
@@ -92,15 +106,65 @@ class PrefixPreparation(unittest.TestCase):
         new = {"cid":[2]*32,"anchor":new_anchor,"plan":{"cause":"Handoff","reference_block":anchor["block"],"source_region":0,
                "region":1,"session":{"beta":0,"r":1},"window":{"h_min":11,"h_max":20}}}
         pos = position("Espresso", 20_200_000, 30)
-        event = {"row":{"seq":10},"loc":{},"raw":{},"data":{"detail":{"append":[{"last":10}],"position":pos,"events":[
+        next_anchor = {"timestamp_us":30_000_000,"block":{"height":20,"origin":12,"block_id":[6]*32}}
+        later = {"cid":[3]*32,"anchor":next_anchor,"plan":{"cause":"Handoff","reference_block":new_anchor["block"],"source_region":1,
+                 "region":2,"session":{"beta":0,"r":2},"window":{"h_min":21,"h_max":30}}}
+        appends = [{"last":10,"cid":old["cid"]},{"last":20,"cid":new["cid"]}]
+        event = {"row":{"seq":10},"loc":{},"raw":{},"data":{"detail":{"append":appends,"position":pos,"events":[
             {"body":{"SessionClosed":{"reason":"Complete","session":old["plan"]["session"]}},"position":pos},
-            {"body":{"SessionAssigned":{"descriptor":new}},"position":pos}]}}}
-        g = {10:{"state":{"metadata":current},"last_physical":"08"*32}}
+            {"body":{"SessionAssigned":{"descriptor":new}},"position":pos},
+            {"body":{"SessionClosed":{"reason":"Complete","session":new["plan"]["session"]}},"position":pos},
+            {"body":{"SessionAssigned":{"descriptor":later}},"position":pos}]}}}
+        g = {10:{"state":{"metadata":current},"last_physical":"08"*32,"kind":"PHYSICAL","cid":"01"*32},
+             20:{"state":{"metadata":{"height":20,"origin":12,"timestamp_us":30_000_000}},"last_physical":"06"*32,"kind":"PHYSICAL","cid":"02"*32}}
         cfg = {"genesis":{"timestamp_us":10_000_000},"l2_slot_us":1_000_000}
-        self.assertEqual(final._regular([event],initial,g,cfg,8_000_000,prefix,[])[0]["to"],1)
-        new_anchor["block"]["block_id"] = [7]*32
+        result = final._regular([event],initial,g,cfg,8_000_000,prefix,[])
+        self.assertEqual([(row["height"],row["to"]) for row in result],[(10,1),(20,2)])
+        appends[1]["cid"] = old["cid"]
+        with self.assertRaisesRegex(Rejected, "active CID"):
+            final._regular([event],initial,g,cfg,8_000_000,prefix,[])
+        appends[1]["cid"] = new["cid"]
+        next_anchor["block"]["block_id"] = [7]*32
         with self.assertRaisesRegex(Rejected, "verified anchor"):
             final._regular([event],initial,g,cfg,8_000_000,prefix,[])
+
+    def test_long_coverage_deficit_does_not_erase_violation(self):
+        final = _local_decoder("final_cases")
+        report = {"verdict":"INCONCLUSIVE","protocol_assertions":[],"missing_facts":[]}
+        deficit = final._assert(report,"LONG_PROTOCOL_COVERAGE",3,2,{},"quota",coverage=True)
+        self.assertEqual((deficit["verdict"],deficit["classification"]),("INCONCLUSIVE","COVERAGE_DEFICIT"))
+        violation = final._assert(report,"LONG_PHYSICAL_G_GAP",33_101_000,33_102_000,{},"gap")
+        final._assert(report,"LONG_SPARE_RECOVERY_WITHOUT_EXTRA_CONTROL",True,None,{},"coverage",coverage=True)
+        final.finish(report,"long",20)
+        self.assertEqual(report["case_acceptance"]["local_verdict"],"FAIL")
+        self.assertIs(report["first_difference"],violation)
+
+    def test_long_ordinary_incumbent_exclusion_is_not_reauthorization_coverage(self):
+        final = _local_decoder("final_cases")
+        initial = {"row":{"seq":1},"data":{"detail":{"descriptor":{"plan":{"region":0}}}}}
+        constructor = SimpleNamespace(json=lambda:{"administrative_mask":7},loc=lambda:{})
+        fault = {"batch":{"tick_us":12_000_000},"after":{"reachability":[0,31,7]}}
+        releases = [{"request_id":rid,"trace_seq":10+rid,"tick_us":13_000_000+rid*1_000_000,"action":"Submit","original":{}} for rid in (1,2)]
+        fresh = {(14,2):{"counted_pids":[10,11,12,13],"report":{}}}
+        def admitted(first, second):
+            controls = [{"control":{"payload":{"request_id":rid,"enabled_mask":mask}}} for rid,mask in ((1,first),(2,second))]
+            return final._long_reenabled(controls,[(fault,{})],[],initial,releases,fresh,constructor)
+        self.assertIsNone(admitted(6,1))
+        self.assertEqual(admitted(2,4)["region"],2)
+        fresh.clear()
+        self.assertIsNone(admitted(2,4))
+
+    def test_k4_halt_allows_prior_delivery_and_rejects_new_public_effects(self):
+        ctrl = _local_decoder("controls")
+        raw = SimpleNamespace(loc=lambda **keys:keys)
+        old = [{"row":{"seq":seq,"kind":kind},"raw":raw,"data":{}} for seq,kind in enumerate(("ProofObserved","RegionalDelivered","BatchActionReleased","DeliveryEvent"),1)]
+        allowed = ctrl._halt_suffix(old,0,allow_prior_prefix_delivery=True)
+        self.assertEqual(sum(allowed.values()),4)
+        with self.assertRaisesRegex(Rejected,"after PublicHalt"):
+            ctrl._halt_suffix(old,0)
+        bad = {"row":{"seq":5,"kind":"GfrReplayRecord"},"raw":raw,"data":{"detail":{"position":{"kind":"Resume"},"append":[],"events":[]}}}
+        with self.assertRaisesRegex(Rejected,"after PublicHalt"):
+            ctrl._halt_suffix([*old,bad],0,allow_prior_prefix_delivery=True)
 
     def test_slow_wait_and_commit_require_original_ordering_watermark(self):
         adapter = _local_decoder("frozen_delivery")

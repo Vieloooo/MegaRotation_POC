@@ -522,7 +522,28 @@ def _probe_delivery(round_report, delivered, signer, decision, tick, loc):
     return result
 
 
-def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs, frontier):
+def _halt_suffix(events, halt_seq, *, allow_prior_prefix_delivery=False):
+    forbidden = {"GAccepted", "GovernanceActionReleased", "ForceResolution", "ForceIncluded", "ForceFinalized", "Handoff",
+                 "Create", "Prepare", "Ready", "Enter"}
+    if allow_prior_prefix_delivery:
+        forbidden.update(("GPadding", "Resume", "ResumeApplied", "ResumeIncluded", "ResumeFinalized", "Wake", "PublicWake"))
+    else:
+        forbidden.update(("ProofObserved", "RegionalDelivered", "BatchActionReleased", "DeliveryEvent"))
+    permitted = Counter()
+    for event in events:
+        if event["row"]["seq"] <= halt_seq:
+            continue
+        kind = event["row"]["kind"]
+        replay = event["data"]["detail"] if kind == "GfrReplayRecord" else None
+        need(kind not in forbidden and (replay is None or not (replay["append"] or replay["events"]
+             or allow_prior_prefix_delivery and replay["position"]["kind"] in ("Force", "Resume"))),
+             "recorded output or assignment after PublicHalt", _loc(event))
+        if kind in ("ProofObserved", "RegionalDelivered", "BatchActionReleased", "DeliveryEvent"):
+            permitted[kind] += 1
+    return dict(permitted)
+
+
+def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs, frontier, *, allow_prior_prefix_delivery=False):
     force = _event(events, "ForceResolution")
     accepted = _event(events, "GAccepted")
     resolution, g = force["data"], accepted["data"]["detail"]
@@ -576,18 +597,12 @@ def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs, fr
          and expiry["row"]["seq"] < halt["row"]["seq"] and expiry["row"]["delivered_us"] == halt["row"]["delivered_us"],
          "PublicHalt does not bind original Expire replay record", _loc(halt))
     halt_seq = halt["row"]["seq"]
-    no_more = {"GAccepted", "GovernanceActionReleased", "ForceResolution", "ForceIncluded", "ForceFinalized", "Handoff",
-               "Create", "Prepare", "Ready", "Enter", "ProofObserved", "RegionalDelivered", "BatchActionReleased", "DeliveryEvent"}
-    tail_events = [e for e in events if e["row"]["seq"] > halt_seq]
-    for event in tail_events:
-        kind = event["row"]["kind"]
-        need(kind not in no_more and (kind != "GfrReplayRecord" or not (event["data"]["detail"]["append"] or event["data"]["detail"]["events"])),
-             "recorded output or assignment after PublicHalt", _loc(event))
+    permitted = _halt_suffix(events, halt_seq, allow_prior_prefix_delivery=allow_prior_prefix_delivery)
     tail_logs = [log for log in logs if log["seq"] > halt_seq]
     for log in tail_logs:
         need(not log["step"]["actions"], "recorded governance action after PublicHalt", log["decision"])
     tail_frames = [frame for frame in espresso["records"] if frame["finalized_us"] >= halt["row"]["delivered_us"]]
-    need(bool(tail_frames) and all(not frame["messages"] for frame in tail_frames)
+    need(bool(tail_frames) and (allow_prior_prefix_delivery or all(not frame["messages"] for frame in tail_frames))
          and (stop_detail["branch"], stop_detail["height"], stop_detail["hard_end_us"]) == (branch + 1, height, stop["row"]["delivered_us"])
          and stop_detail["independent_delivery_wired"] is (frontier is not None)
          and stop_detail["replay_pc"] == public[-1]["data"]["detail"]["position"],
@@ -608,7 +623,9 @@ def _public(events, authorized, bootstrap, grace, probes, espresso, l1, logs, fr
             "halt": {"trace_seq": halt_seq, "tick_us": halt["row"]["delivered_us"], "position": expire_pos, "original": _loc(halt),
                      "expire_record": _loc(expiry), "no_action_governance_steps": len(tail_logs), "observed_recovery_probes": rounds,
                      "terminal": _loc(stop), "terminal_trace_seq": stop["row"]["seq"], "l1_included": latest[0], "l1_finalized": latest[1],
-                     "scope": "recorded trace, indexed governance and PELG suffix only"},
+                     "scope": "recorded trace, indexed governance and PELG suffix only",
+                     **({"late_observations_or_delivery_events": permitted, "nonempty_pelg_objects": sum(bool(row["messages"]) for row in tail_frames)}
+                        if allow_prior_prefix_delivery else {})},
             "earliest_missing_expire_us": expire, "reported_progress_us": g["position"]["key_us"]}, assertion
 
 
