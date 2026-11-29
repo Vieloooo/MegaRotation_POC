@@ -469,15 +469,16 @@ fn final_capacity_gfr_high_prefix_and_stop_restore() {
         Err(BridgeError::Capacity)
     ));
     let plan = long.plan_record(&record).unwrap();
-    struct FileOwner(std::path::PathBuf);
+    struct FileOwner {
+        path: std::path::PathBuf,
+        snapshot: Vec<u8>,
+    }
     impl DurableCommitPort for FileOwner {
         fn verify_commit(&self, hash: Hash32, receipt: &[u8]) -> Result<(), BridgeError> {
-            if receipt != self.0.as_os_str().as_encoded_bytes()
-                || std::fs::read(&self.0)
-                    .ok()
-                    .and_then(|bytes| bytes.get(..32).map(|head| head.to_vec()))
-                    .as_deref()
-                    != Some(hash.as_bytes().as_slice())
+            let bytes = std::fs::read(&self.path).map_err(|_| BridgeError::SourceMismatch)?;
+            if receipt != self.path.as_os_str().as_encoded_bytes()
+                || bytes.get(..32) != Some(hash.as_bytes().as_slice())
+                || bytes.get(32..) != Some(self.snapshot.as_slice())
             {
                 return Err(BridgeError::SourceMismatch);
             }
@@ -486,7 +487,10 @@ fn final_capacity_gfr_high_prefix_and_stop_restore() {
     }
     let snapshot = plan.candidate_bytes().to_vec();
     let path = std::env::temp_dir().join(format!("long-stop-receipt-{}", std::process::id()));
-    let owner = FileOwner(path.clone());
+    let owner = FileOwner {
+        path: path.clone(),
+        snapshot: snapshot.clone(),
+    };
     let mut file = std::fs::File::options()
         .create_new(true)
         .write(true)
@@ -506,6 +510,24 @@ fn final_capacity_gfr_high_prefix_and_stop_restore() {
         StopLedger::restore(binding(&setup), &snapshot, receipt, &owner),
         Err(BridgeError::Capacity)
     ));
+    let original = std::fs::read(&path).unwrap();
+    let replace_durable = |bytes: &[u8]| {
+        let mut file = std::fs::File::options()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        file.sync_all().unwrap();
+    };
+    let mut tampered = original.clone();
+    tampered[32] ^= 1;
+    replace_durable(&tampered);
+    assert!(matches!(
+        StopLedger::restore_with_capacity(binding(&setup), &snapshot, receipt, &owner, capacity),
+        Err(BridgeError::SourceMismatch)
+    ));
+    replace_durable(&original);
     let recovered =
         StopLedger::restore_with_capacity(binding(&setup), &snapshot, receipt, &owner, capacity)
             .unwrap();
