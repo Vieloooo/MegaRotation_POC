@@ -1,0 +1,1 @@
+{"version":"fs06-replay-v1","initial_state":{"d-a":20,"d-b":20},"events":[{"seq":1,"tick_us":1,"kind":"AppendSnapshot","lane":"G","label":"G h20","state":{"G":{"first":19,"last":20}}},{"seq":2,"tick_us":1,"kind":"RESUME_APPLIED","lane":"Resume","label":"RESUME h18","state":{"G":{"height":18,"kind":"derived"}}},{"seq":3,"tick_us":2,"kind":"TailObserved"}]}

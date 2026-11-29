@@ -43,3 +43,5 @@ TMPDIR="$FS_JOB/fs06/actual-companion/tmp" \
 ~~~
 
 These tests run synthetic checkers in isolated subprocesses, verify scoped FAIL and INCONCLUSIVE handling, and exercise binding, Final tuple, exact typed projection and locator rejection. They replace pins only inside the test process. The standalone CLI checks its fixed pins, including when invoked with `--sample`.
+
+For the current sealed suite or a new user-supplied trace, see [Saved trace inputs and state updates](../../../web/force-suite/TRACE-FORMAT.md). The browser imports local files directly. `pack_trace.py` optionally binds JSON payloads from the archive, and `export_short_suite.py --empty` produces the portable file picker without case data. Run `node poc/verification/force-suite/replay/test_trace_input.js` with Node 22+ for the input contract checks.

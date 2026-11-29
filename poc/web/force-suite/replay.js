@@ -1,7 +1,7 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
-const model = JSON.parse(byId("replay-data").textContent);
+function mountReplay(model) {
 const rows = model.rows;
 const actual = model.actualCompanion;
 const rowUnit = actual ? "events" : "attempts";
@@ -54,6 +54,13 @@ function preview(artifact, parent) {
   node("pre", artifact.preview || "(empty bytes)", parent);
 }
 
+function originalLink(path, parent) {
+  if (!model.suite?.archiveURL || !path) return;
+  const link = node("a", "打开封存原件", parent);
+  link.href = model.suite.archiveURL + path.split("/").map(encodeURIComponent).join("/");
+  link.target = "_blank"; link.rel = "noopener";
+}
+
 function showRow(row) {
   selected.replaceChildren();
   if (!row) {
@@ -65,20 +72,27 @@ function showRow(row) {
     "Trace artifact": row.file.artifact,
     "Trace locator": row.file.locator,
     "Trace artifact SHA-256": row.file.sha256,
-    "Trace line SHA-256 (including LF)": row.lineSha256,
-    "Raw frame": row.rawRef.path,
-    "Raw frame SHA-256": row.rawRef.sha256,
+    ...(row.lineSha256 ? {"Trace line SHA-256 (including LF)": row.lineSha256} : {}),
+    ...(row.rawRef ? {"Raw frame": row.rawRef.path,"Referenced SHA-256": row.rawRef.sha256} : {}),
     ...(!actual ? {"Frame codec": "Unknown in pinned FS04"} : {}),
   }, node("dl", null, selected));
   if (Object.keys(row.fixtureIds).length) {
     node("p", "Synthetic fixture identifiers", selected);
     definitionList(row.fixtureIds, node("dl", null, selected));
   }
+  if(row.originalFile) {
+    const evidence=node("p","",selected);
+    row.originalFile.slice(row.byteStart,row.byteEnd).arrayBuffer().then(buf=>crypto.subtle.digest("SHA-256",buf)).then(hash=>{
+      evidence.textContent="所选字节 SHA-256 · "+Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("");
+    });
+  }
   node("pre", row.raw, selected);
+  if (!row.rawRef) return;
+  originalLink(row.rawRef.path, selected);
   const details = node("details", null, selected);
   node("summary", "Raw frame bytes", details);
   const artifact = model.artifacts[row.rawRef.path];
-  if (actual && !artifact) node("p", "Original frame bytes are available in the archive.", details);
+  if (actual && !artifact && !model.suite?.localInput) node("p", "Original frame bytes are available in the archive.", details);
   preview(artifact, details);
 }
 
@@ -106,6 +120,7 @@ function inspect(ref) {
       node("p", "No preview for this exact locator.", selected);
     } else {
       preview(location || artifact, selected);
+      originalLink(ref.artifact, selected);
     }
   }
   byId("inspection").scrollIntoView({block: "start"});
@@ -154,7 +169,7 @@ function draw() {
     node("td", current.produced_us, tr);
     node("td", current.delivered_us, tr);
     node("td", current.outcome, tr);
-    node("td", current.rawRef.path, tr);
+    node("td", current.rawRef?.path ?? "行内记录", tr);
   }
   body.replaceChildren(fragment);
   text("cursor", row ? "Seq " + row.seq + " · " + row.delivered_us + " virtual µs" : "No matching " + rowUnit);
@@ -168,6 +183,7 @@ function draw() {
   byId("seek").value = String(cursor);
   playbackState();
   showRow(row);
+  if (model.suite) window.updateSuiteCursor?.(row);
 }
 
 function move(position) {
@@ -196,8 +212,8 @@ function clearFilters() {
 function populateFilters() {
   const labels = {
     kind: "Event kind", outcome: "Outcome", source: "Source", recipient: "Recipient", event_id: "Event ID",
-    region: "Fixture region", pid: "Fixture pid", cid: "Fixture cid",
-    request_id: "Fixture request", height: "Fixture height",
+    region: model.suite?"Region":"Fixture region", pid: model.suite?"PID":"Fixture pid", cid: model.suite?"CID":"Fixture cid",
+    request_id: model.suite?"Request":"Fixture request", height: model.suite?"Height":"Fixture height",
   };
   const controls = byId("filters");
   Object.entries(labels).forEach(([key, label]) => {
@@ -218,7 +234,7 @@ function populateFilters() {
     field.addEventListener("change", applyFilters);
     filters.set(key, field);
   });
-  byId("filter-note").hidden = !["region", "pid", "cid", "request_id", "height"].some(key => filters.has(key));
+  byId("filter-note").hidden = !!model.suite || !["region", "pid", "cid", "request_id", "height"].some(key => filters.has(key));
 }
 
 function showStreamMembers(items, parent, display) {
@@ -316,6 +332,10 @@ function showReport() {
     const details = node("details", null, byId("assertions"));
     const heading = node("summary", assertion.id + " · ", details);
     verdict(node("strong", null, heading), assertion.verdict);
+    if (assertion.sourceURL) {
+      const a=node("a",assertion.sourcePointer+" · 打开判定原件",details);
+      a.href=assertion.sourceURL;a.target="_blank";a.rel="noopener";
+    }
     node("pre", assertion.raw, details);
     const shown = new Set();
     assertion.refs.forEach(ref => {
@@ -368,9 +388,10 @@ function showProvenance() {
   verdict(byId("verdict"), model.verdict);
   let statuses;
   if (actual) {
-    text("result-label", "FS04 scoped verdict");
+    text("result-label", model.suite?.localInput ? "本地 trace" : model.suite ? "FS04 正式 gate" : "FS04 scoped verdict");
     byId("axes").setAttribute("aria-label", "FS04 companion statuses");
     statuses = {"Whole F1 suite": actual.suiteVerdict, "Evidence integrity": actual.evidenceIntegrity};
+    if (model.suite) statuses = {"Whole F1 suite": actual.suiteVerdict, "Companion report": model.suite.reportVerdict, "Local case": model.suite.local, "Evidence integrity": actual.evidenceIntegrity};
     text("attribution", actual.codeAttribution);
     byId("attribution-panel").hidden = false;
     byId("scope-panel").hidden = true;
@@ -389,6 +410,7 @@ function showProvenance() {
     node("span", label, card);
     verdict(node("strong", null, card), value);
   });
+  if (model.suite?.localInput) byId("attribution-panel").hidden=true;
   definitionList({
     ...model.binding,
     "Archive provenance": model.provenance,
@@ -404,6 +426,7 @@ function showProvenance() {
 }
 
 byId("play").addEventListener("click", () => {
+  if (model.suite) window.stopKeyPlay?.();
   if (timer !== null) {
     pause();
     return;
@@ -432,8 +455,17 @@ if (model.cutConflict) {
   text("cut-conflict", "FS04 cut conflict · " + model.cutConflict);
   byId("cut-conflict").hidden = false;
 }
+if (model.suite) {
+  window.stopReplay = () => { pause(); window.stopKeyPlay?.(); };
+  window.mountSuiteControls(model, inspect, seq => {
+    pause(); clearFilters(); move(traceSequences.get(String(seq)) ?? 0);
+  });
+}
 populateFilters();
 showProvenance();
 showObservations();
 showReport();
 draw();
+}
+
+if (byId("replay-data")) mountReplay(JSON.parse(byId("replay-data").textContent));
