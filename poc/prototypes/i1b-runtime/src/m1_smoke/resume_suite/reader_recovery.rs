@@ -207,7 +207,7 @@ pub(crate) fn materialize_stopped_gfr(
     check(
         seal.engine == Engine::Gfr
             && matches!(genesis, InitInput::Genesis { .. })
-            && inputs.reads.espresso.reader_id() == l1_reader_name(seal.point.reader).as_bytes(),
+            && named_gfr(seal.point.reader, inputs.reads),
         "wrong engine or role for durable GFR reconstruction",
     )?;
     validate_reopen(root, at, &seal, stop_ref)?;
@@ -281,8 +281,7 @@ pub(crate) fn reopen_gfr(
     let expected = &stopped.typed;
     for context in [&restored_inputs, &genesis_inputs] {
         check(
-            context.reads.espresso.reader_id()
-                == l1_reader_name(stopped.seal.point.reader).as_bytes(),
+            named_gfr(stopped.seal.point.reader, context.reads),
             "wrong named Espresso reader in recovery context",
         )?;
     }
@@ -308,6 +307,16 @@ pub(crate) fn reopen_gfr(
         });
     }
     let restored = ready_gfr(loaded, "checkpoint")?;
+    let original = validate_ledger(
+        root,
+        stopped.seal.stop,
+        &stopped.seal.point,
+        Engine::Gfr,
+        &stopped.seal.sources,
+    )?;
+    for context in [&restored_inputs, &genesis_inputs] {
+        check_gfr_frontier(context.reads, &original)?;
+    }
     let genesis = InitInput::Genesis {
         config: expected.state.config.clone(),
         genesis: expected.state.genesis.clone(),
@@ -474,6 +483,7 @@ pub(crate) fn stop_d(
 }
 
 pub(crate) struct DInputs<'a, 'data> {
+    pub reader: ReaderId,
     pub config: &'a DerivationConfig,
     pub genesis: &'a ExecutionAnchor,
     pub dep: &'a ValidatedDepFixture,
@@ -501,8 +511,8 @@ pub(crate) fn reopen_d(
     inputs: DInputs<'_, '_>,
 ) -> PortResult<Reopened<()>> {
     check(
-        live.is_none(),
-        "D replacement requires a genuinely stopped live engine",
+        live.is_none() && inputs.reader == stopped.seal.point.reader,
+        "D replacement requires the genuinely stopped named source",
     )?;
     validate_reopen(root, at, &stopped.seal, &stopped.sealed_ref)?;
     let expected: Checkpoint = read_json(root, &stopped.seal.checkpoint_ref)?;
@@ -672,11 +682,21 @@ pub(crate) fn verify_gfr_redelivery(
     root: &Path,
     at: Delivery,
     stopped: &StoppedGfr,
+    reopened_ref: &FileRef,
+    ledger: &[ReleasedInput],
     duplicate: &ReleasedInput,
     before: &GlobalCheckpoint,
     after: &ReplayState,
 ) -> PortResult<FileRef> {
-    validate_duplicate(root, at, &stopped.seal, duplicate)?;
+    validate_duplicate(
+        root,
+        at,
+        &stopped.seal,
+        &stopped.sealed_ref,
+        reopened_ref,
+        ledger,
+        duplicate,
+    )?;
     check(
         after.checkpoint() == *before,
         "redelivery changed the GFR checkpoint",
@@ -701,11 +721,21 @@ pub(crate) fn verify_d_redelivery(
     root: &Path,
     at: Delivery,
     stopped: &StoppedD,
+    reopened_ref: &FileRef,
+    ledger: &[ReleasedInput],
     duplicate: &ReleasedInput,
     before: &Checkpoint,
     after: &Derivation,
 ) -> PortResult<FileRef> {
-    validate_duplicate(root, at, &stopped.seal, duplicate)?;
+    validate_duplicate(
+        root,
+        at,
+        &stopped.seal,
+        &stopped.sealed_ref,
+        reopened_ref,
+        ledger,
+        duplicate,
+    )?;
     check(
         after.checkpoint() == *before,
         "redelivery changed the D checkpoint",
@@ -730,22 +760,108 @@ fn validate_duplicate(
     root: &Path,
     at: Delivery,
     seal: &Seal,
+    stop_ref: &FileRef,
+    reopened_ref: &FileRef,
+    ledger: &[ReleasedInput],
     duplicate: &ReleasedInput,
 ) -> PortResult<()> {
+    let reopened: Value = read_json(root, reopened_ref)?;
+    let previous: Delivery = serde_json::from_value(reopened["actual"].clone())?;
     check(
-        duplicate.reader == seal.point.reader
+        reopened["stop_ref"] == json!(stop_ref)
+            && reopened["engine"] == json!(seal.engine)
+            && reopened["point"] == json!(seal.point)
+            && reopened["genesis_ref"].is_object()
+            && (at.delivered_tick_us, at.causal_wave)
+                > (previous.delivered_tick_us, previous.causal_wave)
+            && duplicate.reader == seal.point.reader
             && at.event_id == duplicate.delivery.event_id
             && at.producer_seq == duplicate.delivery.producer_seq
             && at.produced_tick_us == duplicate.delivery.produced_tick_us
             && at.delivered_tick_us >= duplicate.delivery.delivered_tick_us
-            && at.delivered_tick_us >= seal.stop.delivered_tick_us
-            && matches!(
-                (seal.engine, duplicate.kind),
-                (_, InputKind::L1) | (Engine::Gfr, InputKind::Cut) | (Engine::D, InputKind::Da)
-            ),
-        "X05 duplicate is not the same named input or occurred before restart",
+            && ledger.contains(duplicate),
+        "X05 duplicate is not the same committed named input after this restart",
     )?;
-    reference_bytes(root, &duplicate.raw_ref)?;
+    validate_ledger(root, at, &seal.point, seal.engine, ledger)?;
+    let control = seal.point.control()?;
+    let recovered_batch = seal
+        .point
+        .recovered_batch
+        .as_ref()
+        .map(|batch| batch.position);
+    let raw = reference_bytes(root, &duplicate.raw_ref)?;
+    let bound = match (seal.engine, duplicate.kind) {
+        (Engine::Gfr, InputKind::Cut) => {
+            crate::m1_smoke::m4::project_cut(&raw)?.position == control
+        }
+        (_, InputKind::L1) => {
+            let row: Value = serde_json::from_slice(&raw)?;
+            named_l1(&row, seal.point.reader)?.1["events"]
+                .as_array()
+                .is_some_and(|events| {
+                    events.iter().any(|event| {
+                        let position = &event["position"];
+                        let same = |p: L1Position| {
+                            position["block"] == p.block
+                                && position["tx"] == p.tx
+                                && position["log"] == p.log
+                        };
+                        (event["event"] == "resume" && same(control))
+                            || (event["event"] == "cursor_advanced"
+                                && recovered_batch.is_some_and(same))
+                    })
+                })
+        }
+        (Engine::D, InputKind::Da) => {
+            let row: Value = serde_json::from_slice(&raw)?;
+            let position: L1Position = serde_json::from_value(row["request"]["position"].clone())?;
+            Some(position) == recovered_batch
+        }
+        _ => false,
+    };
+    check(
+        bound,
+        "redelivery does not name the X05 cut, control or recovered batch",
+    )
+}
+
+fn named_gfr(reader: ReaderId, inputs: &ReplayReads<'_>) -> bool {
+    let expected = match reader {
+        ReaderId::GfrA => super::upstream::Upstream::publisher_reader_id(),
+        other => l1_reader_name(other).as_bytes(),
+    };
+    inputs.espresso.reader_id() == expected
+}
+
+fn check_gfr_frontier(reads: &ReplayReads<'_>, originals: &Originals) -> PortResult<()> {
+    let mut q = 0;
+    while let Some((_, row)) = originals.espresso.get(&q) {
+        let actual = checked(reads.espresso.read(q))?;
+        check(actual == row, "reopened GFR has different named PELG bytes")?;
+        q += 1;
+    }
+    check(
+        reads.espresso.tip().map(|(height, _)| height) == q.checked_sub(1),
+        "reopened GFR sees a different named Espresso frontier",
+    )?;
+    let mut n = 0;
+    while let Some(hash) = originals.l1.get(&n) {
+        check(
+            matches!(reads.l1.header(n), poc_types::domain::InputStatus::Ready(header) if &header.hash == hash),
+            "reopened GFR has different named finalized L1 bytes",
+        )?;
+        n += 1;
+    }
+    check(
+        reads.l1.finalized_tip().map(|tip| tip.height) == n.checked_sub(1),
+        "reopened GFR sees a different named L1 frontier",
+    )?;
+    for (position, digest) in &originals.cuts {
+        check(
+            matches!(reads.l1.resume_cut(*position), poc_types::domain::InputStatus::Ready(basis) if &basis.digest == digest),
+            "reopened GFR has different named cut bytes",
+        )?;
+    }
     Ok(())
 }
 
@@ -753,6 +869,7 @@ fn validate_duplicate(
 struct Originals {
     espresso: BTreeMap<u64, (Vec<u8>, sim_espresso::FinalizedBlock)>,
     l1: BTreeMap<u64, Hash32>,
+    l1_refs: BTreeMap<u64, FileRef>,
     da: BTreeSet<(L1Position, Hash32)>,
     cuts: BTreeMap<L1Position, Hash32>,
 }
@@ -823,14 +940,13 @@ fn validate_ledger(
             }
             (_, InputKind::L1) => {
                 let value: Value = serde_json::from_slice(&raw)?;
-                check(
-                    value["gateway_reader"] == l1_reader_name(row.reader),
-                    "wrong reader in original L1 driver archive",
-                )?;
-                let height = value["height"]
-                    .as_u64()
-                    .ok_or_else(|| problem("missing named L1 height"))?;
-                let block = &value["verified_block"];
+                let (height, block) = named_l1(&value, row.reader)?;
+                if let Some(previous) = originals.l1_refs.insert(height, row.raw_ref.clone()) {
+                    check(
+                        previous == row.raw_ref,
+                        "conflicting named L1 source evidence",
+                    )?;
+                }
                 let hash = parse_hash(&block["hash"])?;
                 check(
                     block["number"] == height,
@@ -867,6 +983,28 @@ fn validate_ledger(
                 )?;
                 let position: L1Position = serde_json::from_value(request["position"].clone())?;
                 let commitment: Hash32 = serde_json::from_value(request["commitment"].clone())?;
+                let l1_ref: FileRef = serde_json::from_value(request["source_ref"].clone())?;
+                check(
+                    row.raw_ref.path
+                        == format!("rs03/live-da-delivery/{}.json", row.raw_ref.sha256)
+                        && originals.l1_refs.get(&position.block) == Some(&l1_ref),
+                    "DA does not refer to the reader's actual named L1 acceptance",
+                )?;
+                let l1: Value = read_json(root, &l1_ref)?;
+                let (_, l1) = named_l1(&l1, row.reader)?;
+                check(
+                    l1["events"].as_array().is_some_and(|events| {
+                        events.iter().any(|event| {
+                            event["event"] == "cursor_advanced"
+                                && event["position"]["block"] == position.block
+                                && event["position"]["tx"] == position.tx
+                                && event["position"]["log"] == position.log
+                                && parse_hash(&event["batch"]["commitment"])
+                                    .is_ok_and(|hash| hash == commitment)
+                        })
+                    }),
+                    "DA commitment absent at the named Inbox acceptance",
+                )?;
                 let body_ref: FileRef = serde_json::from_value(value["raw_body_ref"].clone())?;
                 let body = reference_bytes(root, &body_ref)?;
                 checked(batch_services::frame::verify_payload(commitment, &body))?;
@@ -888,6 +1026,27 @@ fn validate_ledger(
         "first recovered batch acceptance is missing from this named reader's original L1 frontier",
     )?;
     Ok(originals)
+}
+
+fn named_l1(value: &Value, reader: ReaderId) -> PortResult<(u64, &Value)> {
+    let name = l1_reader_name(reader);
+    let (height, block) = if value["gateway_reader"] == name {
+        (value["height"].as_u64(), &value["verified_block"])
+    } else if value["reader"] == name {
+        let ids = &value["commands"];
+        check(
+            ids[0]
+                .as_u64()
+                .zip(ids[1].as_u64())
+                .is_some_and(|(deliver, read)| deliver < read),
+            "GFR L1 delivery has no named driver command pair",
+        )?;
+        (value["block"]["number"].as_u64(), &value["block"])
+    } else {
+        return Err(problem("wrong reader in original L1 driver archive"));
+    };
+    let height = height.ok_or_else(|| problem("missing named L1 height"))?;
+    Ok((height, block))
 }
 
 fn parse_hash(raw: &Value) -> PortResult<Hash32> {
@@ -1062,12 +1221,12 @@ mod tests {
         let mut fresh_l1 = l1::Reader::resumable();
         let mut primary_stream = checked(ReaderState::with_capacity(
             crate::m1_smoke::profile::SOURCE.to_vec(),
-            b"public-a".to_vec(),
+            super::super::upstream::Upstream::publisher_reader_id().to_vec(),
             LogCapacity::STANDARD,
         ))?;
         let mut fresh_stream = checked(ReaderState::with_capacity(
             crate::m1_smoke::profile::SOURCE.to_vec(),
-            b"public-a".to_vec(),
+            super::super::upstream::Upstream::publisher_reader_id().to_vec(),
             LogCapacity::STANDARD,
         ))?;
         let observed_tick = 28_001_000;

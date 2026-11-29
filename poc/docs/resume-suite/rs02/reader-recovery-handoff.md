@@ -26,3 +26,7 @@ flock --close /tmp/megaroation-poc-heavy.lock cargo test --locked --offline \
 ```
 
 `X05_OVERLAY` 来自基线加叶和单行父模块注册。指向每次未使用的证据目录。预期输出为重建原生 GFR checkpoint 后通过 `InitInput::Checkpoint`，并与同名 genesis 重放逐项相等。
+
+RS01 需从真正的槽拿走旧引擎。GFR 可在 `DeliveryPublicReader` 所在文件增加消耗式 `into_recovery_parts(self)`（原 replay、具名 L1/PELG 输入侧和覆盖坐标），重开后用新 replay 重组槽。只读 recovery callback 用于给叶提供重放环境。旁路克隆不会形成现场重开。GfrA 使用实际 Publisher reader ID，GfrB 与 signer 使用现有具名 ID。
+
+GFR 的 L1 源账接收当前 `{reader,commands,block}` 或 `{gateway_reader,height,verified_block}` 封装。Cut 源账只在目标 GFR 真正取得并附着切面后写入。D 账使用 `rs03/live-da-delivery/<sha>.json`，绑定同读者原始 finalized acceptance、承诺和实际正文。重复送达保持原 event ID、producer sequence 与生产时刻，仅更新实际送达时刻和因果波。重投检查接收本次成功重开的引用和当前已提交的具名账本。GFR 可用幂等的实际切面重投，D 可复用现有具名位置幂等；只有授权收件方确实处理后才能记录比较。
