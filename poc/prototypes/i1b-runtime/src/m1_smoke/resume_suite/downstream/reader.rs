@@ -474,6 +474,10 @@ impl Reader {
         }
     }
 
+    pub(crate) fn invalidate_capabilities(&mut self) {
+        self.capabilities = None;
+    }
+
     pub(crate) fn capabilities(
         &mut self,
         at: Delivery,

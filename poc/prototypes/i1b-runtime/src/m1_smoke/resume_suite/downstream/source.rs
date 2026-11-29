@@ -158,6 +158,10 @@ impl GSource {
         )
     }
 
+    pub(super) fn applied_resume(&self, required: ResumeRequirement) -> bool {
+        self.applied_resumes.contains(&required)
+    }
+
     pub(crate) fn apply(
         &mut self,
         at: Delivery,
