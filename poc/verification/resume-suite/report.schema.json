@@ -127,6 +127,17 @@
         "required": ["round", "start_us", "end_exclusive_us", "actual_faults"]
       }
     },
+    "recovery_enter": {
+      "type": "object",
+      "required": ["cid", "act_us", "entries", "native_active_counts", "hub_tick_deltas_us", "first_final"]
+    },
+    "control_release_evidence": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["seq", "tick_us", "command_id", "nonce", "raw_tx_sha256", "source", "reconciliations"]
+      }
+    },
     "limitations": {
       "type": "array",
       "items": {

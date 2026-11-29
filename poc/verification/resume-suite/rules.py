@@ -45,10 +45,13 @@ class Results:
     d_cut_sources: dict = field(default_factory=dict)
     g_witnesses: list = field(default_factory=list)
     native_enter: dict = field(default_factory=lambda: defaultdict(dict))
+    native_finals: dict = field(default_factory=dict)
+    recovery_enter: dict | None = None
     g_verified: dict = field(default_factory=dict)
     g_history: dict = field(default_factory=lambda: defaultdict(list))
     releases: dict = field(default_factory=dict)
     control_releases: dict = field(default_factory=dict)
+    release_details: dict = field(default_factory=dict)
     batch_releases: dict = field(default_factory=lambda: defaultdict(list))
     release_frontier: int | None = None
     control_signatures: dict = field(default_factory=dict)

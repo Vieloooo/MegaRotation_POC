@@ -501,6 +501,10 @@ def verify_releases(events, results, archive, publications, profile, materials, 
                 observed, original, command, reply, previous = submissions[key]
                 current = reconcile_submission(archive, event, observed, original, command, reply, previous)
                 submissions[key] = observed, original, command, reply, current
+                results.release_details[key]["reconciliations"].append({
+                    "seq":event.row["seq"], "tick_us":event.tick, "command_id":command["id"],
+                    "source":event.raw.loc(), "status":current["status"],
+                })
                 results.ok(event, "governance/original-reconcile", "governance")
             except (OSError, KeyError) as error:
                 results.add(event, "INCONCLUSIVE", "governance/original-reconcile", "governance",
@@ -536,6 +540,11 @@ def verify_releases(events, results, archive, publications, profile, materials, 
             if "driver" in release:
                 command, reply, queue = release_submission(archive, event, release)
                 submissions[tx_hash] = event, release, command, reply, queue
+                results.release_details[tx_hash] = {
+                    "seq":event.row["seq"], "tick_us":event.tick, "command_id":command["id"],
+                    "nonce":release["nonce"], "raw_tx_sha256":raw.sha256, "source":event.raw.loc(),
+                    "reconciliations":[],
+                }
             owners[tx_hash] = raw.sha256, release["nonce"], raw_intent["sha256"]
             results.control_releases[tx_hash] = {"tick_us": event.tick, "original": event.raw.loc()}
             if "target_beta" in intent["request"]:
@@ -550,6 +559,9 @@ def verify_releases(events, results, archive, publications, profile, materials, 
                     or set(frontier.committee) != {member.hex() for member in committee}
                     or results.l1_send_ticks[tx_hash] < event.tick):
                 raise ValueError("actual receipt authorizes a different signer packet")
+            if tx_hash in results.release_details:
+                results.release_details[tx_hash].update(position=receipt.position, act_us=receipt.act_us,
+                                                         target=receipt.target, signers=sorted(by_signer))
             rechecks = [decode(archive.ref(ref).raw) for ref in intent["rechecks"]]
             if {x["signer"] for x in rechecks} != set(by_signer) or len(rechecks) != len(by_signer):
                 raise ValueError("original broadcast recheck from each contributing signer")
