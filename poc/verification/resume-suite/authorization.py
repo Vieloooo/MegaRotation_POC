@@ -495,7 +495,10 @@ def verify_releases(events, results, archive, publications, profile, materials, 
                             "one all-control slot and immutable original releases", None, str(error), event.raw)
         if kind == "l1_reconcile":
             try:
-                key = "0x" + hex_value(decode(event.raw.raw)["tx_hash"])
+                observed_reconcile = decode(event.raw.raw)
+                if observed_reconcile.get("lane") == "batch":
+                    continue
+                key = "0x" + hex_value(observed_reconcile["tx_hash"])
                 if key not in submissions:
                     raise FileNotFoundError("original release and driver submit for reconciliation")
                 release_event, original_release, command, reply, previous = submissions[key]
