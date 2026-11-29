@@ -4,12 +4,12 @@
   "host_id": "remote-ssh-discovered:xuelab_jump",
   "code_base": "3fbf7a672271068d2e2a4cd7f8af465f521a6abc",
   "doc_base": "c8a923427f7778fef7885f4af2cc53f73ab308aa",
-  "phase": "Corrected end-to-end E2 on b813a51 executing; E2-pause, P1 and B1 dispatched; directed T11 component evidence accepted",
+  "phase": "Formal E2 on b813a51 passed by both checkers; same-binary wall-pause followed by P1, B1 and remaining matrix",
   "monitor": {
     "interval_minutes": 20,
     "timezone": "Asia/Shanghai",
     "mode": "independent 20-minute status snapshots; idle coordinator wake enabled",
-    "last_event": "2026-11-30T05:47:13.153489+08:00",
+    "last_event": "2026-11-30T05:52:33.929731+08:00",
     "enabled": true,
     "worker_pid": 1400200,
     "live_file": ".build/commander-jobs/resume-suite-20261130/coordinator/monitor-live.json",
@@ -93,8 +93,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T05:32:14.839010+08:00",
-      "next_check_at": "2026-11-30T05:52:14.839010+08:00",
+      "last_checked_at": "2026-11-30T05:52:23.523747+08:00",
+      "next_check_at": "2026-11-30T06:12:23.523747+08:00",
       "start": "2026-11-30T01:11:57+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -125,8 +125,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T05:32:14.839010+08:00",
-      "next_check_at": "2026-11-30T05:52:14.839010+08:00",
+      "last_checked_at": "2026-11-30T05:52:23.523747+08:00",
+      "next_check_at": "2026-11-30T06:12:23.523747+08:00",
       "start": "2026-11-30T01:11:53+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -168,8 +168,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T05:32:25.293277+08:00",
-      "next_check_at": "2026-11-30T05:52:25.293277+08:00",
+      "last_checked_at": "2026-11-30T05:52:33.929731+08:00",
+      "next_check_at": "2026-11-30T06:12:33.929731+08:00",
       "start": "2026-11-30T01:12:00+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -211,14 +211,14 @@
       "review": "schema and declared examples validated; five 11-height traces independently recomputed",
       "last_checkpoint_at": "2026-11-30T01:05:47+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
-      "checker_candidate": "5716f5053424f8c65145a781b4adcef0753c6c4f",
+      "checker_candidate": "b08a1fa8ea105e7ffad8cd7dd26c3db02d39de3a",
       "component_evidence": "coordinator reran seven lightweight tests, all passed; complete native case verdict still open",
       "evidence": ".build/commander-jobs/resume-suite-20261130/coordinator/6795931-rs04-checkpoints.json",
       "pending": "first integrated E2 archive for full independent replay",
       "boundary_index": "9d2ab6cc1c5d1565dc733e930af52c801fffe5d4",
       "boundary_arms": {
-        "verified_at_required_layer": 27,
-        "partial": 20,
+        "verified_at_required_layer": 33,
+        "partial": 14,
         "no_original": 5
       },
       "independent_prefix": ".build/commander-jobs/resume-suite-20261130/rs05/live-e2/formal-e2-55d95c8/attempt-01/prefix-000037564/review.json",
@@ -263,9 +263,19 @@
     }
   },
   "release_sha": null,
-  "integration_sha": "7df0a4533a41f699d36a0d860347377ee734b3fa",
+  "integration_sha": "526eaf0ba5c27c91667a4d25d8d81c83accaa85d",
   "interface_release_sha": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
-  "formal_case_passes": [],
+  "formal_case_passes": [
+    {
+      "case": "E2",
+      "rev": "b813a511c86530e03d7a4b56f7b8f3a9f4eeabd2",
+      "manifest": ".build/commander-jobs/resume-suite-20261130/rs06/formal-b813a51-E2-20261129T213827356533502Z-002/manifest.json",
+      "sha256": "070a9e33c579737c74b9e3412e275de64a06a7e55f233fa1926f1a1547e5afbb",
+      "independent_report": ".build/commander-jobs/resume-suite-20261130/rs05/release-b813a51/formal-b813a51-E2-20261129T213827356533502Z-002.independent-c69497d.json",
+      "runner_report": ".build/commander-jobs/resume-suite-20261130/rs06/formal-b813a51-E2-20261129T213827356533502Z-002/rs05-report.json",
+      "end_us": 91510000
+    }
+  ],
   "release_under_test": {
     "commit": "b813a511c86530e03d7a4b56f7b8f3a9f4eeabd2",
     "scope": [
@@ -279,7 +289,11 @@
     "batcher_sha256": "caf3e5560a73d8d8e7ee28b1f08fbb67b988e2aadffb9ca540c2807f62b9809e",
     "current_e2_attempt": ".build/commander-jobs/resume-suite-20261130/rs06/formal-b813a51-E2-20261129T213827356533502Z-002",
     "stop": "both_d_verify_next_regular",
-    "status": "E2 EXECUTING; pair/P1/B1 dispatched"
+    "status": "E2 PASS, paired E2 running",
+    "e2_end_us": 91510000,
+    "e2_indexed_bytes": 518375971,
+    "e2_events": 48144,
+    "e2_pause_attempt": ".build/commander-jobs/resume-suite-20261130/rs06/formal-b813a51-E2-pause-20261129T215337623813533Z-001"
   },
   "prior_release": {
     "commit": "47549a3adf0f2fe1ed6e3f18a55343ce8fe93e3d",
@@ -304,5 +318,14 @@
     "e2_p1_prefix": ".build/commander-jobs/resume-suite-20261130/coordinator/47549a3-E2-P1-prefix.json",
     "p1_state": "original runner FAIL due raw layout; latest independent INCONCLUSIVE truncated",
     "p1_indexed_bytes": 1371519295
+  },
+  "short_matrix": {
+    "review_card": ".build/commander-jobs/resume-suite-20261130/coordinator/b813a51-short-matrix-review-card.json",
+    "sha256": "a247b34b43631e5c0354b105f3a7118c8b1f7bcd4ce5a36eccf8f5a77824d301",
+    "following_first_three": 39,
+    "directed_T11_component_arms": 2,
+    "suite_catalog_cases": 45,
+    "queue_path": ".build/commander-jobs/resume-suite-20261130/rs06/b813a51-short-matrix",
+    "queue_handoff": "RS06 instructed to build the recoverable serial queue; live queue state and ledger in queue_path"
   }
 }
