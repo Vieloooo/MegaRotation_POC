@@ -24,7 +24,7 @@ from regular_stop import capture_pc, chain_coordinates, terminal_slot, verify_st
 from replay import WIRE, g_cut_projection, pelg
 from rules import GState, Results, motion, recovery_reason, target_height
 from suite import Case, FREEZE_US, cross_progress, directed_t11, frozen_g
-from suite import long_coverage, long_schedule, recovered_enter_coverage, recovery_stop_case, terminal, window
+from suite import long_coverage, long_schedule, recovered_enter_coverage, recovery_stop_case, terminal, wall_pair, window
 
 SAMPLES = REPO / "poc/docs/resume-suite/rs01/interface-samples"
 
@@ -328,10 +328,23 @@ class CheckerTest(unittest.TestCase):
         verify_streams(archive,manifest,Case(facts,manifest),"baseline")
         self.assertEqual(len(facts.passed),6)
         self.assertFalse(facts.differences or facts.gaps)
+        optional = {**manifest,"case_id":"P1","pair_streams":{"batches":result["batches"]}}
+        partial = Results()
+        wall_pair(archive,optional,Case(partial,optional))
+        self.assertEqual(partial.passed,{"pair/baseline/batches-original"})
+        self.assertFalse(partial.differences or partial.gaps)
         result["batches"] = self.put("bad-but-repeatable.jsonl",b'{"verdict":"PASS"}\n')
         verify_streams(archive,manifest,Case(facts,manifest),"baseline")
         self.assertEqual(facts.differences[0]["check_id"],"pair/baseline/batches-original")
         self.assertEqual(facts.differences[0]["evidence"][0]["record"],"line 4")
+
+    def test_named_pair_streams_are_only_required_for_pair_cases(self):
+        archive = Archive(self.root)
+        for case_id in ("P1","B1","E2","resume-long-v2"):
+            manifest = {"case_id":case_id,"events":{"path":"original-events.jsonl"}}
+            with patch("suite.verify_streams") as verify:
+                wall_pair(archive,manifest,Case(Results(),manifest))
+            self.assertEqual(verify.called,case_id in {"E2","resume-long-v2"})
 
     def test_missing_ack_and_does_not_credit_truncated_case(self):
         self.add("regional_result", "publisher", self.put("region.bin", b"H3RS"))
