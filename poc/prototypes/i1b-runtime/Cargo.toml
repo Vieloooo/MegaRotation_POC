@@ -43,6 +43,7 @@ tonic = "=0.14.9"
 tonic-prost = "=0.14.9"
 prost = "=0.14.4"
 tokio-stream = { version = "=0.1.19", features = ["net"] }
+zstd = "=0.13.4"
 
 [build-dependencies]
 tonic-prost-build = "=0.14.9"
