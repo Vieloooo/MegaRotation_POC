@@ -18,7 +18,7 @@ from authorization import request_slot
 from check import check
 from d_inputs import advance
 from prefixes import projection
-from regular_stop import chain_coordinates, terminal_slot, verify_stop
+from regular_stop import capture_pc, chain_coordinates, terminal_slot, verify_stop
 from replay import WIRE, g_cut_projection, pelg
 from rules import GState, Results, motion, recovery_reason, target_height
 from suite import Case, FREEZE_US, cross_progress, directed_t11, frozen_g
@@ -208,18 +208,31 @@ class CheckerTest(unittest.TestCase):
         declared = {"seq":2,"tick_us":91_510_000,"reader":"gfr_b","public_key_us":91_500_000,
                     "replay_position":None,"l1_position":None}
         manifest = {"positions":capture_positions,"last_committed_event":declared,"last_tick_us":91_510_000,
+                    "termination":"complete",
                     "event_count":2,"limits":{"max_events":1_000_000},"stop_reason":"hub_says_complete"}
         scenario = {"case_id":"E2","end":{"hard_end_us":160_000_000,"stop":NEXT_REGULAR_STOP,"freeze":{"kind":"none"}}}
+        profile = {"limits":{"max_events":1_000_000}}
         facts.d_frontiers["d_a"] = SimpleNamespace(resumes=[resume])
         with (
                 patch("regular_stop.chain_coordinates",return_value={"d_b":{"seq":2,"tick_us":91_510_000}}),
                 patch("regular_stop.terminal_slot",return_value={"seq":2,"tick_us":91_510_000}),
         ):
-            verify_stop(archive,manifest,scenario,{},events,Case(facts,manifest))
+            verify_stop(archive,manifest,scenario,profile,events,Case(facts,manifest))
             self.assertFalse(facts.differences or facts.gaps)
             manifest["last_tick_us"] -= 10_000
-            verify_stop(archive,manifest,scenario,{},events,Case(facts,manifest))
-        self.assertEqual(facts.differences[0]["check_id"],"stop/last-committed")
+            verify_stop(archive,manifest,scenario,profile,events,Case(facts,manifest))
+            self.assertEqual(facts.differences[0]["check_id"],"stop/last-committed")
+            facts.differences.clear()
+            manifest.update(last_tick_us=160_000_000,event_count=3,positions=None,termination="truncated")
+            events.append(Event({"seq":3,"outcome":"WAIT","recipient":"gfr_a"},
+                                {"artifact":"events.jsonl","record":"line 3"}))
+            verify_stop(archive,manifest,scenario,profile,events,Case(facts,manifest))
+        self.assertFalse(facts.differences)
+        self.assertEqual({g["check_id"] for g in facts.gaps},{"stop/clock-and-commit","stop/final-public-cursors"})
+        self.assertEqual(capture_pc({"key_us":24,"kind":"SessionEnd","index":{"Session":{"beta":0,"r":0}}}),
+                         (24,"session_end",(0,0)))
+        with self.assertRaisesRegex(ValueError,"cursor variant"):
+            capture_pc({"key_us":24,"kind":"Espresso","index":{"Height":9}})
         self.assertTrue(recovery_stop_case(scenario))
         for name in ("E1","DA-reader-wait","E2-quorum-after-expire","resume-long-v2"):
             self.assertFalse(recovery_stop_case({**scenario,"case_id":name}))
@@ -255,17 +268,36 @@ class CheckerTest(unittest.TestCase):
                 "payload":{"request_id":1,"control_seq":1,"target_height":68},
                 "stage":{"APPLIED":applied},"released":True,"prepared":{"hash":tx,"nonce":2},
                 "finalized":{"hash":tx,"block_hash":block_hash,"block":32,"tx":0,"control":actual_pos,
-                             "succeeded":True}}}}}}
+                             "timestamp_s":64,"succeeded":True}}}}}}
         ref = self.put("terminal-slot.json",checkpoint)
         events.append(Event({"seq":4,"kind":"governance_frontier","run_id":self.run_id,"outcome":"COMMITTED",
                              "delivery":{"delivered_tick_us":91_510_000}},{"artifact":"events","record":"line 4"},
                             archive.ref(ref)))
         facts.releases[tx] = {"verified":True}
         case = Case(facts,{})
-        slot = terminal_slot(archive,events,{"config_ref":cfg},resume,case)
-        self.assertFalse(facts.gaps or facts.differences)
-        self.assertEqual(set(slot["signers"]),{"signer0","signer1","signer2"})
-        terminal_slot(archive,[events[0],events[1],events[3]],{"config_ref":cfg},resume,case)
+        with patch("regular_stop.slot_release_binding"):
+            slot = terminal_slot(archive,events,{"config_ref":cfg},resume,case)
+            self.assertFalse(facts.gaps or facts.differences)
+            self.assertEqual(set(slot["signers"]),{"signer0","signer1","signer2"})
+            terminal_slot(archive,[events[0],events[1],events[3]],{"config_ref":cfg},resume,case)
+            old = observations[2]["observation"]["delivered_event"]
+            new_source = self.put("new-signer2.json",{"kind":"live_signer_observation","reader":"signer2",
+                     "trace_seq":54,"input_receipts":[],
+                     "delivery":{"event_id":105,"producer_seq":105,
+                                 "produced_tick_us":91_000_000,"delivered_tick_us":91_000_000}})
+            newer = {"signer_id":2,"delivered_event":{**old,"seq":54,"source_seq":105,"event_id":105,
+                     "produced_us":91_000_000,"delivered_us":91_000_000,"raw_ref":new_source}}
+            new_ref = self.put("new-terminal-decision.json",{"decision":{"observation":newer}})
+            event = Event({"seq":4,"kind":"governance_evidence","outcome":"COMMITTED","run_id":self.run_id,
+                           "delivery":{"delivered_tick_us":91_000_000}},
+                          {"artifact":"events","record":"line 4"},archive.ref(new_ref))
+            events[-1].row["seq"] = 5
+            terminal_slot(archive,[*events[:3],event,events[-1]],{"config_ref":cfg},resume,case)
+            self.assertEqual(facts.differences[-1]["check_id"],"stop/signer2/terminal")
+            checkpoint["state"]["sign_at"] = []
+            events[-1].raw = archive.ref(self.put("short-terminal-slot.json",checkpoint))
+            with self.assertRaisesRegex(ValueError,"three durable signer slots"):
+                terminal_slot(archive,events,{"config_ref":cfg},resume,case)
         self.assertEqual(facts.gaps[-1]["check_id"],"stop/signer2/terminal")
 
     def test_missing_ack_and_does_not_credit_truncated_case(self):

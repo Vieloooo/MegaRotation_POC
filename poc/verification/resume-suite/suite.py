@@ -80,6 +80,7 @@ def capture(archive, manifest, scenario, case):
              and payload.get("run_id") == scenario["run_id"]
              and payload.get("last_tick_us") == manifest.get("last_tick_us")
              and payload.get("events") == manifest.get("events") and bool(payload.get("stop_reason"))
+             and (scenario["end"]["stop"] != NEXT_REGULAR_STOP or payload.get("stop_reason") == manifest.get("stop_reason"))
              and payload.get("last_public_positions") == manifest.get("positions"))
     complete = manifest["termination"] == "complete"
     case.check(valid if complete else None, "suite/capture", "schedule",
@@ -313,7 +314,9 @@ def terminal(case, scenario):
         return
     if name != "resume-long-v2":
         observed = (len(facts.resumes), len(controls))
-        case.check((observed == (1, 1)) if full_history or observed[1] > 1 else None, "case/one-resume", "l1",
+        unobserved = scenario["end"].get("stop") == NEXT_REGULAR_STOP and observed == (0,0)
+        case.check(None if unobserved else (observed == (1, 1)) if full_history or observed[1] > 1 else None,
+                   "case/one-resume", "l1",
                    "one successful RESUME and no Force", 1, len(controls), facts.source)
         for resume in facts.resumes:
             if name not in STOP_ONLY | {"B1-recovery-b62"} and prefix_ready:
@@ -338,7 +341,7 @@ def terminal(case, scenario):
                and results.release_frontier >= case.manifest["last_tick_us"] else None,
                "case/release-prefix", "governance", "original durable outbox covers terminal interval",
                case.manifest["last_tick_us"], results.release_frontier)
-    if complete and full_history and not controls:
+    if complete and full_history and not controls and scenario["end"].get("stop") != NEXT_REGULAR_STOP:
         case.check(False, "case/control-count", "l1", "recovery case sees successful controls", ">0", 0, facts.source)
 
 
@@ -551,14 +554,14 @@ def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
            "original driver submit and subsequent same-hash/nonce/command reconciliation", True, release,
            release and release["source"], release and release["tick_us"])
         if name == "P1" and set(hits) == {1, 2}:
+            profile = decode(archive.ref(scenario["profile"]).raw)
             try:
-                publisher_path(archive, manifest, scenario, case, public)
+                publisher_path(archive, manifest, scenario, case, public, events, profile)
             except (OSError, KeyError) as error:
                 eq(None, "P1/publisher-originals", "publisher", "sealed Publisher queue and endpoint originals",
                    "actual h2 held/reopened and independently verified h69 recorded", str(error))
             try:
-                force_window(archive, events, case, public,
-                             decode(archive.ref(scenario["profile"]).raw))
+                force_window(archive, events, case, public, profile)
             except (OSError, KeyError) as error:
                 eq(None, "P1/force-window-budget", "governance", "actual early per-signer observations and budget",
                    "two verified earliest Force activation bounds", str(error))

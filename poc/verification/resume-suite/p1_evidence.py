@@ -1,13 +1,13 @@
 """Replay the fault-specific Publisher originals for the P1 release case."""
 
-from archive import decode, digest
+from archive import decode, digest, position
 from prefixes import hex_value
 from live_evidence import original_observation
-from replay import pelg
+from replay import WIRE, pelg
 from rules import CONTROL_DELAY, SIGNERS
 
 
-def publisher_path(archive, manifest, scenario, case, public):
+def publisher_path(archive, manifest, scenario, case, public, events, profile):
     facts = case.results
     findings = {}
     facts.publisher_evidence = findings
@@ -61,6 +61,7 @@ def publisher_path(archive, manifest, scenario, case, public):
                   and stopped["detail"]["store_generation"] == resumed["detail"]["store_generation"]
                   and stopped["delivery"]["delivered_tick_us"] == fault["resolved_tick_us"]
                   and stopped_task == resumed_task and stopped_task is not None
+                  and stopped_task["result_sha256"] == before["regional"]["ancestry_ref"]["sha256"]
                   and (stopped_task["height"], stopped_task["task_number"], stopped_task["phase"],
                        stopped_task["attempt_count"]) == (2, before["task_number"], "queued", 0)
                   and resumed["delivery"]["delivered_tick_us"] == 30_000_000)
@@ -71,9 +72,32 @@ def publisher_path(archive, manifest, scenario, case, public):
     findings["old_h2_public_stop"] = exclusion_blob.loc()
     excluded = exclusion["detail"]
     halt = next((row for row in facts.g_history["gfr_a"] if row.halted_height == 1), None)
-    case.check(True if halt and excluded["key"] == old_key and excluded["phase"] == "stopped"
-               and bool(excluded.get("basis")) and ("gfr_a",2) not in facts.g_verified else None,
-               "P1/old-result-excluded", "publisher", "old h2 task has public exclusion and no G append",
+    if halt is None:
+        raise FileNotFoundError("independent GFR-A original Expire(h2)")
+    expire = next((e for e in events if e.row["seq"] == halt.seq and e.raw is not None), None)
+    if expire is None:
+        raise FileNotFoundError("GFR-A original Expire record")
+    record = decode(expire.raw.raw)
+    basis = excluded["basis"]
+    reader = WIRE.Reader(bytes.fromhex(basis["public_basis_hex"]),exclusion_blob.relative)
+    reader.expect(b"H3STOP\0\x01")
+    config, source, _ = (reader.frame(256) for _ in range(3))
+    parameters = tuple(reader.uint(8) for _ in range(3))
+    pc, record_id, event_id = position(reader.frame(128).hex()),reader.digest(),reader.digest()
+    reader.finish(None)
+    closed = [event["body"]["BranchClosed"] for identity,event in
+              zip(record["event_ids"],record["events"],strict=True)
+              if hex_value(identity) == event_id and "BranchClosed" in event["body"]]
+    exclusion_matches = (excluded["key"] == old_key and excluded["phase"] == "stopped"
+                         and basis["reason"] == "BranchClosed" and pc == halt.position
+                         and hex_value(record["record_id"]) == record_id
+                         and config.hex() == "0001"+profile["config_ref"]
+                         and any(row["source"] == source.decode("ascii") for row in public.values())
+                         and parameters == (CONTROL_DELAY,profile["session_end_grace_us"],profile["expire_us"])
+                         and closed == [{"branch":halt.branch,"reason":"Expired"}]
+                         and ("gfr_a",2) not in facts.g_verified)
+    case.check(exclusion_matches, "P1/old-result-excluded", "publisher",
+               "old h2 task is excluded by the exact original Expire branch closure",
                "h2 excluded by original public stop", excluded, exclusion_blob.loc())
 
     first = facts.g_verified.get(("gfr_a",69))
@@ -98,8 +122,9 @@ def publisher_path(archive, manifest, scenario, case, public):
              and row["service_generation"] == endpoint["service_generation"] == resumed["service_generation"]
              and submit["kind"] == "submission" and submit["height"] == done["height"] == 69
              and submit["key"] == done["key"] == row["detail"]["key"]
+             and hex_value(submit["key"]["cid"]) == first["cid"]
              and submit["task_number"] == row["detail"]["task_number"]
-             and len(payload) == len(endpoint["messages"]) > 0 and set(payload) <= set(actual["message_sha256"])
+             and len(payload) == len(endpoint["messages"]) > 0 and payload == actual["message_sha256"]
              and endpoint["admissible_q"] == actual["q"]
              and finalized.sha256 in public and first["position"] == (done["theta_us"], "espresso", (q,)))
     if done["proof_position"]["q"] == actual["q"]:
