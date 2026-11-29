@@ -15,7 +15,7 @@ import time
 from bundle import (
     CHECKER, PAIR_STREAMS, REVIEW_FILES, attempt_path, bind_corpus, check_bundle,
     checked_ref, collect_capture, compare_events, copy_inputs, decode, file_ref, index_runtime,
-    make_interface, read_manifest, valid_sha,
+    make_interface, read_manifest, valid_sha, verify_grant_pause,
 )
 from capture import AUTHORITY, native_resume
 from force_tools import runner as force
@@ -438,11 +438,7 @@ def pair_capture(normal_root, normal, paused_root, paused):
     pause = paused.get("wall_pause_receipt")
     if pause is None:
         return {"status": "INCONCLUSIVE", "missing": ["actual wall pause receipt"]}
-    witness = decode(checked_ref(paused_root, pause).read_bytes())
-    if any(witness.get(key) != value for key, value in WALL_PAUSE.items()) or (
-            witness.get("run_id") != paused["run_id"] or type(witness.get("elapsed_us")) is not int
-            or witness["elapsed_us"] < 650_000):
-        raise InputError("candidate pause receipt does not bind the requested duration and actual delay")
+    verify_grant_pause(paused_root, paused, WALL_PAUSE)
     difference = compare_events((normal_root, normal["events"]), (paused_root, paused["events"]))
     if difference is not None:
         return {"status": "DIFFERENT", "stream": "events", "first_difference": difference}
@@ -455,8 +451,9 @@ def pair_capture(normal_root, normal, paused_root, paused):
         if not left or not right:
             missing.append(name)
             continue
-        checked_ref(normal_root, left)
-        checked_ref(paused_root, right)
+        if not checked_ref(normal_root, left).stat().st_size or not checked_ref(paused_root, right).stat().st_size:
+            missing.append(name)
+            continue
         if left["sha256"] != right["sha256"]:
             return {"status": "DIFFERENT", "stream": name, "baseline": left, "paused": right}
     return {"status": "INCONCLUSIVE", "missing": missing} if missing else {"status": "MATCH"}

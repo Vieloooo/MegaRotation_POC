@@ -5,11 +5,13 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use poc_authorization::ValidatedRegistry;
 use poc_types::domain::{CanonicalObject, ExecutionAnchor, Pid, PublicConfig, RegistryRecord};
-use serde::Serialize;
+use prost::Message;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -18,17 +20,68 @@ use super::{
     api::{EventRecord, FaultReceipt, FileRef, TraceOutcome, VERSION},
     config::Profile,
 };
-use crate::m1_smoke::{
-    check,
-    force_suite::config::{decode_sha, reference_bytes},
-    problem,
-    worker::durable_file,
+use crate::{
+    m1_smoke::{
+        check,
+        force_suite::config::{decode_sha, reference_bytes},
+        problem,
+        worker::durable_file,
+    },
+    native_wire::Grant,
+    native_wire_support,
 };
 
 const EVENTS: &str = "runtime/events.jsonl";
 const FAULTS: &str = "runtime/fault-receipts.jsonl";
 const INDEX: &str = "runtime/capture.json";
 const FINAL_INPUTS: &str = "runtime/final-inputs.json";
+const PAUSE_RECEIPT: &str = "runtime/wall-pause-receipt.json";
+const GRANT_BOUNDARY: &str = "before-first-controlled-grant";
+const PAUSE_US: u64 = 650_000;
+
+#[derive(Deserialize)]
+struct PauseInvocation {
+    run_id: String,
+    wall_pause: Option<PauseRequest>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseRequest {
+    grant_boundary: String,
+    duration_us: u64,
+}
+
+pub(crate) struct GrantPause {
+    began: Instant,
+    start_tick_us: u64,
+    pid: u32,
+}
+
+pub(crate) struct PausedGrant {
+    elapsed_us: u64,
+    tick_us: u64,
+    pid: u32,
+}
+
+impl GrantPause {
+    pub(crate) fn duration(&self) -> Duration {
+        Duration::from_micros(PAUSE_US)
+    }
+
+    pub(crate) fn finish(self, tick_us: u64, prior_step: u64) -> PortResult<PausedGrant> {
+        let elapsed_us = u64::try_from(self.began.elapsed().as_micros())?;
+        check(
+            elapsed_us >= PAUSE_US && tick_us == self.start_tick_us && prior_step == 0,
+            "wall wait did not preserve the first controlled Grant boundary",
+        )?;
+        Ok(PausedGrant {
+            elapsed_us,
+            tick_us,
+            pid: self.pid,
+        })
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +159,7 @@ pub(crate) struct Capture {
     has_commit: bool,
     write_failed: bool,
     final_inputs: Option<FinalInputs>,
+    wall_pause_receipt: Option<FileRef>,
 }
 
 impl Capture {
@@ -136,7 +190,80 @@ impl Capture {
             has_commit: false,
             write_failed: false,
             final_inputs: None,
+            wall_pause_receipt: None,
         })
+    }
+
+    /// Called from the original Force first-Grant branch before allocating a step or sending.
+    pub(crate) fn begin_grant_pause(
+        &self,
+        invocation: &FileRef,
+        tick_us: u64,
+        prior_step: u64,
+        pid: u32,
+    ) -> PortResult<Option<GrantPause>> {
+        check(
+            prior_step == 0 && pid < 15 && self.wall_pause_receipt.is_none(),
+            "wall pause is only allowed before the first controlled Grant",
+        )?;
+        let request: PauseInvocation =
+            serde_json::from_slice(&reference_bytes(&self.root, invocation)?)?;
+        check(
+            request.run_id == self.run_id,
+            "wall pause invocation run ID differs",
+        )?;
+        let Some(request) = request.wall_pause else {
+            return Ok(None);
+        };
+        check(
+            request.grant_boundary == GRANT_BOUNDARY && request.duration_us == PAUSE_US,
+            "unsupported named Grant wall pause",
+        )?;
+        Ok(Some(GrantPause {
+            began: Instant::now(),
+            start_tick_us: tick_us,
+            pid,
+        }))
+    }
+
+    /// Seal the monotonic wall observation with the exact committed original Grant.
+    pub(crate) fn record_grant_pause(
+        &mut self,
+        paused: PausedGrant,
+        grant_ref: &FileRef,
+    ) -> PortResult<FileRef> {
+        check(
+            self.wall_pause_receipt.is_none(),
+            "wall pause already captured",
+        )?;
+        let bytes = reference_bytes(&self.root, grant_ref)?;
+        let grant = Grant::decode(bytes.as_slice())?;
+        let binding = grant
+            .binding
+            .as_ref()
+            .ok_or_else(|| problem("first Grant binding missing"))?;
+        check(
+            grant.logical_step_id == 1
+                && grant.event_id > 0
+                && grant.tick_us == paused.tick_us
+                && binding.worker_id == paused.pid
+                && binding.run_id == decode_sha(&self.run_id)?
+                && grant.encode_to_vec() == bytes
+                && grant.grant_hash == native_wire_support::grant_hash(&grant),
+            "wall pause does not identify the committed first original Grant",
+        )?;
+        let receipt = publish(
+            &self.root,
+            PAUSE_RECEIPT,
+            &json!({
+                "schema_version":VERSION, "run_id":self.run_id, "grant_boundary":GRANT_BOUNDARY,
+                "duration_us":PAUSE_US, "elapsed_us":paused.elapsed_us, "tick_us":paused.tick_us,
+                "pid":paused.pid, "event_id":grant.event_id, "logical_step_id":grant.logical_step_id,
+                "grant_ref":grant_ref, "grant_hash":poc_types::hex(&grant.grant_hash),
+            }),
+        )?;
+        self.wall_pause_receipt = Some(receipt.clone());
+        Ok(receipt)
     }
 
     pub(crate) fn bind_final_inputs(
@@ -221,7 +348,7 @@ impl Capture {
         Ok(())
     }
 
-    pub(crate) fn finalize(self, end: CaptureEnd) -> PortResult<FileRef> {
+    pub(crate) fn finalize(self, mut end: CaptureEnd) -> PortResult<FileRef> {
         check(
             !self.write_failed,
             "cannot seal after a capture stream write failed",
@@ -237,6 +364,16 @@ impl Capture {
             )?;
         }
         self.checkpoint()?;
+        if let Some(receipt) = &self.wall_pause_receipt {
+            check(
+                end.artifacts
+                    .wall_pause_receipt
+                    .as_ref()
+                    .is_none_or(|provided| provided == receipt),
+                "wall pause receipt disagrees with the captured first Grant",
+            )?;
+            end.artifacts.wall_pause_receipt = Some(receipt.clone());
+        }
         end.artifacts.verify(&self.root)?;
         if let Some(inputs) = &self.final_inputs {
             verify_ref(&self.root, &inputs.package_registry)?;
@@ -487,6 +624,71 @@ mod tests {
         assert!(attempt.0.join(EVENTS).is_file());
         assert!(attempt.0.join(FAULTS).is_file());
         assert!(!attempt.0.join(INDEX).exists());
+    }
+
+    #[test]
+    fn rs06_capture_actual_wall_wait_binds_only_the_first_grant() {
+        let attempt = Attempt::new();
+        let mut capture = Capture::open(&attempt.0, RUN).unwrap();
+        let invocation = publish(
+            &attempt.0,
+            "runtime/test-invocation.json",
+            &json!({
+                "run_id":RUN,
+                "wall_pause":{"grant_boundary":GRANT_BOUNDARY,"duration_us":PAUSE_US},
+            }),
+        )
+        .unwrap();
+        assert!(capture.begin_grant_pause(&invocation, 11, 1, 3).is_err());
+        let started = capture
+            .begin_grant_pause(&invocation, 11, 0, 3)
+            .unwrap()
+            .unwrap();
+        std::thread::sleep(started.duration());
+        let paused = started.finish(11, 0).unwrap();
+        let mut grant = Grant {
+            logical_step_id: 1,
+            event_id: 5,
+            tick_us: 11,
+            ..Default::default()
+        };
+        let binding = grant.binding.get_or_insert_default();
+        binding.worker_id = 3;
+        binding.run_id = decode_sha(RUN).unwrap().to_vec();
+        grant.grant_hash = native_wire_support::grant_hash(&grant).to_vec();
+        let mut wrong = grant.clone();
+        wrong.logical_step_id = 2;
+        wrong.grant_hash = native_wire_support::grant_hash(&wrong).to_vec();
+        durable_file(
+            &attempt.0.join("runtime/wrong-grant.bin"),
+            &wrong.encode_to_vec(),
+        )
+        .unwrap();
+        assert!(
+            capture
+                .record_grant_pause(
+                    PausedGrant {
+                        elapsed_us: PAUSE_US,
+                        tick_us: 11,
+                        pid: 3
+                    },
+                    &file_ref(&attempt.0, "runtime/wrong-grant.bin").unwrap()
+                )
+                .is_err()
+        );
+        assert!(!attempt.0.join(PAUSE_RECEIPT).exists());
+        durable_file(
+            &attempt.0.join("runtime/first-grant.bin"),
+            &grant.encode_to_vec(),
+        )
+        .unwrap();
+        let grant_ref = file_ref(&attempt.0, "runtime/first-grant.bin").unwrap();
+        let receipt = capture.record_grant_pause(paused, &grant_ref).unwrap();
+        verify_ref(&attempt.0, &receipt).unwrap();
+        let value: Value =
+            serde_json::from_slice(&fs::read(attempt.0.join(PAUSE_RECEIPT)).unwrap()).unwrap();
+        assert_eq!(value["grant_ref"], json!(grant_ref));
+        assert!(value["elapsed_us"].as_u64().unwrap() >= PAUSE_US);
     }
 
     #[test]

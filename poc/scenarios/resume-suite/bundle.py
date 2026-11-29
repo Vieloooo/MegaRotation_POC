@@ -35,6 +35,7 @@ REVIEW_FILES = (
     force.REPO / "poc/prototypes/i1b-runtime/src/m1_smoke/resume_suite/capture.rs",
     force.REPO / "poc/prototypes/i1b-runtime/src/m1_smoke/resume_suite/boundary.rs",
     force.REPO / "poc/docs/resume-suite/rs06/boundary-api.md",
+    force.REPO / "poc/docs/resume-suite/rs06/pair-api.md",
     force.REPO / "poc/docs/resume-suite/rs06/capture-api.md",
     CHECKER.parent / "checker.md", CHECKER.parent / "report.schema.json",
     CHECKER.parent / "expectations.md", CHECKER.parent / "check.py",
@@ -146,16 +147,7 @@ def compare_events(first, second):
     def project(root, ref):
         verified = set()
         for lineno, _, row in event_rows(checked_ref(root, ref)):
-            for field in RAW_FIELDS:
-                source = row[field]
-                if source is None:
-                    continue
-                identity = (source["path"], source["sha256"])
-                if identity not in verified:
-                    checked_ref(root, source)
-                    verified.add(identity)
-                row[field] = source["sha256"]
-            yield lineno, row
+            yield lineno, normalize_refs(root, row, RAW_FIELDS, verified)
 
     for left, right in zip_longest(project(*first), project(*second)):
         if left != right:
@@ -252,6 +244,7 @@ def bind_boundary_receipts(root, manifest):
     complete, count = 0, 0
     held, released, missed = Counter(), Counter(), Counter()
     readers, windows = set(), set()
+    reconcile = {}
     for lineno, raw, row in event_rows(journal, allow_open_tail=True):
         if (type(row.get("schema_version")) is not int or row["schema_version"] != 1
                 or row.get("run_id") != manifest["run_id"] or row.get("case_id") != manifest["case_id"]
@@ -267,6 +260,18 @@ def bind_boundary_receipts(root, manifest):
             held[boundary_identity(row)] += 1
             if reason == "named_reader_hold":
                 readers.add(row["object"]["reader"])
+        elif reason in ("reconcile_original_resume_released", "reconcile_ordering_stopped",
+                        "reconcile_ordering_restored", "reconcile_same_original_tx"):
+            if reason in reconcile or status != ("release" if reason == "reconcile_ordering_restored" else "hit"):
+                raise InputError(f"duplicate or inconsistent causal reconcile receipt at line {lineno}")
+            record = row["object"]
+            context = record if reason == "reconcile_original_resume_released" else record["resume"]
+            checked_ref(root, context["release_ref"])
+            checked_ref(root, context["original"]["raw_tx_ref"])
+            checked_ref(root, context["original"]["request_or_job_ref"])
+            if reason != "reconcile_original_resume_released":
+                checked_ref(root, record["raw_ref"])
+            reconcile[reason] = (row["delivery"], context)
         elif status == "release" and reason == "same_object_reoffered":
             released[boundary_identity(row)] += 1
         else:
@@ -290,6 +295,8 @@ def bind_boundary_receipts(root, manifest):
                  and batch["trigger"]["tick_us"] <= rule["sustained_from_us"]
                  and any(item["op"] == "espresso" for item in batch["operations"])]
         complete_rule = windows == set(zip(edges[1:-1:2], edges[2:-1:2], strict=True))
+    if rule.get("reconcile") is not None:
+        complete_rule = complete_rule and reconcile_complete(reconcile, rule["reconcile"])
     manifest["boundary_receipts_complete"] = (
         tail is None and not missed and complete_rule and held == released
     )
@@ -297,10 +304,136 @@ def bind_boundary_receipts(root, manifest):
         manifest["pending"].append("boundary selection missed, did not release all original objects, or lacks coverage")
 
 
+def reconcile_complete(records, spec):
+    names = ("reconcile_original_resume_released", "reconcile_ordering_stopped",
+             "reconcile_ordering_restored", "reconcile_same_original_tx")
+    if any(name not in records for name in names):
+        return False
+    (released, original), (stopped, at_stop), (restored, at_restore), (rechecked, at_recheck) = (
+        records[name] for name in names
+    )
+    def position(delivery):
+        return delivery["delivered_tick_us"], delivery["causal_wave"]
+    stop_tick = max(released["delivered_tick_us"], spec["not_before_us"])
+    return (released == original["cause"] and original == at_stop == at_restore == at_recheck
+            and original["stop_tick_us"] == stopped["delivered_tick_us"] == stop_tick
+            and restored["delivered_tick_us"] == spec["restore_us"]
+            and position(released) < position(stopped) < position(restored)
+            and position(stopped) < position(rechecked))
+
+
 def boundary_identity(row):
     return force.json_bytes({key: value for key, value in row["object"].items()
                              if key not in ("reference_first_block", "actual_next_block", "actual_resume_anchor")})
 
+
+
+def normalize_refs(root, row, keys, verified):
+    """Project only declared FileRefs. Logical IDs, times and raw content stay bound."""
+    for field in keys:
+        ref = row[field]
+        if ref is None:
+            continue
+        identity = (ref["path"], ref["sha256"])
+        if identity not in verified:
+            checked_ref(root, ref)
+            verified.add(identity)
+        row[field] = ref["sha256"]
+    return row
+
+
+def pair_lane(root, row):
+    kind = row["kind"]
+    if kind in ("native_grant", "native_ack"):
+        return "frames"
+    if kind.startswith("control_") or kind in ("governance_release", "l1_reconcile"):
+        return "controls"
+    if kind.startswith(("batch_", "inbox_")):
+        return "batches"
+    if kind == "l1_transaction":
+        transaction = decode(checked_ref(root, row["raw_ref"]).read_bytes())
+        lane = transaction.get("lane")
+        if lane == "governance":
+            return "controls"
+        if lane == "batch":
+            return "batches"
+        raise InputError("unrecognized lane in committed L1Transaction")
+    if kind in ("g_append", "g_replace", "gfr_resume", "g_commit"):
+        return "g_rows"
+    if kind == "d_snapshot":
+        return "d_rows"
+    return None
+
+
+def export_pair_streams(root, manifest):
+    """Export six deterministic streams without filling absent producer records."""
+    from contextlib import ExitStack
+
+    refs = manifest.setdefault("pair_streams", {})
+    needed = [name for name in PAIR_STREAMS if name not in refs]
+    if not needed:
+        return
+    generated = root / "evidence/pair"
+    generated.mkdir(parents=True, exist_ok=True)
+    counts, verified = Counter(), set()
+    frame_kinds, d_readers = set(), set()
+    with ExitStack() as stack:
+        streams = {name: stack.enter_context((generated / f"{name}.jsonl").open("xb"))
+                   for name in needed if name != "frames"}
+        for _, _, row in event_rows(checked_ref(root, manifest["events"])):
+            if row["outcome"] != "COMMITTED":
+                continue
+            lane = pair_lane(root, row)
+            if lane not in needed:
+                continue
+            if lane == "frames":
+                frame_kinds.add(row["kind"])
+            else:
+                streams[lane].write(force.json_bytes(normalize_refs(root, row, RAW_FIELDS, verified)))
+                counts[lane] += 1
+                if lane == "d_rows":
+                    d_readers.add(row["recipient"])
+        if "fault_receipts" in streams and manifest.get("fault_receipts"):
+            for _, _, row in event_rows(checked_ref(root, manifest["fault_receipts"])):
+                # All actual native fault dispositions are part of the observable schedule.
+                keys = ("operations_ref", "hit_ref", "before_after_ref")
+                streams["fault_receipts"].write(force.json_bytes(normalize_refs(root, row, keys, verified)))
+                counts["fault_receipts"] += 1
+    if "frames" in needed and frame_kinds == {"native_grant", "native_ack"}:
+        tape = archive_path(root, "runtime/frames.bin")
+        if tape.is_file() and tape.stat().st_size:
+            # Force's original native frame tape, including its original headers.
+            refs["frames"] = file_ref(root, "runtime/frames.bin")
+    for name in streams:
+        if counts[name] and (name != "d_rows" or {"d_a", "d_b"} <= d_readers):
+            refs[name] = file_ref(root, f"evidence/pair/{name}.jsonl")
+    absent = [name for name in needed if name not in refs]
+    if absent:
+        manifest["pending"].append("missing original pair streams: " + ", ".join(absent))
+
+
+def verify_grant_pause(root, manifest, requested):
+    witness = decode(checked_ref(root, manifest["wall_pause_receipt"]).read_bytes())
+    if (any(witness.get(key) != value for key, value in requested.items())
+            or type(witness.get("schema_version")) is not int or witness["schema_version"] != 1
+            or witness.get("run_id") != manifest["run_id"]
+            or type(witness.get("elapsed_us")) is not int
+            or witness["elapsed_us"] < requested["duration_us"]
+            or type(witness.get("logical_step_id")) is not int or witness["logical_step_id"] != 1
+            or type(witness.get("pid")) is not int or not 0 <= witness["pid"] < 15
+            or not valid_sha(witness.get("grant_hash"))):
+        raise InputError("wall pause does not bind the first Grant and actual elapsed time")
+    expected = checked_ref(root, witness["grant_ref"])
+    for _, _, row in event_rows(checked_ref(root, manifest["events"])):
+        if row["kind"] != "native_grant":
+            continue
+        if (row["outcome"] != "COMMITTED" or row["run_id"] != witness["run_id"]
+                or row["delivery"]["event_id"] != witness["event_id"]
+                or row["delivery"]["produced_tick_us"] != witness["tick_us"]
+                or checked_ref(root, row["raw_ref"]) != expected):
+            raise InputError("wall pause witness differs from the first original committed Grant")
+        return
+    raise InputError("wall pause witness lacks an original committed Grant")
 
 
 def collect_capture(root, manifest):
@@ -377,6 +510,10 @@ def collect_capture(root, manifest):
     if actual_pause is not None:
         checked_ref(root, actual_pause)
         manifest["wall_pause_receipt"] = actual_pause
+        if manifest.get("wall_pause"):
+            verify_grant_pause(root, manifest, manifest["wall_pause"])
+    if can_complete and (manifest.get("case_id") == "E2" or manifest.get("schedule_id") == "resume-long-v2"):
+        export_pair_streams(root, manifest)
     if can_complete and (manifest["event_count"] > 0 and last and manifest["positions"] is not None
             and (manifest["end"]["stop"] != "at_hard_end" or manifest["last_tick_us"] == manifest["end"]["hard_end_us"])
             and manifest["stop_reason"] and (not manifest["fault_batch_count"] or manifest.get("fault_receipts"))
@@ -428,7 +565,7 @@ def bind_fault_timing(root, manifest):
 
 def index_runtime(archive, manifest):
     root = archive.root
-    prefixes = [root / name for name in ("runtime", "raw", "gfr-evidence") if (root / name).is_dir()]
+    prefixes = [root / name for name in ("runtime", "raw", "gfr-evidence", "evidence/pair") if (root / name).is_dir()]
     if not prefixes:
         return
     total = archive.used + sum(

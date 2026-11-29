@@ -63,6 +63,57 @@ class CaptureTest(unittest.TestCase):
             run.verify_runtime_tools(manifest)
 
 
+    def test_pair_exports_only_committed_objects_and_original_frame_tape(self):
+        archive = force.Archive(self.root)
+        def put(name, value):
+            return archive.put(name, name, value)
+        tape = put("runtime/frames.bin", b"recorded force-format tape fixture")
+        data = put("runtime/raw.json", b"{}\n")
+        tx = put("runtime/tx.json", b'{"lane":"batch"}\n')
+        rows = []
+        for kind, recipient, outcome, raw in (
+            ("native_grant", "worker-0", "COMMITTED", data),
+            ("native_ack", "hub", "COMMITTED", data),
+            ("control_release", "anvil", "COMMITTED", data),
+            ("l1_transaction", "driver", "COMMITTED", tx),
+            ("g_append", "gfr_a", "COMMITTED", data),
+            ("d_snapshot", "d_a", "COMMITTED", data),
+            ("d_snapshot", "d_b", "COMMITTED", data),
+            ("d_snapshot", "d_a", "WAIT", data),
+        ):
+            rows.append({"kind": kind, "recipient": recipient, "outcome": outcome,
+                         "raw_ref": raw, "committed_ack_ref": None, "outcome_ref": None,
+                         "seq": len(rows) + 1})
+        stream = put("runtime/events.jsonl", b"".join(force.json_bytes(row) for row in rows))
+        fault = put("runtime/fault-receipts.jsonl", force.json_bytes({
+            "operations_ref": data, "hit_ref": None, "before_after_ref": None,
+        }))
+        manifest = {"events": stream, "fault_receipts": fault, "pending": []}
+        bundle.export_pair_streams(self.root, manifest)
+        sources = manifest["pair_streams"]
+        self.assertEqual(set(sources), set(bundle.PAIR_STREAMS))
+        self.assertEqual(sources["frames"], tape)
+        ds = [row for _, _, row in bundle.event_rows(bundle.checked_ref(self.root, sources["d_rows"]))]
+        self.assertEqual([row["recipient"] for row in ds], ["d_a", "d_b"])
+        self.assertEqual(ds[0]["raw_ref"], data["sha256"])
+        self.assertFalse(manifest["pending"])
+
+    def test_reconcile_summary_requires_causal_stop_and_same_original(self):
+        def c(tick, wave=1):
+            return {"delivered_tick_us": tick, "causal_wave": wave}
+        policy = {"not_before_us": 68_750_000, "restore_us": 82_000_000}
+        release = c(68_531_000)
+        original = {"cause": release, "stop_tick_us": policy["not_before_us"], "original": {"nonce": 4}}
+        records = {"reconcile_original_resume_released": (release, original),
+                   "reconcile_ordering_stopped": (c(68_750_000), original),
+                   "reconcile_ordering_restored": (c(82_000_000), original),
+                   "reconcile_same_original_tx": (c(69_000_000), original)}
+        self.assertTrue(bundle.reconcile_complete(records, policy))
+        records["reconcile_same_original_tx"] = (c(69_000_000), {**original, "original": {"nonce": 5}})
+        self.assertFalse(bundle.reconcile_complete(records, policy))
+        records["reconcile_same_original_tx"] = (release, original)
+        self.assertFalse(bundle.reconcile_complete(records, policy))
+
     def test_typed_boundary_digest_and_unmodified_e2(self):
         for case, expected in (("E2", None), ("B1-recovery-b61", 61)):
             root = self.root / case

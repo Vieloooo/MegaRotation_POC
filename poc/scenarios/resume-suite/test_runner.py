@@ -99,15 +99,21 @@ class RunnerTest(unittest.TestCase):
         baseline, paused = manifests
         paused["wall_pause"] = run.WALL_PAUSE
         self.assertEqual(run.pair_capture(roots[0], baseline, roots[1], paused)["status"], "INCONCLUSIVE")
-        paused["wall_pause_receipt"] = self.put(roots[1], "wall.json", {
-            **run.WALL_PAUSE, "run_id": scheduled["run_id"], "elapsed_us": 670_000,
-        })
-        row = {"delivery": {"delivered_tick_us": 1}, "raw_ref": None,
-               "committed_ack_ref": None, "outcome_ref": None}
+        row = {"kind": "native_grant", "outcome": "COMMITTED", "run_id": scheduled["run_id"],
+               "delivery": {"event_id": 3, "produced_tick_us": 1, "delivered_tick_us": 1},
+               "raw_ref": None, "committed_ack_ref": None, "outcome_ref": None}
         for root, manifest in zip(roots, manifests, strict=True):
+            row["raw_ref"] = self.put(root, "first-grant.bin", b"fixture-protobuf")
             manifest["events"] = self.put(root, "events.jsonl", row)
             manifest["pair_streams"] = {name: self.put(root, f"{name}.bin", b"same")
                                         for name in bundle.PAIR_STREAMS}
+        witness = {**run.WALL_PAUSE, "schema_version": 1, "run_id": scheduled["run_id"],
+                   "elapsed_us": 670_000, "event_id": 3, "tick_us": 1, "pid": 1,
+                   "logical_step_id": 1, "grant_hash": "4" * 64, "grant_ref": row["raw_ref"]}
+        paused["wall_pause_receipt"] = self.put(roots[1], "wrong-wall.json", {**witness, "event_id": 4})
+        with self.assertRaisesRegex(ValueError, "first original committed Grant"):
+            run.pair_capture(roots[0], baseline, roots[1], paused)
+        paused["wall_pause_receipt"] = self.put(roots[1], "wall.json", witness)
         self.assertEqual(run.pair_capture(roots[0], baseline, roots[1], paused)["status"], "MATCH")
         changed = deepcopy(row)
         changed["delivery"]["delivered_tick_us"] = 2
