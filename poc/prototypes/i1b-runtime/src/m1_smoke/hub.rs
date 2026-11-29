@@ -1,3 +1,5 @@
+#![deny(unused_must_use)]
+
 use commonware_cryptography::Signer;
 use poc_publication_bridge::{BridgeResult, RecordDelivery};
 use poc_session_manager::{
@@ -851,15 +853,32 @@ impl BoundaryBatchSources {
     }
 
     fn classify(&self, root: &Path, intent: &super::resume_suite::api::TxIntent) -> M1Result<boundary::TxClass> {
-        let SignedBatchRange { first, last, gpos, first_native_hash, .. } = SignedBatchRange::read(
+        let range = SignedBatchRange::read(
             root, &intent.raw_tx_ref, &intent.request_or_job_ref, intent.tx_hash, intent.nonce)?;
+        self.classify_range(range)
+    }
+
+    fn classify_range(&self, range: SignedBatchRange) -> M1Result<boundary::TxClass> {
+        let SignedBatchRange { first, last, gpos, first_native_hash, .. } = range;
         let &(branch, coverage) = self.positions.get(&gpos).ok_or_else(|| problem("signed batch has no committed G position"))?;
         let &(native_hash, parent_native_hash) = self.rows.get(&(branch, first))
             .ok_or_else(|| problem("signed batch has no committed first row"))?;
         check(last <= coverage && first_native_hash == native_hash,
-            "signed batch has a different first row or G prefix");
+            "signed batch has a different first row or G prefix")?;
         Ok(boundary::TxClass::Batch(boundary::BatchRange { branch, first, last, parent_native_hash }))
     }
+}
+
+fn require_original_cut_attachment(attached: bool) -> M1Result<()> {
+    check(attached, "reopened GFR B did not accept its exact original cut")
+}
+
+fn finalized_control_position(raw: &Value, block: u64, tx: u64) -> M1Result<L1Position> {
+    let quantity = |field: &str| raw[field].as_u64().ok_or_else(|| problem("missing actual control coordinate"));
+    let control = L1Position { block: quantity("block")?, tx: quantity("tx")?, log: quantity("log")? };
+    check(control.block == block && control.tx == tx,
+        "finalized control position differs from its receipt")?;
+    Ok(control)
 }
 
 struct BoundaryTx {
@@ -3413,8 +3432,9 @@ impl Hub<'_> {
         let before = actor.replay().checkpoint();
         let receipt = serde_json::from_slice(&super::force_suite::config::reference_bytes(&attempt, &cut.pair.receipt_ref)?)?;
         let bytes = super::force_suite::config::reference_bytes(&attempt, &cut.cut_ref)?;
-        check(actor.attach_resume_cut(ResumeReader::GfrB, &cut, bytes, &receipt, &self.public.inputs)?,
-            "reopened GFR B did not accept its exact original cut");
+        require_original_cut_attachment(
+            actor.attach_resume_cut(ResumeReader::GfrB, &cut, bytes, &receipt, &self.public.inputs)?,
+        )?;
         self.capture_resume_event(returned, "d_b", "gfr_b", "g_cut_redelivery", cut.cut_ref, None, None)?;
         self.resume_follower_replay(ResumeReader::GfrB)?;
         let live = self.live.as_ref().expect("RESUME live");
@@ -4315,11 +4335,7 @@ impl Hub<'_> {
                         && event["position"]["tx_hash"] == transaction_hash);
                 let position = effects.next().ok_or_else(|| problem("successful governance receipt lacks its control log"))?;
                 check(effects.next().is_none(), "governance receipt has several control actions")?;
-                let loc = &position["position"];
-                let quantity = |field: &str| loc[field].as_u64().ok_or_else(|| problem("missing actual control coordinate"));
-                let control = L1Position { block: quantity("block")?, tx: quantity("tx")?, log: quantity("log")? };
-                check(control.block == tx.block.height && control.tx == tx.transaction_index,
-                    "finalized control position differs from its receipt");
+                let control = finalized_control_position(&position["position"], tx.block.height, tx.transaction_index)?;
                 live.releases.get_mut(&hash).expect("released governance transaction").finalized_control = Some(control);
             } else {
                 live.active_control = None;
@@ -7638,6 +7654,31 @@ mod g4_tests {
     use super::*;
     use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
     use commonware_codec::Encode;
+
+    #[test]
+    fn resume_rejects_mismatched_original_evidence() {
+        let first_hash = Hash32::new([1; 32]);
+        let parent = Hash32::new([2; 32]);
+        let sources = BoundaryBatchSources {
+            positions: BTreeMap::from([("gpos".to_owned(), (1, 70))]),
+            rows: BTreeMap::from([((1, 69), (first_hash, parent))]),
+        };
+        let signed = SignedBatchRange {
+            first: 69, last: 70, gpos: "gpos".to_owned(),
+            commitment: Hash32::new([3; 32]), first_native_hash: first_hash,
+        };
+        assert!(sources.classify_range(signed.clone()).is_ok());
+        assert!(sources.classify_range(SignedBatchRange { last: 71, ..signed.clone() }).is_err());
+        assert!(sources.classify_range(SignedBatchRange { first_native_hash: parent, ..signed }).is_err());
+
+        assert!(require_original_cut_attachment(true).is_ok());
+        assert!(require_original_cut_attachment(false).is_err());
+
+        let event = json!({"block":32,"tx":0,"log":1});
+        assert_eq!(finalized_control_position(&event, 32, 0).unwrap(), L1Position { block:32, tx:0, log:1 });
+        assert!(finalized_control_position(&event, 33, 0).is_err());
+        assert!(finalized_control_position(&event, 32, 1).is_err());
+    }
 
     #[test]
     fn resume_same_tick_wake_preserves_each_new_cid_join_bound() {
