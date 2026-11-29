@@ -761,6 +761,9 @@ impl BatchPort {
                 "same batch obtained another queue sequence",
             )?;
         }
+        if let Some(drain) = &mut self.old_batch_drain {
+            drain.note_enqueue(receipt);
+        }
         self.enqueue = Some(receipt.clone());
         Ok(())
     }

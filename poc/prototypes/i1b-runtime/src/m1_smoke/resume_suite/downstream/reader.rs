@@ -768,6 +768,10 @@ impl Reader {
         Some((&own.reference, self.da.get(&accepted.commitment())?))
     }
 
+    pub(crate) fn verified_da_ref(&self, commitment: Hash32) -> Option<&FileRef> {
+        self.da.get(&commitment)
+    }
+
     pub(crate) fn capabilities(
         &mut self,
         at: Delivery,

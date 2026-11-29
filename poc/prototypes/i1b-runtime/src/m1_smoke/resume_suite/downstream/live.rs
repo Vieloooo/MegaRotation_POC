@@ -712,9 +712,20 @@ impl LiveDelivery {
             request.reader,
             DerivationInput::DaBody {
                 commitment: request.commitment,
-                body_ref,
+                body_ref: body_ref.clone(),
             },
         )?;
+        if let Some(drain) = self
+            .port
+            .batch
+            .as_mut()
+            .and_then(|batch| batch.old_batch_drain.as_mut())
+            && self.port.readers[&request.reader]
+                .verified_da_ref(request.commitment)
+                .is_some_and(|installed| installed.sha256 == body_ref.sha256)
+        {
+            drain.note_da(request, body_ref, binding.clone());
+        }
         outputs.insert(0, DownstreamOutput::Evidence(binding));
         Ok(outputs)
     }
