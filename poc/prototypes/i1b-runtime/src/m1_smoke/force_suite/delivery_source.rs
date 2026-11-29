@@ -130,8 +130,19 @@ impl CommittedGSource {
         let pc = chain
             .pc
             .ok_or_else(|| pending("GFR commit position unavailable"))?;
+        let target = basis
+            .blocks
+            .last()
+            .map_or(&basis.genesis.state, |row| &row.state);
+        basis.target.validate().map_err(invalid)?;
         if pc.kind != ReplayKind::Resume
             || pc.index != ReplayIndex::L1(basis.position)
+            || basis.target.state != *target
+            || basis.target.anchor.block.block_id
+                != poc_types::domain::derived_anchor_id(
+                    basis.target.anchor.block.height,
+                    basis.target.native_hash,
+                )
             || basis.genesis != self.genesis
             || basis.config_ref != self.config.reference().map_err(invalid)?
             || !processed_resumes

@@ -489,3 +489,6 @@ fn ensure_pending(job: &BatchJob) -> Result<(), ReadError> {
     }
     Ok(())
 }
+
+#[doc(hidden)]
+pub mod process;

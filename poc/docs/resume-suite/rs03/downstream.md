@@ -32,6 +32,12 @@
    `delivery(Poll)` 产 `Batch(TxIntent)`，Hub 负责持久 Ack、release_seq 和唯一 L1
    提交。逐条送回 `EnqueueReceipt`、`Transaction`，把实际 finalized prefix 送进各自读者。
    `retrieve_da(at,commitment)` 取 Hub 可派送的 raw DA。实现中没有创建 Anvil 的入口。
+6. B1 启动时调用 `enable_batcher_process(at, m4_driver_path, submitter_key_bytes)`，
+   在同一目录启动现有 `m4-driver --rs03-batcher`。把返回开机回执放入事件流。之后
+   `BatcherRunning(false/true)` 结束并 reap 该 PID，再从原目录启动同身份进程。
+   角色只通过私有 stdin/stdout 工作。Hub 继续持有现有 driver、发出交易与最终化。
+   `process.event=opened/exited` 带 PID、持久目录、journal hash 和加载的任务。
+   只有本地模式会发 `local_gate`，可作延迟对照。 `DaWritable` 仅控制新写入。
 
 ## RS04 接线
 
@@ -46,8 +52,8 @@ L1 块不阻断已经证实的同前缀上界。单个 Batcher 重启回执不�
 
 ## 当前候选的边界
 
-Rust 端口连接真 Batcher/Certifier/DA 和已有 Inbox、独立 D。G Replace 的普通追加守卫、
-归档范围和恢复父状态有组件向量。当前 BatcherRunning 的本地 gate 仅可用于延迟臂。
-独立 OS 进程 stop/reopen 需要同一 driver 源材料的私有进程传输，Python 监督端已提供
-真实进程退出、重开和目录摘要记录。命名的集成候选还需 RS01 driver 和公共同序接线，
-以及 RS04 实际能力探测后验证 B1 治理、4/5 区域 Final 和 h71–h81。
+Rust 端口连接 Batcher、Certifier、DA、现有 Inbox 与独立 D。G Replace 的追加守卫、
+归档范围和恢复父状态有组件向量。子进程侧只在私有管道恢复父端由唯一 driver 验证的
+cursor/receipt，并对接纳记录再次核验。Python 端可用相同 child 协议封装组件试验。
+命名集成候选需要 RS01 的控制调度与公共同序、RS04 实际能力探测，以及 B1 治理、
+4/5 区域 Final 和 h71–h81 的完整实跑。

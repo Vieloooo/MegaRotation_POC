@@ -24,6 +24,7 @@ class BatcherProcess:
         journal: Path,
         identity: str,
         evidence: Path,
+        startup: dict[str, Any],
         timeout_s: float = 10.0,
     ):
         if not command or not identity or timeout_s <= 0:
@@ -33,6 +34,7 @@ class BatcherProcess:
         self._identity = identity
         self._evidence = evidence.resolve()
         self._timeout_s = timeout_s
+        self._startup = startup
         self._child: subprocess.Popen[bytes] | None = None
         self._channel = bytearray()
         self._generation = 0
@@ -58,6 +60,9 @@ class BatcherProcess:
                 stderr=diagnostics,
             )
         try:
+            assert self._child.stdin is not None
+            self._child.stdin.write(json.dumps(self._startup).encode() + b"\n")
+            self._child.stdin.flush()
             hello = self._reply()
             if (
                 hello.get("event") != "opened"

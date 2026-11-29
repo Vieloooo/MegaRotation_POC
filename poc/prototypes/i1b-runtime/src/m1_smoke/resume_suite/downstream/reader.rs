@@ -487,7 +487,10 @@ impl Reader {
         let bound = next.pending_advance_bound.is_some();
         check(
             bound == next.pending_bound_through_block.is_some()
-                && (!bound || next.pending_jobs_ref.is_some()),
+                && (!bound || next.pending_jobs_ref.is_some())
+                && next
+                    .pending_bound_through_block
+                    .is_none_or(|through| through >= next.l1_prefix.height),
             "incomplete pending bound evidence",
         )?;
         check(

@@ -4,12 +4,12 @@ use super::types::{DeliveryEvent, DeliveryStage, FileRef, L1Enqueue, L1Lane};
 use batch_services::{
     ServiceConfig,
     accepted_view::{AcceptedRecord, CurrentCursor, FinalizedBlock, ReadError, VerifiedDaObject},
-    batcher::{BatchJob, Batcher, JobPhase, JobTerminal},
+    batcher::{BatchJob, Batcher, JobPhase, JobTerminal, process as batcher_process},
     certifier::Certifier,
-    crypto::{SigningKey, hex},
+    crypto::{BatchWire, SigningKey, hex},
     da::DaStore,
     frame::commitment,
-    source::SourceQuery,
+    source::{BatchSource, SourceQuery},
     transaction::{LegacyTerms, PreparedTransaction},
 };
 use l1_adapter::{Config, Outcome as L1Outcome, Reply};
@@ -49,6 +49,7 @@ pub(crate) struct PreparedBatch {
     pub tx_hash: Hash32,
     pub nonce: u64,
     pub job_ref: FileRef,
+    pub prev_written_at: L1Position,
 }
 
 impl PreparedBatch {
@@ -68,10 +69,155 @@ impl PreparedBatch {
     }
 }
 
+enum BatcherRole {
+    Local(Batcher),
+    Child(batcher_process::Client),
+}
+
+impl BatcherRole {
+    fn job(&self, id: Hash32) -> Option<&BatchJob> {
+        match self {
+            Self::Local(batcher) => batcher.job(id),
+            Self::Child(batcher) => batcher.job(id),
+        }
+    }
+
+    fn is_available(&self) -> bool {
+        match self {
+            Self::Local(batcher) => batcher.is_available(),
+            Self::Child(batcher) => batcher.is_running(),
+        }
+    }
+
+    fn set_available(&mut self, available: bool) -> Result<Value, ReadError> {
+        match self {
+            Self::Local(batcher) => {
+                batcher.set_available(available);
+                Ok(json!({"event":"local_gate","running":available}))
+            }
+            Self::Child(batcher) if available => batcher.start(),
+            Self::Child(batcher) => batcher.stop(),
+        }
+    }
+
+    fn retire_stale(
+        &mut self,
+        cmd: u64,
+        job: Hash32,
+        cursor: &CurrentCursor,
+    ) -> Result<BatchJob, ReadError> {
+        match self {
+            Self::Local(batcher) => batcher.retire_stale(cmd, job, cursor),
+            Self::Child(batcher) => {
+                batcher.job_step(cmd, "retire", json!({"job":job,"cursor":cursor}))
+            }
+        }
+    }
+
+    fn build(
+        &mut self,
+        cmd: u64,
+        cursor: &CurrentCursor,
+        range: &super::delivery_source::CommittedRange,
+        query: &SourceQuery<'_>,
+    ) -> Result<BatchJob, ReadError> {
+        match self {
+            Self::Local(batcher) =>
+                batcher.build(cmd, cursor, cursor.cursor(), query.gpos, query.first, query.last, range),
+            Self::Child(batcher) => batcher.job_step(cmd, "build", json!({
+                "cursor":cursor,"snapshot":range.checked_snapshot(query)?,"anchor":range.resume_anchor(query),
+                "first":query.first,"last":query.last,
+            })),
+        }
+    }
+
+    fn record_da(
+        &mut self,
+        cmd: u64,
+        job: Hash32,
+        d: Hash32,
+        certificate: &[u8],
+    ) -> Result<BatchJob, ReadError> {
+        match self {
+            Self::Local(batcher) => batcher.record_da(cmd, job, d, certificate),
+            Self::Child(batcher) => batcher.job_step(
+                cmd,
+                "da",
+                json!({"job":job,"commitment":d,"certificate":certificate}),
+            ),
+        }
+    }
+
+    fn record_certified(
+        &mut self,
+        cmd: u64,
+        job: Hash32,
+        batch: &BatchWire,
+    ) -> Result<BatchJob, ReadError> {
+        match self {
+            Self::Local(batcher) => batcher.record_certified(cmd, job, batch),
+            Self::Child(batcher) => {
+                batcher.job_step(cmd, "certified", json!({"job":job,"batch":batch}))
+            }
+        }
+    }
+
+    fn prepare_transaction(
+        &mut self,
+        cmd: u64,
+        id: Hash32,
+        terms: LegacyTerms,
+    ) -> Result<PreparedTransaction, ReadError> {
+        match self {
+            Self::Local(batcher) => batcher.prepare_transaction(cmd, id, terms),
+            Self::Child(batcher) => {
+                let (job, tx): (BatchJob, PreparedTransaction) =
+                    batcher.request(cmd, "prepare", json!({"job":id,"terms":terms}))?;
+                batcher.remember(job);
+                Ok(tx)
+            }
+        }
+    }
+
+    fn pending_transaction(&self, id: Hash32) -> Result<&PreparedTransaction, ReadError> {
+        match self {
+            Self::Local(batcher) => batcher.pending_transaction(id),
+            Self::Child(batcher) => {
+                let tx = batcher
+                    .job(id)
+                    .and_then(BatchJob::transaction)
+                    .ok_or_else(|| invalid("Batcher outbox missing prepared transaction"))?;
+                if commitment(tx.raw()) != tx.hash() {
+                    return Err(invalid("Batcher outbox raw transaction digest differs"));
+                }
+                Ok(tx)
+            }
+        }
+    }
+
+    fn reconcile(
+        &mut self,
+        cmd: u64,
+        id: Hash32,
+        prefix: &[FinalizedBlock],
+    ) -> Result<JobTerminal, ReadError> {
+        match self {
+            Self::Local(batcher) => batcher.reconcile(cmd, id, prefix),
+            Self::Child(batcher) => {
+                let (job, terminal): (BatchJob, JobTerminal) =
+                    batcher.request(cmd, "reconcile", json!({"job":id,"blocks":prefix}))?;
+                batcher.remember(job);
+                Ok(terminal)
+            }
+        }
+    }
+}
+
 pub(crate) struct Delivery {
-    batcher: Batcher,
+    batcher: BatcherRole,
     certifier: Certifier,
     da: DaStore,
+    da_writable: bool,
     config: ServiceConfig,
     batcher_reader: String,
     certifier_reader: String,
@@ -110,9 +256,10 @@ impl Delivery {
         let da = DaStore::open(&root.join("da"), config.clone(), da_key)?;
         let plan = read_json(&root.join("active.json"))?.flatten();
         Ok(Self {
-            batcher,
+            batcher: BatcherRole::Local(batcher),
             certifier,
             da,
+            da_writable: true,
             config,
             run: run.into(),
             plan,
@@ -122,7 +269,32 @@ impl Delivery {
     }
 
     pub(crate) fn set_batcher_available(&mut self, available: bool) {
-        self.batcher.set_available(available);
+        if let BatcherRole::Local(batcher) = &mut self.batcher {
+            batcher.set_available(available);
+        }
+    }
+
+    pub(crate) fn set_batcher_running(&mut self, running: bool) -> Result<Value, ReadError> {
+        self.batcher.set_available(running)
+    }
+
+    pub(crate) fn enable_batcher_process(
+        &mut self,
+        program: PathBuf,
+        submitter_key: [u8; 32],
+    ) -> Result<Value, ReadError> {
+        if !matches!(self.batcher, BatcherRole::Local(_)) {
+            return Err(invalid("Batcher process mode already selected"));
+        }
+        let client = batcher_process::Client::new(
+            program,
+            &self.run.join("delivery/batcher"),
+            &self.batcher_reader,
+            self.config.clone(),
+            submitter_key,
+        )?;
+        self.batcher = BatcherRole::Child(client);
+        self.set_batcher_running(true)
     }
 
     pub(crate) fn set_certifier_available(&mut self, available: bool) {
@@ -131,6 +303,10 @@ impl Delivery {
 
     pub(crate) fn set_da_available(&mut self, available: bool) {
         self.da.set_available(available);
+    }
+
+    pub(crate) fn set_da_writable(&mut self, writable: bool) {
+        self.da_writable = writable;
     }
 
     pub(crate) fn retrieve_da(
@@ -238,11 +414,8 @@ impl Delivery {
         let mut job = self.batcher.build(
             command_id(event_seq, 1)?,
             batch_cursor,
-            batch_cursor.cursor(),
-            &plan.gpos,
-            plan.first,
-            plan.last,
             &batch_range,
+            &query,
         )?;
         if job
             .execution_audit()
@@ -265,10 +438,16 @@ impl Delivery {
             &format!("{base}/batcher-cursor.json"),
             &json!({"tick_us":tick_us,"cursor":batch_cursor}),
         )?;
-        let (d, receipt) = self.da.disperse(command_id(event_seq, 2)?, job.payload())?;
-        job = self
-            .batcher
-            .record_da(command_id(event_seq, 3)?, job.id(), d, &receipt)?;
+        if job.phase() == JobPhase::Built {
+            if !self.da_writable {
+                return Err(pending("DA writes are stopped"));
+            }
+            let (d, receipt) = self.da.disperse(command_id(event_seq, 2)?, job.payload())?;
+            job = self
+                .batcher
+                .record_da(command_id(event_seq, 3)?, job.id(), d, &receipt)?;
+        }
+        let d = job.commitment();
 
         let cert_cursor =
             cert_cursor.ok_or_else(|| pending("Certifier finalized cursor unavailable"))?;
@@ -372,6 +551,7 @@ impl Delivery {
             tx_hash: tx.hash(),
             nonce: tx.nonce(),
             job_ref,
+            prev_written_at: plan.written_at,
         })
     }
 

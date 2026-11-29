@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use source::GSource;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -209,6 +210,26 @@ impl Downstream {
             .capabilities(at, input, bytes.as_ref())
     }
 
+    /// Use the existing m4-driver executable as the isolated batch process. Start this
+    /// before the first delivery poll. The key is sent only on a private child pipe.
+    pub fn enable_batcher_process(
+        &mut self,
+        at: Delivery,
+        m4_driver: PathBuf,
+        submitter_key: [u8; 32],
+    ) -> PortResult<FileRef> {
+        validate_delivery(at)?;
+        let batch = self
+            .batch
+            .as_mut()
+            .ok_or_else(|| problem("RS03 batching is not configured"))?;
+        let receipt = batch
+            .delivery
+            .enable_batcher_process(m4_driver, submitter_key)?;
+        self.artifacts
+            .record("batcher-process", &json!({"delivery":at,"process":receipt}))
+    }
+
     /// The sole L1 driver issues this sealed value from the reader's named finalized prefix.
     /// Its read commands and replies belong in the Hub's evidence streams.
     pub fn observe_current_cursor(&mut self, cursor: CurrentCursor) -> PortResult<()> {
@@ -332,12 +353,10 @@ impl DownstreamPort for Downstream {
                 )?)])
             }
             DeliveryInput::BatcherRunning(running) => {
-                batch.delivery.set_batcher_available(running);
+                let receipt = batch.delivery.set_batcher_running(running)?;
                 Ok(vec![DownstreamOutput::Evidence(self.artifacts.record(
-                    "batcher-gate",
-                    &json!({
-                        "delivery":at,"available":running,"injection":"in_process_gate",
-                    }),
+                    "batcher-process",
+                    &json!({"delivery":at,"available":running,"process":receipt}),
                 )?)])
             }
             DeliveryInput::CertifierRunning(running) => {
@@ -345,7 +364,7 @@ impl DownstreamPort for Downstream {
                 Ok(Vec::new())
             }
             DeliveryInput::DaWritable(writable) => {
-                batch.delivery.set_da_available(writable);
+                batch.delivery.set_da_writable(writable);
                 Ok(Vec::new())
             }
             DeliveryInput::Poll => batch.poll(at, &self.sources, &self.artifacts),
@@ -536,6 +555,17 @@ impl BatchPort {
             terms,
         ) {
             Ok(Some(batch)) => {
+                if batch.prev_written_at != batch_cursor.written_at() {
+                    self.outbox = Some(batch);
+                    output.push(DownstreamOutput::Evidence(store.record(
+                        "batch-wait",
+                        &json!({
+                            "delivery":at,"reason":"superseded_prev_reconcile_original",
+                            "batcher_cursor":batch_cursor,"enqueue":self.enqueue,
+                        }),
+                    )?));
+                    return Ok(output);
+                }
                 let release = self.outbox.as_ref() != Some(&batch)
                     || self
                         .enqueue

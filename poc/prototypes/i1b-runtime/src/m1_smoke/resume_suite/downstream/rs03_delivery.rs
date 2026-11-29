@@ -2,7 +2,7 @@ use super::{FileRef, RowAcceptance, encode_position};
 use crate::m1_smoke::{force_suite::delivery_source::CommittedGSource, profile::PublicInputs};
 use batch_services::{
     accepted_view::{ReadError, ResumeRequirement},
-    source::SourceQuery,
+    source::{BatchSource, SourceQuery},
 };
 use poc_core::{
     execution::apply_with_byte_limit,
@@ -267,5 +267,6 @@ fn rs03_replace_archives_late_branch_and_reads_new_parent() {
         let range = s.read(&fresh).unwrap();
         assert_eq!(range.snapshot.native_parent, new_two.native_hash);
         assert_eq!(range.native_hashes, [three.native_hash]);
+        assert_eq!(range.resume_anchor(&fresh), Some(&cut.target));
     }
 }
