@@ -1958,7 +1958,14 @@ impl Hub {
     fn replay(&mut self, finalized: Option<&BridgeResult>) -> M1Result<()> {
         let old = if self.resume {self.public.replay.public_state().entries.iter()
             .map(|row|row.block.native_hash).collect::<Vec<_>>()} else {vec![]};
-        let (mut before, records) = self.public.advance()?;
+        let (before, records) = self.public.advance()?;
+        self.record_committed_replay(before, old, records, finalized)
+    }
+
+    fn record_committed_replay(
+        &mut self, mut before: usize, old: Vec<Hash32>, records: Vec<(u64, RecordDelivery)>,
+        finalized: Option<&BridgeResult>,
+    ) -> M1Result<()> {
         if let Some(effect)=records.iter().flat_map(|(_,event)| &event.record().effects)
             .find(|effect|matches!(effect,ReplayEffect::Reset{..})) {
             let ReplayEffect::Reset{resume_position,target_height,cut_digest}=effect else {unreachable!()};
@@ -2034,11 +2041,39 @@ impl Hub {
         if (self.scenario.is_some() || self.resume || self.suite.is_some() || self.upstream.is_some()) && records.is_empty() {
             return Ok(());
         }
-        let records: Arc<[_]> = records.into();
-        for node in 0..15 {
-            self.schedule(self.now.tick, Event::ApplyRecords(node, Arc::clone(&records)))?;
+        if self.upstream.is_some() {
+            for node in 0..15 {
+                self.apply_manager_records(node, &records)?;
+            }
+        } else {
+            let records: Arc<[_]> = records.into();
+            for node in 0..15 {
+                self.schedule(self.now.tick, Event::ApplyRecords(node, Arc::clone(&records)))?;
+            }
         }
         Ok(())
+    }
+
+    fn apply_manager_records(&mut self, node: u32, records: &[(u64, RecordDelivery)]) -> M1Result<()> {
+        let mut assigned = false;
+        for (sequence, delivery) in records {
+            assigned |= delivery.record().events.iter().any(|event| {
+                matches!(&event.body, LifecycleBody::SessionAssigned { descriptor }
+                    if descriptor.plan.region == self.workers[node as usize].pid.region())
+            });
+            let verified = VerifiedReplayInput {
+                source: self.source, seq: *sequence, record: delivery.record().clone(),
+                validation_ref: delivery.id(),
+            };
+            let input = if verified.record.position.kind == ReplayKind::Resume {
+                ManagerInput::ConsumeResume { input: verified, material: delivery.resume_material().cloned() }
+            } else {
+                ManagerInput::ConsumeRecord(verified)
+            };
+            self.commit_manager(node, input)?;
+        }
+        let delay = if assigned { 1_000 + u64::from(node % 5) * STARTUP_SKEW_US } else { 0 };
+        self.schedule(self.now.tick + delay, Event::Actions(node))
     }
 
     fn freeze_suite_prefix(&mut self, tick_us:u64, position:&ReplayPosition, height:u64, boundary:&Value) -> M1Result<()> {
@@ -2446,15 +2481,28 @@ impl Hub {
     }
 
     fn replay_upstream_prefix(&mut self) -> M1Result<()> {
-        let before = self.public.replay.public_state().entries.len();
-        self.replay(None)?;
-        let state = self.public.replay.public_state();
-        if matches!(state.tail, poc_viewer_gfr::Tail::Halt { .. }) {
-            self.log("ResumePublicHalt", None, json!({"height":state.entries.len(),"position":state.pc}))?;
-        } else if state.entries.len() != before {
-            self.log("ResumeGProgress", None, json!({"height":state.entries.len(),"position":state.pc}))?;
+        loop {
+            let (status, next) = self.public.plan_resume_position()?;
+            let Some(next) = next else {
+                if let poc_viewer_gfr::ReplayStatus::Wait { next_position, missing } = status {
+                    self.log("ResumePublicWait", None, json!({"next_position":next_position,
+                        "missing":missing.iter().map(|value|format!("{value:?}")).collect::<Vec<_>>()}))?;
+                }
+                return Ok(());
+            };
+            let before = self.public.replay.public_state();
+            let sequence = before.records.len();
+            let before_height = before.entries.len();
+            let was_halted = matches!(before.tail, poc_viewer_gfr::Tail::Halt { .. });
+            let old = before.entries.iter().map(|row| row.block.native_hash).collect::<Vec<_>>();
+            let delivery = RecordDelivery::from_replay(&next, sequence)?;
+            self.public.commit_resume_position(next, &delivery)?;
+            self.record_committed_replay(before_height, old, vec![(sequence as u64, delivery)], None)?;
+            let state = self.public.replay.public_state();
+            if !was_halted && matches!(state.tail, poc_viewer_gfr::Tail::Halt { .. }) {
+                self.log("ResumePublicHalt", None, json!({"height":state.entries.len(),"position":state.pc}))?;
+            }
         }
-        Ok(())
     }
 
     async fn run_inner(&mut self) -> M1Result<()> {
@@ -2603,29 +2651,7 @@ impl Hub {
                 Event::ResumeFinalize(slot) => self.resume_upstream_finalize(slot)?,
                 Event::ResumeL1(slot) => self.resume_upstream_l1(slot)?,
                 Event::Actions(node) => self.manager_actions(node).await?,
-                Event::ApplyRecords(node, records) => {
-                    let mut assigned = false;
-                    for (sequence, delivery) in records.iter() {
-                        assigned |= delivery.record().events.iter().any(|event| {
-                            matches!(&event.body,
-                                LifecycleBody::SessionAssigned { descriptor }
-                                    if descriptor.plan.region == self.workers[node as usize].pid.region())
-                        });
-                        let input=VerifiedReplayInput {
-                            source:self.source,seq:*sequence,record:delivery.record().clone(),validation_ref:delivery.id(),
-                        };
-                        let input=if input.record.position.kind==ReplayKind::Resume {
-                            ManagerInput::ConsumeResume{input,material:delivery.resume_material().cloned()}
-                        } else {ManagerInput::ConsumeRecord(input)};
-                        self.commit_manager(node,input)?;
-                    }
-                    let delay = if assigned {
-                        1_000 + u64::from(node % 5) * STARTUP_SKEW_US
-                    } else {
-                        0
-                    };
-                    self.schedule(self.now.tick + delay, Event::Actions(node))?;
-                }
+                Event::ApplyRecords(node, records) => self.apply_manager_records(node, &records)?,
                 Event::Grant(node, kind) => {
                     if self.workers[node as usize].offline { continue; }
                     if self.workers[node as usize].terminal
