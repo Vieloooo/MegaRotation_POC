@@ -1,0 +1,246 @@
+{
+  "schema_version": 1,
+  "case_id": "P1-path-late",
+  "run_id": "a92b6e75b32d5dc9385f5c95da57a254ea852dea154f684ae68ab9c387ce7a7a",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-upstream.json",
+    "sha256": "d9366b2603093fd0b8737abcb64dae125e5ad13e3b14acbd17aab4301ca85da9"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "publisher_before_submit",
+        "height": 2,
+        "armed_tick_us": 11250000,
+        "deadline_tick_us": 13000000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "publisher",
+          "running": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 29500000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer1",
+          "stream": "publisher_path",
+          "object_key": "region/0",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 29500000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer1",
+          "stream": "publisher_path",
+          "object_key": "region/1",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 29500000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer1",
+          "stream": "publisher_path",
+          "object_key": "region/2",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 29500000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer2",
+          "stream": "publisher_path",
+          "object_key": "region/0",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 29500000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer2",
+          "stream": "publisher_path",
+          "object_key": "region/1",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 29500000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer2",
+          "stream": "publisher_path",
+          "object_key": "region/2",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 30000000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "publisher",
+          "running": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 65610000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer1",
+          "stream": "publisher_path",
+          "object_key": "region/0",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 65610000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer1",
+          "stream": "publisher_path",
+          "object_key": "region/1",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 65610000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer1",
+          "stream": "publisher_path",
+          "object_key": "region/2",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 65610000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer2",
+          "stream": "publisher_path",
+          "object_key": "region/0",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 65610000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer2",
+          "stream": "publisher_path",
+          "object_key": "region/1",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 65610000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer2",
+          "stream": "publisher_path",
+          "object_key": "region/2",
+          "withheld": false
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 160000000
+  }
+}

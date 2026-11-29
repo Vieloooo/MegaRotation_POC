@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "case_id": "B1",
+  "run_id": "486fd864040d49c5be999f23f2c457971fbc7e8f6e16edcd3c9d6b6b1ba3358b",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-batches.json",
+    "sha256": "ecc6a23f72923aa3e53f1ddb239b2743795134cce67de1e9374cb847429f3b0b"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13520000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "batcher",
+          "running": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 63600000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "batcher",
+          "running": true
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 160000000
+  }
+}

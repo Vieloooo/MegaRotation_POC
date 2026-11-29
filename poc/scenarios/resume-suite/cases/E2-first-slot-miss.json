@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "case_id": "E2-first-slot-miss",
+  "run_id": "96aabae96f86da001208564941ae72b7a4b2b02752466cb37196c3bb3a98c408",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-upstream.json",
+    "sha256": "d9366b2603093fd0b8737abcb64dae125e5ad13e3b14acbd17aab4301ca85da9"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 11250000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 24500000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 65000000
+      },
+      "operations": [
+        {
+          "op": "worker_material",
+          "pid": 10,
+          "object_key": "resume_anchor/h68",
+          "withheld": true
+        },
+        {
+          "op": "worker_material",
+          "pid": 11,
+          "object_key": "resume_anchor/h68",
+          "withheld": true
+        },
+        {
+          "op": "worker_material",
+          "pid": 12,
+          "object_key": "resume_anchor/h68",
+          "withheld": true
+        },
+        {
+          "op": "worker_material",
+          "pid": 13,
+          "object_key": "resume_anchor/h68",
+          "withheld": true
+        },
+        {
+          "op": "worker_material",
+          "pid": 14,
+          "object_key": "resume_anchor/h68",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 80001000
+      },
+      "operations": [
+        {
+          "op": "worker_material",
+          "pid": 10,
+          "object_key": "resume_anchor/h68",
+          "withheld": false
+        },
+        {
+          "op": "worker_material",
+          "pid": 11,
+          "object_key": "resume_anchor/h68",
+          "withheld": false
+        },
+        {
+          "op": "worker_material",
+          "pid": 12,
+          "object_key": "resume_anchor/h68",
+          "withheld": false
+        },
+        {
+          "op": "worker_material",
+          "pid": 13,
+          "object_key": "resume_anchor/h68",
+          "withheld": false
+        },
+        {
+          "op": "worker_material",
+          "pid": 14,
+          "object_key": "resume_anchor/h68",
+          "withheld": false
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 160000000
+  }
+}

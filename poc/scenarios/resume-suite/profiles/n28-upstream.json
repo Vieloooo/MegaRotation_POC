@@ -1,0 +1,60 @@
+{
+  "profile_version": 1,
+  "profile_id": "n28-upstream",
+  "config_ref": "f4152209ec3e5da897bb720c4d5e0d0103e703b5afb2d88f5a75ccb9c34190be",
+  "sequence_window_blocks": 28,
+  "expire_us": 12000000,
+  "session_end_grace_us": 3000000,
+  "reader_delays_us": {
+    "gfr": [
+      0,
+      5000
+    ],
+    "d": [
+      0,
+      10000
+    ],
+    "signer": [
+      0,
+      10000,
+      20000
+    ],
+    "certifier": 0
+  },
+  "materials": {
+    "registry": {
+      "path": "materials/registry.bin",
+      "sha256": "b134bd8cb0ae8fa8bbe70a1794103ce449a03d11bb6c35786baa4f441c280c89"
+    },
+    "public_config": {
+      "path": "materials/config.bin",
+      "sha256": "d578789d1661506f94d57cb3faf5f774e0d7d4592814791ba05c788f906d8703"
+    },
+    "policy_history": {
+      "path": "materials/policy-history.json",
+      "sha256": "787295d6d1f92b4223a0c1cccfc1d1e3fcd5f4be34e5044dd9935931fbab8912"
+    },
+    "l1_headers": {
+      "path": "materials/l1.bin",
+      "sha256": "1e7fc59313c9ac2ddc48c38cba6aee39a01b0eaf01161dd9ca65ad779e5bcb28"
+    },
+    "dep": {
+      "path": "materials/dep.bin",
+      "sha256": "432f3161df20e07ce6ad090e999489a9cc123aebfde9e24cc2b186af4a6bc245"
+    },
+    "workload": {
+      "path": "materials/workload.json",
+      "sha256": "149c26e53d0aa96376917ed3df370127e967f3199a9a5834b5ff07156b85f8d6"
+    },
+    "clock_and_links": {
+      "path": "materials/clock-and-links.json",
+      "sha256": "ec6576e69afd8897bb0aadb2c747d43a2234ac2ca5fb71e690daa0cc4b83c5e8"
+    }
+  },
+  "limits": {
+    "max_events": 1000000,
+    "max_evidence_bytes": 1073741824,
+    "dep_through_height": 2048,
+    "l1_through_block": 1024
+  }
+}

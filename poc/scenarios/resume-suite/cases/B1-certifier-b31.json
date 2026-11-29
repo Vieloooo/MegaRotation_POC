@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "case_id": "B1-certifier-b31",
+  "run_id": "23ee4c0e324e395358672e1fd7b75d0d6e997588d1f1638ad888ee36016b1e43",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-batches.json",
+    "sha256": "ecc6a23f72923aa3e53f1ddb239b2743795134cce67de1e9374cb847429f3b0b"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13600000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "certifier",
+          "running": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 61600000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "certifier",
+          "running": true
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 68000000
+  }
+}

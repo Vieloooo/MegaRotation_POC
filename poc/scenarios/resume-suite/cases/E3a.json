@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "case_id": "E3a",
+  "run_id": "ded77f9da61eaf988b161276f766e874082ae3e540cf35e695f69c081b80d969",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-upstream.json",
+    "sha256": "d9366b2603093fd0b8737abcb64dae125e5ad13e3b14acbd17aab4301ca85da9"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 11250000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13000000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13100000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 14500000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 14600000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 16000000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 20000000
+  }
+}

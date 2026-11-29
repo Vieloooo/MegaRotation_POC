@@ -1,0 +1,256 @@
+{
+  "schema_version": 1,
+  "case_id": "resume-long-v2",
+  "run_id": "d0216c1f55235ddafb6a5e2c2a670859677320e6ec09574450ca3d3d51db7696",
+  "schedule_id": "resume-long-v2",
+  "profile": {
+    "path": "profiles/n64-long.json",
+    "sha256": "7c7b2e21402def2abbfc669c7809206ec468f66464b50f5e9369c98bd13b6432"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 50104748
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 210104748
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 328302096
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "batcher",
+          "running": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 488302096
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "batcher",
+          "running": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 603925417
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 604925417
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 876233865
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 877233865
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 877733865
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 878733865
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 879233865
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 880733865
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 1153293846
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "certifier",
+          "running": false
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 1154293846
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "certifier",
+          "running": true
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 1425122318
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        },
+        {
+          "op": "service",
+          "role": "batcher",
+          "running": false
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 1585122318
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 1585622318
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "batcher",
+          "running": true
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "tick",
+      "tick_us": 1800000000
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 1860000000
+  }
+}

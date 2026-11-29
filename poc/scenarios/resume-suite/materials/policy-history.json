@@ -1,0 +1,5 @@
+{
+  "format": "resume-genesis-policy-v1",
+  "initial": {"branch": 0, "administrative_mask": 7, "enabled_mask": 7, "order": [0, 1, 2], "floor": 3},
+  "resume_region_order": [2, 0, 1]
+}

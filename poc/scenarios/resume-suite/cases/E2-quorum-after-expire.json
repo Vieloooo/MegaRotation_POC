@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "case_id": "E2-quorum-after-expire",
+  "run_id": "f9c0b864cbf1cd21914d5855b61161816ea3c49d862471aac2fbcb62b0421065",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-upstream.json",
+    "sha256": "d9366b2603093fd0b8737abcb64dae125e5ad13e3b14acbd17aab4301ca85da9"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 11250000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "stop_finalized"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 24500000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 63541000
+      },
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 2,
+          "mask": 7
+        },
+        {
+          "op": "participation",
+          "region": 2,
+          "mask": 7
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 93000000
+      },
+      "operations": [
+        {
+          "op": "reachability",
+          "region": 2,
+          "mask": 15
+        },
+        {
+          "op": "participation",
+          "region": 2,
+          "mask": 15
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 160000000
+  }
+}
