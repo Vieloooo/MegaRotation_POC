@@ -630,6 +630,41 @@ struct ReleasedGovernanceTx {
     status: L1EnqueueStatus,
     last_reconcile_tick: Option<u64>,
     finalized_control: Option<L1Position>,
+    batch_range: Option<SignedBatchRange>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct SignedBatchRange {
+    first: u64,
+    last: u64,
+    gpos: String,
+    commitment: Hash32,
+    first_native_hash: Hash32,
+}
+
+impl SignedBatchRange {
+    fn read(root: &Path, raw_tx: &ResumeFileRef, job_ref: &ResumeFileRef, hash: Hash32, nonce: u64)
+        -> M1Result<Self> {
+        let read = |reference| super::force_suite::config::reference_bytes(root, reference);
+        let bytes = read(raw_tx)?;
+        let job: Value = serde_json::from_slice(&read(job_ref)?)?;
+        let archived = &job["job"];
+        let raw = &archived["raw"];
+        let cert = &archived["certified"];
+        let gpos = job["gpos"].as_str().ok_or_else(|| problem("missing signed batch G position"))?;
+        let first = job["first"].as_u64().ok_or_else(|| problem("missing signed batch first height"))?;
+        let last = job["last"].as_u64().ok_or_else(|| problem("missing signed batch last height"))?;
+        let commitment: Hash32 = serde_json::from_value(job["commitment"].clone())?;
+        let first_native_hash = serde_json::from_value(archived["audit"][0]["native_hash"].clone())?;
+        check(raw["nonce"] == nonce && raw["hash"] == json!(hash)
+            && serde_json::from_value::<Vec<u8>>(raw["raw"].clone())? == bytes
+            && batch_services::frame::commitment(&bytes) == hash
+            && cert["first_height"] == first && cert["last_height"] == last
+            && cert["gpos"] == format!("0x{gpos}") && archived["audit"][0]["height"] == first
+            && cert["commitment"] == batch_services::crypto::hex(commitment.as_bytes())
+            && first <= last, "batch differs from the original signed job")?;
+        Ok(Self { first, last, gpos: gpos.to_owned(), commitment, first_native_hash })
+    }
 }
 
 struct LostL1Reply {
@@ -768,25 +803,12 @@ impl BoundaryBatchSources {
     }
 
     fn classify(&self, root: &Path, intent: &super::resume_suite::api::TxIntent) -> M1Result<boundary::TxClass> {
-        let read = |reference| super::force_suite::config::reference_bytes(root, reference);
-        let bytes = read(&intent.raw_tx_ref)?;
-        let job: Value = serde_json::from_slice(&read(&intent.request_or_job_ref)?)?;
-        let archived = &job["job"];
-        let raw = &archived["raw"];
-        let cert = &archived["certified"];
-        let gpos = job["gpos"].as_str().ok_or_else(|| problem("missing signed batch G position"))?;
-        let first = job["first"].as_u64().ok_or_else(|| problem("missing signed batch first height"))?;
-        let last = job["last"].as_u64().ok_or_else(|| problem("missing signed batch last height"))?;
-        check(raw["nonce"] == intent.nonce && raw["hash"] == json!(intent.tx_hash)
-            && serde_json::from_value::<Vec<u8>>(raw["raw"].clone())? == bytes
-            && batch_services::frame::commitment(&bytes) == intent.tx_hash
-            && cert["first_height"] == first && cert["last_height"] == last
-            && cert["gpos"] == format!("0x{gpos}"), "boundary batch differs from the original signed job")?;
-        let &(branch, coverage) = self.positions.get(gpos).ok_or_else(|| problem("signed batch has no committed G position"))?;
+        let SignedBatchRange { first, last, gpos, first_native_hash, .. } = SignedBatchRange::read(
+            root, &intent.raw_tx_ref, &intent.request_or_job_ref, intent.tx_hash, intent.nonce)?;
+        let &(branch, coverage) = self.positions.get(&gpos).ok_or_else(|| problem("signed batch has no committed G position"))?;
         let &(native_hash, parent_native_hash) = self.rows.get(&(branch, first))
             .ok_or_else(|| problem("signed batch has no committed first row"))?;
-        check(first <= last && last <= coverage && archived["audit"][0]["height"] == first
-            && archived["audit"][0]["native_hash"] == json!(native_hash),
+        check(last <= coverage && first_native_hash == native_hash,
             "signed batch has a different first row or G prefix");
         Ok(boundary::TxClass::Batch(boundary::BatchRange { branch, first, last, parent_native_hash }))
     }
@@ -3838,7 +3860,7 @@ impl Hub<'_> {
         live.active_control = Some(action.tx_hash);
         live.releases.insert(action.tx_hash, ReleasedGovernanceTx {
             action, release_ref, command_id: driver.command_id, status: receipt.status,
-            last_reconcile_tick: None, finalized_control: None,
+            last_reconcile_tick: None, finalized_control: None, batch_range: None,
         });
         let confirmed = live.governance.enqueue_receipt(at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
         self.resume_governance_outputs(confirmed)
@@ -4519,6 +4541,7 @@ impl Hub<'_> {
         if deployment { l1.verify_deployment(block)?; }
         l1.note_mined_caller(slot,block)?;
         self.log("L1Included", None, json!({"height":slot,"block":block}))?;
+        self.resume_batch_transactions(block, result.id, L1Stage::Included)?;
         self.resume_governance_transaction(block, None)
     }
 
@@ -4536,7 +4559,8 @@ impl Hub<'_> {
     }
 
     fn resume_upstream_l1(&mut self, slot: u64) -> M1Result<()> {
-        let block = self.upstream.as_mut().expect("RESUME upstream").l1.deliver("public-a", slot)?;
+        let (block, commands) = self.upstream.as_mut().expect("RESUME upstream").l1.deliver_with_commands("public-a", slot)?;
+        self.resume_batch_transactions(block.verified_block(), commands[1], L1Stage::Finalized)?;
         self.resume_boundary_finalized(&block)?;
         self.public.deliver_anvil(block.verified_block())?;
         // A second named gateway cursor gives Publisher its own verified prefix.
@@ -4547,6 +4571,74 @@ impl Hub<'_> {
         self.resume_governance_transaction(block.verified_block(), Some(&block))?;
         self.resume_apply_cuts()?;
         self.replay_upstream_prefix()
+    }
+
+    fn resume_batch_transactions(&mut self, block: &Value, command_id: u64, stage: L1Stage) -> M1Result<()> {
+        if self.capture.is_none() { return Ok(()); }
+        let number = |value: &Value| value.as_u64().ok_or_else(|| problem("missing actual batch receipt coordinate"));
+        let hash = |value: &Value| -> M1Result<Hash32> {
+            let encoded = value.as_str().ok_or_else(|| problem("missing actual batch receipt hash"))?;
+            Ok(Hash32::new(batch_services::crypto::decode_fixed(encoded, "batch receipt hash")?))
+        };
+        for (index, receipt) in block["receipts"].as_array().into_iter().flatten().enumerate() {
+            let tx_hash = hash(&receipt["transactionHash"])?;
+            let live = self.live.as_ref().expect("capture uses live ports");
+            let Some(release) = live.batch_releases.get(&tx_hash) else { continue; };
+            let range = release.batch_range.as_ref().ok_or_else(|| problem("released batch has no original signed range"))?;
+            let index = u64::try_from(index)?;
+            let height = number(&block["number"])?;
+            let transaction = &block["header_and_transactions"]["transactions"][index as usize];
+            let run = self.upstream.as_ref().expect("RESUME");
+            let successful = receipt["status"] == "0x1";
+            check(hash(&transaction["hash"])? == tx_hash && transaction["from"] == run.l1.config.submitter
+                && transaction["nonce"] == format!("{:#x}", release.action.nonce)
+                && matches!(receipt["status"].as_str(), Some("0x0" | "0x1")),
+                "actual batch receipt changed the original submitter or transaction nonce")?;
+            let mut effects = block["events"].as_array().into_iter().flatten().filter(|row| {
+                row["event"] == "cursor_advanced" && row["position"]["tx_hash"] == receipt["transactionHash"]
+            });
+            let position = if successful {
+                let event = effects.next().ok_or_else(|| problem("successful submitted batch has no Inbox receipt"))?;
+                let batch = &event["batch"];
+                let pos = &event["position"];
+                let exact = L1Position { block: number(&pos["block"])?, tx: number(&pos["tx"])?, log: number(&pos["log"])? };
+                check(effects.next().is_none() && exact.block == height && exact.tx == index
+                    && number(&batch["first_height"])? == range.first && number(&batch["last_height"])? == range.last
+                    && hash(&batch["commitment"])? == range.commitment && batch["gpos"] == format!("0x{}", range.gpos),
+                    "actual Inbox acceptance differs from the original signed batch range")?;
+                Some(exact)
+            } else { None };
+            let attempt = self.root.parent().ok_or_else(|| problem("missing batch evidence root"))?;
+            let command_ref = run.l1.command_reply_ref(attempt, command_id)?;
+            let release_ref = release.release_ref.clone();
+            let action = release.action.clone();
+            let range = range.clone();
+            let receipt_ref = self.resume_raw(receipt)?;
+            let raw = self.resume_raw(&json!({
+                "lane":L1Lane::Batch, "stage":stage, "tx_hash":tx_hash, "nonce":action.nonce,
+                "action_id":action.action_id,"release_seq":action.release_seq,"release_ref":release_ref,
+                "raw_tx_ref":action.raw_tx_ref,"request_or_job_ref":action.request_or_job_ref,"range":range,
+                "block":L1BlockRef {height,hash:hash(&block["hash"])?},"timestamp_s":number(&block["timestamp"])?,
+                "transaction_index":index,"successful":successful,"position":position,"receipt_ref":receipt_ref,
+                "driver_command_id":command_id,"driver_command_ref":command_ref,
+            }))?;
+            self.capture_batch_l1("l1_transaction", "batcher", raw, position, command_ref)?;
+        }
+        Ok(())
+    }
+
+    fn capture_batch_l1(
+        &mut self, kind: &str, recipient: &str, raw_ref: ResumeFileRef, position: Option<L1Position>,
+        committed_ack_ref: ResumeFileRef,
+    ) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let run_id = self.upstream.as_ref().expect("RESUME").input.scenario.run_id.clone();
+        self.capture.as_mut().expect("RESUME capture").record(EventRecord {
+            schema_version: 1, run_id, seq: 0, producer: "anvil".into(), recipient: recipient.into(),
+            kind: kind.into(), delivery: at, tie_rank: poc_types::hex(&self.now.tie),
+            public_key_us: None, replay_position: None, l1_position: position, local_clock: None,
+            raw_ref, committed_ack_ref: Some(committed_ack_ref), outcome: TraceOutcome::Committed, outcome_ref: None,
+        })
     }
 
     fn resume_boundary_finalized(&mut self, block: &batch_services::accepted_view::FinalizedBlock) -> M1Result<()> {
@@ -4822,6 +4914,9 @@ impl Hub<'_> {
         if reader == Some(ResumeReader::Certifier) {
             relay.certifier_gfr.receive_l1(&block, &self.public.inputs)?;
         }
+        if self.capture.is_some() {
+            self.resume_named_inbox_receipts(reader.map_or(name, resume_capture_reader), &block, &report.source_ref)?;
+        }
         if let Some(reader) = reader.filter(|reader| RESUME_SIGNERS.contains(reader)) && self.live.is_some() {
             self.live.as_mut().expect("governance").readers.get_mut(&reader)
                 .expect("named signer").public.receive_l1(&block, &self.public.inputs)?;
@@ -4838,6 +4933,36 @@ impl Hub<'_> {
         }
         self.resume_apply_cuts()?;
         if reader == Some(ResumeReader::Certifier) { self.resume_certifier_replay()?; }
+        Ok(())
+    }
+
+    fn resume_named_inbox_receipts(
+        &mut self, recipient: &str, block: &batch_services::accepted_view::FinalizedBlock,
+        named_read_ref: &ResumeFileRef,
+    ) -> M1Result<()> {
+        for accepted in block.accepted() {
+            let position = accepted.position();
+            let tx_hash = accepted.identity().transaction_hash;
+            let evidence = accepted.evidence();
+            check(evidence.reader == block.reader() && block.height() == position.block
+                && evidence.receipt["status"] == "0x1", "Inbox receipt belongs to another delivered reader or block")?;
+            let wire = accepted.submission();
+            let release = self.live.as_ref().expect("capture uses live ports").batch_releases.get(&tx_hash);
+            let (action, release_ref) = release.map_or((None, None), |release| {
+                (Some(release.action.clone()), Some(release.release_ref.clone()))
+            });
+            let receipt_ref = self.resume_raw(&evidence.receipt)?;
+            let raw = self.resume_raw(&json!({
+                "lane":L1Lane::Batch, "reader":recipient, "gateway_reader":block.reader(),
+                "position":position, "rpc_log_index":accepted.rpc_log_index(),
+                "tx_hash":tx_hash, "first":wire.first_height, "last":wire.last_height,
+                "gpos":wire.gpos, "commitment":accepted.commitment(),
+                "action":action, "release_ref":release_ref,
+                "named_read_ref":named_read_ref, "receipt_ref":receipt_ref,
+                "driver_read_command_id":evidence.command_id,
+            }))?;
+            self.capture_batch_l1("inbox_receipt", recipient, raw, Some(position), named_read_ref.clone())?;
+        }
         Ok(())
     }
 
@@ -5635,21 +5760,25 @@ impl Hub<'_> {
             tx_hash: intent.tx_hash, nonce: intent.nonce, request_or_job_ref: intent.request_or_job_ref,
             release_seq: at.event_id,
         };
+        let range = if first && self.capture.is_some() {
+            let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+            Some(SignedBatchRange::read(root, &action.raw_tx_ref, &action.request_or_job_ref, action.tx_hash, action.nonce)?)
+        } else { None };
         let (receipt, released) = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, &action, hide_reply)?;
-        if first && self.capture.is_some() {
+        if let Some(range) = range {
             let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
             let driver = run.l1.submission_receipt(root, &action)?;
             let release_ref = self.resume_raw(&json!({
                 "lane":action.lane, "action_id":action.action_id, "tx_hash":action.tx_hash,
                 "nonce":action.nonce, "raw_tx_ref":action.raw_tx_ref, "request_or_job_ref":action.request_or_job_ref,
-                "release_seq":at.event_id, "delivery":at, "driver":driver,
+                "release_seq":at.event_id, "delivery":at, "driver":driver, "range":range,
             }))?;
             self.capture_resume_event(at, "batcher", "anvil", "batch_release", release_ref.clone(), None,
                 Some(driver.command_reply_ref.clone()))?;
             if hide_reply { self.resume_record_lost_reply(at, &action, &release_ref, &driver)?; }
             self.live.as_mut().expect("live").batch_releases.insert(action.tx_hash, ReleasedGovernanceTx {
                 action, release_ref, command_id: driver.command_id, status: receipt.status,
-                last_reconcile_tick: None, finalized_control: None,
+                last_reconcile_tick: None, finalized_control: None, batch_range: Some(range),
             });
         }
         self.resume_capability_source_changed()?;
