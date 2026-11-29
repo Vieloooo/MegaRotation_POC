@@ -1,5 +1,6 @@
 use super::{M1Result, check, problem, profile::PublicInputs};
 use super::force_suite::types::{FileRef, L1Enqueue, L1EnqueueReceipt, L1EnqueueStatus};
+use super::resume_suite::api::{HistoricalCut, ReaderId};
 use batch_services::{ServiceConfig, accepted_view::{FinalizedBlock, InboxGateway}, crypto::{InboxSigners, SigningKey, decode_fixed}};
 use poc_types::domain::{
     FinalizedL1Reader, Hash32, InputMissing, InputStatus, L1BlockRef, L1Header, L1Position,
@@ -363,7 +364,14 @@ pub(super) struct Reader {
     regional: bool,
     resumable: bool,
     suite: bool,
+    resume_receipts: std::collections::BTreeMap<L1Position, ResumeReceipt>,
     cuts: std::collections::BTreeMap<L1Position, (ResumeBasis, Vec<u8>)>,
+}
+
+struct ResumeReceipt {
+    resume: Value,
+    set: Value,
+    raw_receipt: Value,
 }
 
 impl Reader {
@@ -383,8 +391,62 @@ impl Reader {
         Self { regional: true, suite: true, ..Self::default() }
     }
 
+    pub fn resume_suite() -> Self {
+        Self { resumable: true, ..Self::suite() }
+    }
+
     pub fn cut_bytes(&self, at:L1Position) -> Option<&[u8]> {
         self.cuts.get(&at).map(|(_,bytes)|bytes.as_slice())
+    }
+
+    /// A cut may arrive before the reader's receipt. The Hub retries it then.
+    pub fn attach_resume_cut(
+        &mut self, reader: ReaderId, cut: &HistoricalCut, bytes: Vec<u8>, receipt: &Value,
+        inputs: &PublicInputs,
+    ) -> M1Result<bool> {
+        let pair = &cut.pair;
+        check(self.suite && self.resumable && cut.reader == reader, "RESUME cut reader mismatch")?;
+        let Some(header) = self.headers.get(usize::try_from(pair.resume_recorded.block)?) else {
+            return Ok(false);
+        };
+        let ResumeReceipt { resume, set, raw_receipt } = self.resume_receipts.get(&pair.resume_recorded)
+            .ok_or_else(|| problem("RESUME cut has no matching finalized receipt"))?;
+        let basis = super::m4::project_cut(&bytes)?;
+        let evidence = &cut.cut.evidence;
+        check(
+            receipt == raw_receipt
+                && serde_json::to_vec(&cut.cut)? == bytes
+                && basis == cut.basis
+                && basis.config_ref == inputs.config.reference()?
+                && basis.genesis == inputs.genesis
+                && pair.block == header.reference()
+                && pair.timestamp_s == header.timestamp_s
+                && basis.including_block == pair.block
+                && basis.position == pair.resume_recorded
+                && basis.set_position == pair.cursor_set
+                && pair.cursor_set.log == field(&set["position"], "log")?
+                && basis.transaction_hash == pair.tx_hash
+                && pair.tx_hash == bytes32(&resume["position"]["tx_hash"])?
+                && pair.request_id == bytes32(&resume["request_id"])?
+                && pair.control_seq == field(resume, "seq")?
+                && pair.prev_cursor == field(&set["old"], "height")?
+                && pair.target_height == field(resume, "height")?
+                && pair.target_height == cut.cut.target_height
+                && pair.signed_origin == field(resume, "origin")?
+                && pair.cursor_set_rpc_log_index == field(&set["position"], "rpc_log_index")?
+                && pair.resume_rpc_log_index == field(&resume["position"], "rpc_log_index")?
+                && evidence.request_id == pair.request_id
+                && evidence.sequence == pair.control_seq
+                && evidence.cursor_set_rpc_log_index == pair.cursor_set_rpc_log_index
+                && evidence.resume_rpc_log_index == pair.resume_rpc_log_index,
+            "RESUME cut disagrees with the reader's finalized receipt",
+        )?;
+        if let Some(previous) = self.cuts.get(&basis.position) {
+            check(previous == &(basis, bytes), "conflicting RESUME cut replay")?;
+        } else {
+            self.cuts.insert(basis.position, (basis, bytes));
+        }
+        Ok(true)
     }
 
     pub fn receive(&mut self, value: &Value, inputs: &PublicInputs) -> M1Result<L1Header> {
@@ -414,10 +476,11 @@ impl Reader {
             "actual L1 header disagrees with worker metadata projection",
         )?;
         let mut controls = Vec::new();
-        for event in value["events"]
+        let mut receipts = Vec::new();
+        let events = value["events"]
             .as_array()
-            .ok_or_else(|| problem("missing L1 events"))?
-        {
+            .ok_or_else(|| problem("missing L1 events"))?;
+        for (index, event) in events.iter().enumerate() {
             match event["event"].as_str() {
                 Some("cursor_initialized") => (),
                 Some("force") => {
@@ -455,6 +518,21 @@ impl Reader {
                     let order:[u8;3]=serde_json::from_value(policy["order"].clone())?;
                     check(at.block==height && field(set,"block")?==at.block && field(set,"tx")?==at.tx
                         && set["tx_hash"]==position["tx_hash"] && field(event,"act")?==header.timestamp_s+10, "RESUME pair")?;
+                    if self.suite {
+                        let paired_set = index.checked_sub(1).and_then(|i| events.get(i))
+                            .filter(|row| row["event"] == "cursor_set" && row["position"] == *set
+                                && row["resume"] == *position)
+                            .ok_or_else(|| problem("missing finalized CursorSet/ResumeRecorded pair"))?;
+                        check(field(set, "log")? < at.log, "CursorSet follows RESUME")?;
+                        let tx = usize::try_from(at.tx)?;
+                        let raw_receipt = value["receipts"].as_array().and_then(|rows| rows.get(tx))
+                            .filter(|receipt| receipt["transactionHash"] == position["tx_hash"]
+                                && receipt["status"] == "0x1")
+                            .ok_or_else(|| problem("RESUME requires the successful original receipt"))?;
+                        receipts.push((at, ResumeReceipt {
+                            resume: event.clone(), set: paired_set.clone(), raw_receipt: raw_receipt.clone(),
+                        }));
+                    }
                     let policy=super::checked(RegionalPolicy::from_parts([u8::try_from(field(policy,"enabled_mask")?)?,
                         order[0],order[1],order[2]],field(policy,"l1_floor")?))?;
                     controls.push(ControlRef::resume(at,field(event,"seq")?,ResumeControl {
@@ -465,7 +543,7 @@ impl Reader {
                 _ => return Err(problem("unexpected event in healthy Force L1 prefix")),
             }
         }
-        if self.resumable && let Some(cuts)=value["derivation"]["cuts"].as_array() {
+        if self.resumable && !self.suite && let Some(cuts)=value["derivation"]["cuts"].as_array() {
             for raw in cuts {
                 let bytes:Vec<u8>=serde_json::from_value(raw["bytes"].clone())?;
                 let cut=super::m4::project_cut(&bytes)?;
@@ -480,6 +558,7 @@ impl Reader {
         }
         self.headers.push(header.clone());
         self.controls.push(controls);
+        self.resume_receipts.extend(receipts);
         Ok(header)
     }
 }

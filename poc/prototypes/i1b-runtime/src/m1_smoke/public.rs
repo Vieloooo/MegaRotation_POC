@@ -1,4 +1,6 @@
 use super::{M1Result, check, checked, profile::*, worker::durable_file};
+use super::resume_suite::api::{HistoricalCut, ReaderId};
+use poc_authorization::HistoricalPlan;
 use poc_core::{fixture::CheckedSetup, metadata::RegionalMetadata};
 use poc_publication_bridge::{
     AttemptCustody, BridgeError, BridgeInputs, BridgeResult, BridgeStateCodec, ContextVerifier,
@@ -101,6 +103,13 @@ pub(super) struct DeliveryPublicCommit {
     pub first_new_row: usize,
 }
 
+struct ControlledPublic {
+    run_id: crate::Id,
+    grace_us: u64,
+    capacity: LogCapacity,
+    resume_expiry_us: Option<u64>,
+}
+
 impl DeliveryPublicReader {
     #[cfg(test)]
     pub fn new(name: &str, genesis: &ReplayState) -> M1Result<Self> {
@@ -108,9 +117,19 @@ impl DeliveryPublicReader {
     }
 
     pub fn with_capacity(name: &str, genesis: &ReplayState, capacity: LogCapacity) -> M1Result<Self> {
+        Self::with_reader(name, genesis, capacity, super::l1::Reader::suite())
+    }
+
+    pub fn for_resume(name: &str, genesis: &ReplayState, capacity: LogCapacity) -> M1Result<Self> {
+        Self::with_reader(name, genesis, capacity, super::l1::Reader::resume_suite())
+    }
+
+    fn with_reader(
+        name: &str, genesis: &ReplayState, capacity: LogCapacity, l1: super::l1::Reader,
+    ) -> M1Result<Self> {
         Ok(Self {
             name: name.into(),
-            l1: super::l1::Reader::suite(),
+            l1,
             espresso: checked(ReaderState::with_capacity(SOURCE.to_vec(), name.as_bytes().to_vec(), capacity))?,
             replay: genesis.clone(),
             // Genesis is the initial complete prefix, before any L1 receipt.
@@ -173,6 +192,15 @@ impl DeliveryPublicReader {
         receive_ordering(&mut self.espresso, row, tick_us)
     }
 
+    pub fn attach_resume_cut(
+        &mut self, reader: ReaderId, cut: &HistoricalCut, bytes: Vec<u8>, receipt: &Value,
+        inputs: &PublicInputs,
+    ) -> M1Result<bool> {
+        check(super::resume_suite::runtime::l1_reader_name(reader) == self.name,
+            "RESUME cut delivered to the wrong public reader")?;
+        self.l1.attach_resume_cut(reader, cut, bytes, receipt, inputs)
+    }
+
     pub fn advance(&mut self, public: &Public) -> M1Result<Vec<DeliveryPublicCommit>> {
         self.advance_with_status(public).map(|(_, commits)| commits)
     }
@@ -183,6 +211,14 @@ impl DeliveryPublicReader {
 
     pub fn ordering_tip(&self) -> Option<(u64, u64)> {
         self.espresso.tip().map(|(q, theta)| (q, theta.0))
+    }
+
+    pub fn plan_resume_position(&self, public: &Public) -> M1Result<(ReplayStatus, Option<ReplayState>)> {
+        public.next_resume_position(&self.replay, &self.espresso, &self.l1)
+    }
+
+    pub fn commit_resume_position(&mut self, next: ReplayState) {
+        self.replay = next;
     }
 
     pub fn advance_with_status(
@@ -348,10 +384,21 @@ impl Public {
 
     pub fn new_suite(root: &Path, bound: &super::force_suite::config::RunInput) -> M1Result<Self> {
         Self::with_inputs(root, bound.inputs.clone(), true, true, false, false,
-            Some((bound.run_id, bound.scenario.grace_us, bound.ordering_capacity())))
+            Some(ControlledPublic {
+                run_id: bound.run_id, grace_us: bound.scenario.grace_us,
+                capacity: bound.ordering_capacity(), resume_expiry_us: None,
+            }))
     }
 
-    fn with_inputs(root: &Path, mut inputs: PublicInputs, force: bool, auto: bool, resume: bool, m5: bool, suite: Option<(crate::Id, u64, LogCapacity)>) -> M1Result<Self> {
+    pub fn new_resume(
+        root: &Path, inputs: PublicInputs, run_id: crate::Id, grace_us: u64, expiry_us: u64, capacity: LogCapacity,
+    ) -> M1Result<Self> {
+        Self::with_inputs(root, inputs, true, true, false, false, Some(ControlledPublic {
+            run_id, grace_us, capacity, resume_expiry_us: Some(expiry_us),
+        }))
+    }
+
+    fn with_inputs(root: &Path, mut inputs: PublicInputs, force: bool, auto: bool, resume: bool, m5: bool, suite: Option<ControlledPublic>) -> M1Result<Self> {
         if resume {inputs.config.chain_id=31337;}
         if m5 {
             inputs.dep.rows.extend((41..=50).map(|amount| vec![Credit { to: 2, amount }]));
@@ -365,7 +412,7 @@ impl Public {
             setup.l1().reader(),
         ))?;
         inputs.deliver_l1(&setup, &mut l1, START_US)?;
-        let capacity = suite.map_or(LogCapacity::STANDARD, |(_, _, capacity)| capacity);
+        let capacity = suite.as_ref().map_or(LogCapacity::STANDARD, |suite| suite.capacity);
         let reader = checked(ReaderState::with_capacity(SOURCE.to_vec(), READER.to_vec(), capacity))?;
         let espresso = checked(SimEspresso::with_capacity(
             SOURCE.to_vec(),
@@ -386,8 +433,11 @@ impl Public {
             parameters.expiry_us = 30 * SECOND;
         }
         if m5 { parameters.expiry_us = super::m5::EXPIRY_US; }
-        if let Some((_, grace_us, _)) = suite { parameters.grace_us = grace_us; }
-        let anvil_l1 = force.then(|| if suite.is_some() { super::l1::Reader::suite() } else if resume {super::l1::Reader::resumable()} else if auto { super::l1::Reader::regional() } else { super::l1::Reader::default() });
+        let resume_expiry = suite.as_ref().and_then(|suite| suite.resume_expiry_us);
+        if let Some(suite) = &suite { parameters.grace_us = suite.grace_us; }
+        if let Some(expiry_us) = resume_expiry { parameters.expiry_us = expiry_us; }
+        let anvil_l1 = force.then(|| if resume_expiry.is_some() { super::l1::Reader::resume_suite() }
+            else if suite.is_some() { super::l1::Reader::suite() } else if resume {super::l1::Reader::resumable()} else if auto { super::l1::Reader::regional() } else { super::l1::Reader::default() });
         let reader_l1: &dyn L1ControlReader = match &anvil_l1 {
             Some(reader) => reader,
             None => &l1,
@@ -441,7 +491,7 @@ impl Public {
             capacity,
         )?;
         let custody = AttemptCustody::with_capacity(CustodyBinding {
-            run: suite.map_or(native.run_id, |(run_id, _, _)| run_id),
+            run: suite.map_or(native.run_id, |suite| suite.run_id),
             config: native.config_hash,
             source_id: SOURCE.to_vec(),
             owner_reference: OWNER.to_vec(),
@@ -496,6 +546,15 @@ impl Public {
             .receive(block, &self.inputs)
     }
 
+    pub fn deliver_resume_ordering(&mut self, row: FinalizedBlock, tick_us: u64) -> M1Result<()> {
+        receive_ordering(&mut self.reader, row, tick_us)
+    }
+
+    pub fn attach_resume_cut(&mut self, cut: &HistoricalCut, bytes: Vec<u8>, receipt: &Value) -> M1Result<bool> {
+        self.anvil_l1.as_mut().ok_or_else(|| super::problem("Anvil reader missing"))?
+            .attach_resume_cut(ReaderId::GfrA, cut, bytes, receipt, &self.inputs)
+    }
+
     pub fn ensure_worker_l1_projection(&self, now: u64) -> M1Result<Option<u64>> {
         let Some(real) = &self.anvil_l1 else {
             return Ok(None);
@@ -519,6 +578,18 @@ impl Public {
         history: Vec<AnchorStep>,
         now: u64,
     ) -> M1Result<Install> {
+        self.install_using_history(descriptor, history, now, false)
+    }
+
+    pub fn install_resume_lineage(
+        &self, descriptor: Descriptor, history: Vec<AnchorStep>, now: u64,
+    ) -> M1Result<Install> {
+        self.install_using_history(descriptor, history, now, true)
+    }
+
+    fn install_using_history(
+        &self, descriptor: Descriptor, history: Vec<AnchorStep>, now: u64, resume_lineage: bool,
+    ) -> M1Result<Install> {
         self.ensure_worker_l1_projection(now)?;
         let (execution, source) = public_anchor(&self.replay, &descriptor)
             .ok_or_else(|| super::problem("Missing GFR execution anchor"))?;
@@ -529,6 +600,25 @@ impl Public {
                     "Install historical header commitment disagrees with real L1")?;
                 Ok::<_, Box<dyn std::error::Error>>(basis.encode())
             }).transpose()?;
+        if resume_lineage {
+            for step in &history {
+                if let Some(bytes) = &step.plan_basis {
+                    let basis = checked(HistoricalPlan::decode(bytes))?;
+                    check(
+                        matches!(self.public_l1().header(basis.height), InputStatus::Ready(header)
+                            if header.hash == basis.block_hash)
+                            && matches!(self.public_l1().controls_at(basis.active.force.block), InputStatus::Ready(controls)
+                                if controls.iter().any(|control| control.position == basis.active.force
+                                    && control.control_seq == basis.active.control_seq)),
+                        "RESUME lineage Plan basis disagrees with finalized L1 history",
+                    )?;
+                }
+            }
+        }
+        let source = if resume_lineage && let Some(first) = history.first() {
+            public_anchor(&self.replay, &first.descriptor)
+                .ok_or_else(|| super::problem("missing selected lineage anchor"))?.1
+        } else { source };
         let (resume_cut,resume_cut_digest)=match source {
             AnchorEvidenceSource::Resume(position)=>{
                 let bytes=self.anvil_l1.as_ref().and_then(|reader|reader.cut_bytes(position))
@@ -542,7 +632,7 @@ impl Public {
         Ok(Install {
             descriptor,
             execution,
-            history: if resume_cut.is_some(){Vec::new()} else {history},
+            history: if resume_cut.is_some() && !resume_lineage {Vec::new()} else {history},
             resume_cut,
             resume_cut_digest,
             prepared_at_us: now,
@@ -892,6 +982,44 @@ impl Public {
         }
         self.replay = next;
         Ok((old_entries, records))
+    }
+
+    pub fn plan_resume_position(&self) -> M1Result<(ReplayStatus, Option<ReplayState>)> {
+        self.next_resume_position(&self.replay, &self.reader, self.public_l1())
+    }
+
+    /// Plan a single transaction without moving the reader's public prefix.
+    fn next_resume_position(
+        &self, replay: &ReplayState, reader: &ReaderState, l1: &dyn L1ControlReader,
+    ) -> M1Result<(ReplayStatus, Option<ReplayState>)> {
+        let Some((q, theta)) = reader.tip() else {
+            return Ok((ReplayStatus::Ready, None));
+        };
+        let bound = ReplayPosition {
+            key_us: theta.0, kind: ReplayKind::Espresso, index: ReplayIndex::Espresso(q),
+        };
+        let pending = self.advance_reader(replay, reader, l1, &bound)?;
+        check(matches!(pending.status, ReplayStatus::Ready | ReplayStatus::Wait { .. }),
+            format!("RESUME public replay failed: {:?}", pending.status))?;
+        let Some(first) = pending.added_records.first() else {
+            return Ok((pending.status, None));
+        };
+        let next = self.advance_reader(replay, reader, l1, &first.position)?;
+        check(next.status == ReplayStatus::Ready && next.added_records.as_slice() == [first.clone()]
+            && next.state.public_state().pc.as_ref() == Some(&first.position),
+            "RESUME public reader missed its first committed position")?;
+        Ok((ReplayStatus::Ready, Some(next.state)))
+    }
+
+    pub fn commit_resume_position(&mut self, next: ReplayState, record: &RecordDelivery) -> M1Result<()> {
+        let plan = self.stops.plan_record(record)?;
+        let hash = plan.candidate_hash();
+        let receipt = Self::persist(
+            &self.root, &mut self.next_commit, "stop-record", hash, plan.candidate_bytes(),
+        )?;
+        self.stops.confirm(plan, hash.as_bytes(), &receipt)?;
+        self.replay = next;
+        Ok(())
     }
 }
 
