@@ -620,8 +620,11 @@ impl LiveDelivery {
             .get(&native.reader)
             .ok_or_else(|| problem("unknown batch GFR source"))?;
         let position = &native.record.position;
+        let (genesis, branch, previous, entries, rows) = read.selected();
         check(
-            native.before.genesis == native.after.genesis && native.after.pc == Some(position),
+            native.before.genesis == genesis
+                && native.after.genesis == genesis
+                && native.after.pc == Some(position),
             "native public snapshots disagree with the committed record",
         )?;
         let key = (native.reader, encode_position(position)?);
@@ -647,7 +650,6 @@ impl LiveDelivery {
                 outputs,
             });
         }
-        let (genesis, branch, previous, entries, rows) = read.selected();
         if let Some(required) = native.before.pc
             && !match previous {
                 Some(previous) => {
@@ -664,8 +666,7 @@ impl LiveDelivery {
             ));
         }
         check(
-            genesis == native.before.genesis
-                && branch == native.before_branch
+            branch == native.before_branch
                 && previous == native.before.pc
                 && entries == native.before.entries,
             "native old G prefix is not the selected prefix for this reader",
@@ -839,6 +840,11 @@ impl LiveDelivery {
         let outputs = self
             .port
             .delivery(at, DeliveryInput::GCommitted(commit.clone()));
+        if let Err(error) = &outputs
+            && let Some(ReadError::Wait(reason)) = error.downcast_ref::<ReadError>()
+        {
+            return Ok(g_wait(native.reader, position, None, reason.clone()));
+        }
         // If an audit write failed after application, replay the same projection on retry.
         if outputs.is_ok() || self.port.sources[&native.reader].selected().2 == Some(position) {
             self.projections.insert(
