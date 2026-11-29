@@ -35,7 +35,7 @@ use super::{
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, LONG_INSTALL_FRAME, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
-        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
+        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1EnqueueStatus, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
@@ -195,6 +195,7 @@ struct Worker {
     next_config: Option<Arc<Resolved>>,
     launched: bool,
     pending_prepare: Option<(ActionIntent, Install)>,
+    join_not_before: BTreeMap<Cid, u64>,
     local_ready: bool,
     last_manager_time_us: u64,
     route_clock: Option<RouteClock>,
@@ -206,6 +207,15 @@ struct Worker {
     last_work: Option<p::Work>,
     regional: Regional,
     local_stop_ack: Option<p::Ack>,
+}
+
+fn join_dispatchable(bounds: &BTreeMap<Cid, u64>, action: &ActionKind, tick: u64) -> bool {
+    let cid = match action {
+        ActionKind::Create { descriptor, .. } => Some(descriptor.cid),
+        ActionKind::Prepare { cid, .. } | ActionKind::Enter { cid, .. } => Some(*cid),
+        _ => None,
+    };
+    cid.and_then(|cid| bounds.get(&cid)).is_none_or(|not_before| tick >= *not_before)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -604,6 +614,14 @@ struct CapabilityAttempt {
     retry_at: Option<u64>,
 }
 
+struct ReleasedGovernanceTx {
+    action: L1Enqueue,
+    release_ref: ResumeFileRef,
+    command_id: u64,
+    status: L1EnqueueStatus,
+    last_reconcile_tick: Option<u64>,
+}
+
 struct LiveResume<'a> {
     governance: LiveGovernance<'a>,
     readers: BTreeMap<ResumeReader, SignerReplay>,
@@ -611,7 +629,7 @@ struct LiveResume<'a> {
     polls: BTreeSet<u64>,
     anchor_members: BTreeMap<RegionId, (u64, Pid)>,
     anchor_requests: BTreeMap<(ResumeReader, RegionId), (u64, u64, Hash32, u64)>,
-    transaction: Option<(Hash32, u64)>,
+    transaction: Option<ReleasedGovernanceTx>,
     applied_target: Option<u64>,
     completed_recovery: Option<u64>,
     capability_sample: Option<CapabilityAttempt>,
@@ -1005,6 +1023,7 @@ impl Hub<'_> {
                 next_config: None,
                 launched: false,
                 pending_prepare: None,
+                join_not_before: BTreeMap::new(),
                 local_ready: false,
                 last_manager_time_us: 0,
                 route_clock: None,
@@ -1218,11 +1237,14 @@ impl Hub<'_> {
                 .manager
                 .dispatchable(worker.last_manager_time_us)
                 .into_iter()
-                .find(|intent| match intent.kind {
-                    ActionKind::Prepare { .. } => worker.pending_prepare.is_none()
-                        && (!multi_cid || worker.next_config.is_none() || worker.terminal),
-                    ActionKind::Publish { .. } => false,
-                    _ => true,
+                .find(|intent| {
+                    join_dispatchable(&worker.join_not_before, &intent.kind, self.now.tick)
+                        && match intent.kind {
+                            ActionKind::Prepare { .. } => worker.pending_prepare.is_none()
+                                && (!multi_cid || worker.next_config.is_none() || worker.terminal),
+                            ActionKind::Publish { .. } => false,
+                            _ => true,
+                        }
                 })
                 .cloned();
             let Some(intent) = intent else {
@@ -1264,6 +1286,7 @@ impl Hub<'_> {
                     )?;
                 }
                 ActionKind::Prepare { cid, .. } => {
+                    let join_not_before_us = self.workers[node as usize].join_not_before.get(&cid).copied();
                     let descriptor = self.workers[node as usize]
                         .manager
                         .view()
@@ -1298,7 +1321,7 @@ impl Hub<'_> {
                         Some(node),
                         json!({
                             "action": action_id(id), "cid": cid, "anchor": install.execution.anchor,
-                            "state_root": install.execution.state.root()?,
+                            "state_root": install.execution.state.root()?, "join_not_before_us": join_not_before_us,
                         }),
                     )?;
                     self.workers[node as usize].pending_prepare = Some((intent, install));
@@ -1316,6 +1339,7 @@ impl Hub<'_> {
                 ActionKind::Enter {
                     cid, instance_ref, ..
                 } => {
+                    let join_not_before_us = self.workers[node as usize].join_not_before.get(&cid).copied();
                     let start = self.cfg(node)?.start();
                     let ack = self.grant(node, input::Kind::Start(start)).await?;
                     require_lifecycle(&ack, cid, "started")?;
@@ -1326,6 +1350,7 @@ impl Hub<'_> {
                         json!({
                             "cid": cid, "action": action_id(id), "local_time_us": entry_time_us,
                             "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
+                            "join_not_before_us": join_not_before_us,
                         }),
                     )?;
                     self.manager_receipt(
@@ -1697,6 +1722,9 @@ impl Hub<'_> {
         ack: &p::Ack,
     ) -> M1Result<()> {
         let prepared = prepared_from_ack(self.workers[node as usize].pid, &pending, &install, ack)?;
+        let join_not_before_us = self.workers[node as usize].join_not_before.get(&prepared.cid).copied();
+        check(join_not_before_us.is_none_or(|tick| self.now.tick >= tick),
+            "native preparation completed before the session join bound")?;
         self.log(
             "Ready",
             Some(node),
@@ -1704,6 +1732,7 @@ impl Hub<'_> {
                 "cid": prepared.cid, "action": action_id(pending.id), "anchor": prepared.anchor,
                 "state_root": install.execution.state.root()?, "execution_ref": prepared.execution_ref,
                 "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
+                "join_not_before_us": join_not_before_us,
             }),
         )?;
         self.commit_manager(node, ManagerInput::PreparationCompleted(prepared.clone()))?;
@@ -2198,12 +2227,29 @@ impl Hub<'_> {
     }
 
     fn apply_manager_records(&mut self, node: u32, records: &[(u64, RecordDelivery)]) -> M1Result<()> {
+        let controlled_resume = self.upstream.is_some();
+        let region = self.workers[node as usize].pid.region();
+        let delay = 1_000 + u64::from(node % 5) * STARTUP_SKEW_US;
+        let mut new_bound = None;
         let mut assigned = false;
         for (sequence, delivery) in records {
-            assigned |= delivery.record().events.iter().any(|event| {
-                matches!(&event.body, LifecycleBody::SessionAssigned { descriptor }
-                    if descriptor.plan.region == self.workers[node as usize].pid.region())
-            });
+            for event in &delivery.record().events {
+                if let LifecycleBody::SessionAssigned { descriptor } = &event.body
+                    && descriptor.plan.region == region {
+                    assigned = true;
+                    if controlled_resume {
+                        let worker = &mut self.workers[node as usize];
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            worker.join_not_before.entry(descriptor.cid)
+                        {
+                            let not_before = self.now.tick.checked_add(delay)
+                                .ok_or_else(|| problem("session join tick overflow"))?;
+                            entry.insert(not_before);
+                            new_bound = Some(not_before);
+                        }
+                    }
+                }
+            }
             let verified = VerifiedReplayInput {
                 source: self.source, seq: *sequence, record: delivery.record().clone(),
                 validation_ref: delivery.id(),
@@ -2215,7 +2261,12 @@ impl Hub<'_> {
             };
             self.commit_manager(node, input)?;
         }
-        let delay = if assigned { 1_000 + u64::from(node % 5) * STARTUP_SKEW_US } else { 0 };
+        if let Some(not_before) = new_bound {
+            self.schedule(not_before, Event::Actions(node))?;
+        }
+        // Other due work may run immediately. The per-cid bound also covers
+        // wakeups from unrelated records, clock readiness and native receipts.
+        let delay = if assigned && !controlled_resume { delay } else { 0 };
         self.schedule(self.now.tick + delay, Event::Actions(node))
     }
 
@@ -3012,32 +3063,93 @@ impl Hub<'_> {
                 }
                 GovernanceOutput::WakeAt(tick) => self.resume_schedule_gov_poll(tick)?,
                 GovernanceOutput::Probe(request) => self.schedule(self.now.tick + 10_000, Event::ResumeProbeReply(request))?,
-                GovernanceOutput::Submit(intent) | GovernanceOutput::Reconcile(intent) => {
-                    let at = self.resume_delivery()?;
-                    check(intent.lane == L1Lane::Governance, "unexpected governance lane")?;
-                    let ack = self.resume_raw(&json!({"tx_hash":intent.tx_hash,"raw_tx_ref":intent.raw_tx_ref,
-                        "request_or_job_ref":intent.request_or_job_ref,"nonce":intent.nonce,"delivery":at}))?;
-                    let run = self.upstream.as_mut().expect("resume");
-                    let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
-                    let receipt = run.l1.enqueue(root,self.now.tick,L1Enqueue {
-                        lane:intent.lane,action_id:intent.action_id,raw_tx_ref:intent.raw_tx_ref,
-                        tx_hash:intent.tx_hash,nonce:intent.nonce,request_or_job_ref:intent.request_or_job_ref,
-                        release_seq:at.event_id,
-                    },false)?;
-                    let live = self.live.as_mut().expect("live");
-                    live.transaction = Some((receipt.tx_hash,intent.nonce));
-                    let confirmed = live.governance.enqueue_receipt(at,receipt,&run.l1)?;
-                    self.capture_resume_event(at,"committee","anvil","control_release",ack.clone(),None,Some(ack))?;
-                    self.resume_governance_outputs(confirmed)?;
-                }
+                GovernanceOutput::Submit(intent) => self.resume_governance_release(intent)?,
+                GovernanceOutput::Reconcile(intent) => self.resume_governance_reconcile(intent)?,
             }
+        }
+        Ok(())
+    }
+
+    fn resume_governance_release(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        check(intent.lane == L1Lane::Governance, "unexpected governance lane")?;
+        if self.live.as_ref().and_then(|live| live.transaction.as_ref())
+            .is_some_and(|release| release.action.tx_hash == intent.tx_hash) {
+            return self.resume_governance_reconcile(intent);
+        }
+        let at = self.resume_delivery()?;
+        let run = self.upstream.as_mut().expect("resume");
+        let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+        let action = L1Enqueue {
+            lane: intent.lane, action_id: intent.action_id, raw_tx_ref: intent.raw_tx_ref,
+            tx_hash: intent.tx_hash, nonce: intent.nonce, request_or_job_ref: intent.request_or_job_ref,
+            release_seq: at.event_id,
+        };
+        check(!run.l1.was_queued(action.tx_hash), "control transaction already has an original release")?;
+        let receipt = run.l1.enqueue(root, self.now.tick, action.clone(), false)?;
+        let driver = run.l1.control_submit_receipt(root, &action)?;
+        let release_ref = self.resume_raw(&json!({
+            "tx_hash": action.tx_hash, "raw_tx_ref": action.raw_tx_ref, "nonce": action.nonce,
+            "request_or_job_ref": action.request_or_job_ref, "action_id": action.action_id,
+            "release_seq": action.release_seq, "delivery": at, "driver": driver,
+        }))?;
+        self.capture_resume_event(at, "committee", "anvil", "control_release",
+            release_ref.clone(), None, Some(driver.command_reply_ref.clone()))?;
+        let live = self.live.as_mut().expect("live");
+        live.transaction = Some(ReleasedGovernanceTx {
+            action, release_ref, command_id: driver.command_id, status: receipt.status,
+            last_reconcile_tick: None,
+        });
+        let confirmed = live.governance.enqueue_receipt(at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
+        self.resume_governance_outputs(confirmed)
+    }
+
+    fn resume_governance_reconcile(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        let release = self.live.as_mut().expect("live").transaction.as_mut()
+            .ok_or_else(|| problem("governance reconciliation has no original driver release"))?;
+        let action = &release.action;
+        check(action.lane == intent.lane && action.action_id == intent.action_id
+            && action.raw_tx_ref == intent.raw_tx_ref && action.tx_hash == intent.tx_hash
+            && action.nonce == intent.nonce && action.request_or_job_ref == intent.request_or_job_ref,
+            "governance reconciliation changed the original control release")?;
+        let tick = self.now.tick;
+        let first = release.last_reconcile_tick.is_none();
+        if release.last_reconcile_tick == Some(tick) || (!first && release.status != L1EnqueueStatus::Unknown) {
+            return Ok(());
+        }
+        release.last_reconcile_tick = Some(tick);
+        let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+        let l1 = &mut self.upstream.as_mut().expect("resume").l1;
+        let Some(reconciled) = l1.reconcile_control(root, action, tick, first)? else {
+            return Ok(());
+        };
+        let receipt = reconciled.queue_receipt.clone();
+        let previous_status = release.status;
+        release.status = receipt.status;
+        let release_ref = release.release_ref.clone();
+        let release_seq = action.release_seq;
+        let command_id = release.command_id;
+        let at = self.resume_delivery()?;
+        let raw = self.resume_raw(&json!({
+            "tx_hash": batch_services::crypto::hex(intent.tx_hash.as_bytes()),
+            "nonce": intent.nonce, "raw_tx_ref": intent.raw_tx_ref,
+            "release_ref": release_ref, "release_seq": release_seq, "command_id": command_id,
+            "previous_status": previous_status, "driver": reconciled, "delivery": at,
+        }))?;
+        self.capture_resume_event(at, "anvil", "committee", "l1_reconcile", raw, None,
+            Some(reconciled.driver_observation_ref))?;
+        if receipt.status != previous_status {
+            let outputs = self.live.as_mut().expect("live").governance.enqueue_receipt(
+                at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
+            self.resume_governance_outputs(outputs)?;
         }
         Ok(())
     }
 
     fn resume_governance_transaction(&mut self, block: &Value, finalized: Option<&batch_services::accepted_view::FinalizedBlock>)
         -> M1Result<()> {
-        let Some((hash, nonce)) = self.live.as_ref().and_then(|live| live.transaction) else { return Ok(()); };
+        let Some(action) = self.live.as_ref().and_then(|live| live.transaction.as_ref()).map(|release| &release.action)
+            else { return Ok(()); };
+        let (hash, nonce) = (action.tx_hash, action.nonce);
         let transaction_hash = batch_services::crypto::hex(hash.as_bytes());
         let Some((index,receipt)) = block["receipts"].as_array().into_iter().flatten().enumerate()
             .find(|(_,row)|row["transactionHash"] == transaction_hash) else { return Ok(()); };
@@ -5282,6 +5394,36 @@ mod g4_tests {
     use super::*;
     use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
     use commonware_codec::Encode;
+
+    #[test]
+    fn resume_same_tick_wake_preserves_each_new_cid_join_bound() {
+        let (_, _, manager, install) = g5_route_fixture();
+        let assigned_at = 74_001_000;
+        let cid = install.descriptor.cid;
+        let create = &manager.dispatchable(11_012_000).into_iter()
+            .find(|action| matches!(action.kind, ActionKind::Create { .. })).unwrap().kind;
+        let pause = ActionKind::Pause { cid, instance_ref: Hash32::new([4; 32]) };
+        let next_cid = Cid::new(Hash32::new([5; 32]));
+        let mut regular = install.descriptor.clone();
+        regular.cid = next_cid;
+        let create_regular = ActionKind::Create { descriptor: regular, provenance_ref: Hash32::new([6; 32]) };
+        let bounds = (0..5).map(|member| {
+            BTreeMap::from([
+                (cid, assigned_at + 1_000 + member * STARTUP_SKEW_US),
+                (next_cid, assigned_at + 11_001_000 + member * STARTUP_SKEW_US),
+            ])
+        }).collect::<Vec<_>>();
+        for (at, expected) in [
+            (assigned_at, 0),
+            (assigned_at + 7_000, 3),
+            (assigned_at + 10_000, 4),
+            (assigned_at + 13_000, 5),
+        ] {
+            assert_eq!(bounds.iter().filter(|worker| join_dispatchable(worker, create, at)).count(), expected);
+            assert!(bounds.iter().all(|worker| join_dispatchable(worker, &pause, at)));
+            assert!(bounds.iter().all(|worker| !join_dispatchable(worker, &create_regular, at)));
+        }
+    }
 
     #[test]
     fn final_capacity_hub_classifies_retention_without_relabeling_bad_evidence() {
