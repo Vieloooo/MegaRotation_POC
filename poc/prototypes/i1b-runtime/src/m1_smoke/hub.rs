@@ -1488,6 +1488,12 @@ impl Hub<'_> {
         if self.next_step == 0 && let Some(suite) = &self.suite && let Some(delay) = suite.evidence.paused_grant_us()? {
             tokio::time::sleep(Duration::from_micros(delay)).await;
         }
+        let paused_grant = if self.next_step == 0
+            && let Some(capture) = &self.capture
+            && let Some(pause) = capture.begin_first_grant_pause(self.now.tick, self.next_step, node)? {
+            tokio::time::sleep(pause.duration()).await;
+            Some(pause.finish(self.now.tick, self.next_step)?)
+        } else { None };
         self.next_step += 1;
         let member = node % 5;
         let grant_event = if multi_cid {
@@ -1516,10 +1522,12 @@ impl Hub<'_> {
         }
         let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
+        let mut pause_receipt = None;
         if self.capture.is_some() {
             let raw = self.upstream.as_mut().expect("RESUME runtime").bytes(&bytes)?;
             let at = ResumeDelivery { event_id: grant.event_id, producer_seq: grant.logical_step_id,
                 produced_tick_us: grant.tick_us, delivered_tick_us: grant.tick_us, causal_wave: grant.causal_wave };
+            pause_receipt = paused_grant.map(|pause| (pause, raw.clone()));
             self.capture_resume_event(at, "hub", &format!("worker-{node}"), "native_grant", raw, None, None)?;
         }
         let mut detail = json!({
@@ -1640,6 +1648,9 @@ impl Hub<'_> {
                 "record":ack.durable_step_sequence,"head":poc_types::hex(&ack.durable_step_hash),"witness":ack.witness_receipt});
         }
         self.log("AckCommitted", Some(node), detail)?;
+        if let Some((pause, grant_ref)) = pause_receipt {
+            self.capture.as_mut().expect("RESUME capture").record_grant_pause(pause, &grant_ref)?;
+        }
         if self.capture.is_some() {
             let raw = self.upstream.as_mut().expect("RESUME runtime").bytes(bytes)?;
             let at = ResumeDelivery { event_id: ack.event_id, producer_seq: ack.logical_step_id,

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use super::{
     PortResult,
     api::{EventRecord, FaultReceipt, FileRef},
-    capture::{Capture, CaptureArtifacts, CaptureEnd, DerivationInputs, NativeRoot, Termination},
+    capture::{Capture, CaptureArtifacts, CaptureEnd, DerivationInputs, GrantPause, NativeRoot, PausedGrant, Termination},
     config::Profile,
     runtime_l1_capture,
 };
@@ -56,6 +56,18 @@ impl RuntimeCapture {
 
     pub(crate) fn fault(&mut self, receipt: &FaultReceipt) -> PortResult<()> {
         self.capture.fault_receipt(receipt)
+    }
+
+    pub(crate) fn begin_first_grant_pause(
+        &self, tick_us: u64, prior_step: u64, pid: u32,
+    ) -> PortResult<Option<GrantPause>> {
+        let invocation = bound_runtime_invocation(&self.root)?;
+        self.capture.begin_grant_pause(&invocation, tick_us, prior_step, pid)
+    }
+
+    pub(crate) fn record_grant_pause(&mut self, paused: PausedGrant, grant_ref: &FileRef) -> PortResult<()> {
+        self.capture.record_grant_pause(paused, grant_ref)?;
+        Ok(())
     }
 
     /// Seal after journal writers are stopped. Only existing companion pairs are indexed.
@@ -115,6 +127,16 @@ impl RuntimeCapture {
             },
         })
     }
+}
+
+pub(crate) fn bound_runtime_invocation(root: &Path) -> PortResult<FileRef> {
+    let path = std::env::var_os("RESUME_SUITE_INVOCATION")
+        .ok_or_else(|| problem("missing RESUME_SUITE_INVOCATION"))?;
+    let path = PathBuf::from(path).canonicalize()?;
+    let relative = path.strip_prefix(root)?.to_str()
+        .ok_or_else(|| problem("invalid RESUME invocation path"))?;
+    let sha256 = std::env::var("RESUME_SUITE_INVOCATION_SHA256")?;
+    Ok(FileRef { path: relative.into(), sha256 })
 }
 
 fn optional_file(root: &Path, relative: &str) -> PortResult<Option<PathBuf>> {
