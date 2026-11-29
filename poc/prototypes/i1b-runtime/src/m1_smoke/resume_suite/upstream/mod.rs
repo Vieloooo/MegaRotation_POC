@@ -1,6 +1,12 @@
 //! Controlled RESUME ordering and the single shared Publisher service.
 
 mod evidence;
+mod pre_propose;
+
+use pre_propose::{CandidateKey, Gate, GateState, Offer};
+pub use pre_propose::{
+    OrderingCandidate, OrderingDecision, OrderingFinalization, OrderingRoute, OrderingStep,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -84,12 +90,14 @@ pub struct Upstream {
     committed: BTreeMap<u64, Committed>,
     missing_refs: BTreeSet<u64>,
     poisoned: bool,
+    gate: GateState,
 }
 
 struct Proposal {
     q: u64,
     due: u64,
     publication: Option<InFlight>,
+    offer: Option<Offer>,
 }
 
 struct InFlight {
@@ -116,6 +124,7 @@ struct Committed {
     logical_delivery: (u64, u64),
     input: Value,
     outputs: Vec<UpstreamOutput>,
+    finalized: Vec<OrderingFinalization>,
 }
 
 /// A Hub delivery borrows the upstream role's verified public inputs.
@@ -184,6 +193,7 @@ impl Upstream {
             committed: BTreeMap::new(),
             missing_refs: BTreeSet::new(),
             poisoned: false,
+            gate: GateState::default(),
         })
     }
 
@@ -571,6 +581,8 @@ impl Upstream {
         at: Delivery,
         inputs: &BridgeInputs<'_>,
         stops: &StopLedger,
+        mut gate: Option<&mut Gate<'_>>,
+        finalized: &mut Vec<OrderingFinalization>,
     ) -> PortResult<Vec<UpstreamOutput>> {
         let tick = at.delivered_tick_us;
         let mut outputs = Vec::new();
@@ -580,7 +592,7 @@ impl Upstream {
                 .front()
                 .is_some_and(|proposal| proposal.due <= tick)
             {
-                self.finalize(at, inputs, &mut outputs)?;
+                self.finalize(at, inputs, &mut outputs, finalized)?;
             }
         }
 
@@ -599,6 +611,9 @@ impl Upstream {
             }
             while let Some(receipt) = self.receipts.pop_front() {
                 self.record(at, &mut queue, inputs, receipt, &mut outputs)?;
+            }
+            if let Some(route) = gate.as_deref_mut() {
+                self.drain_ordering_holds(at, Some(&mut queue), stops, &mut outputs, route)?;
             }
             let mut ordered_keys = queue
                 .tasks()
@@ -636,21 +651,63 @@ impl Upstream {
                     .due
                     .is_some_and(|due| due.max(self.drain_after) <= tick)
                     && self.mode == EspressoMode::Running
+                    && !self
+                        .gate
+                        .holds
+                        .contains_key(&CandidateKey::Publication(key))
                     && !self.apply_stop(at, &mut queue, stops, key, &mut outputs)?
                 {
-                    self.submit(at, &mut queue, key, &mut outputs)?;
+                    let offer = if let Some(route) = gate.as_deref_mut() {
+                        let task = queue.task(&key).expect("queued task");
+                        let messages = task.verified_payload.as_ref().expect("verified payload");
+                        let offer = self.offer_ordering(
+                            at,
+                            CandidateKey::Publication(key),
+                            &format!("ordering-offer-task-{}", task.task_number),
+                            json!({"key":key,"task_number":task.task_number,
+                                "regional":regional_json(&self.tasks[&key].input)}),
+                            messages,
+                            route,
+                        )?;
+                        let Some(offer) = offer else {
+                            continue;
+                        };
+                        Some(offer)
+                    } else {
+                        None
+                    };
+                    self.submit(at, &mut queue, key, &mut outputs, offer)?;
                 }
             }
             if probe_due {
                 self.probe(at, Some(queue.generation()), &mut outputs)?;
             }
-        } else if probe_due {
-            self.probe(at, None, &mut outputs)?;
+        } else {
+            if let Some(route) = gate.as_deref_mut() {
+                self.drain_ordering_holds(at, None, stops, &mut outputs, route)?;
+            }
+            if probe_due {
+                self.probe(at, None, &mut outputs)?;
+            }
         }
 
         if self.mode != EspressoMode::StopFinalized && tick >= self.next_heartbeat {
             let live = self.mode == EspressoMode::Running;
-            self.propose(at, live, Vec::new(), None)?;
+            if let Some(route) = gate {
+                let scheduled = self.next_heartbeat;
+                if let Some(offer) = self.offer_ordering(
+                    at,
+                    CandidateKey::Heartbeat(scheduled),
+                    &format!("ordering-offer-heartbeat-{scheduled}"),
+                    json!({"scheduled_tick_us":scheduled}),
+                    &[],
+                    route,
+                )? {
+                    self.propose(at, live, Vec::new(), None, Some(offer))?;
+                }
+            } else {
+                self.propose(at, live, Vec::new(), None, None)?;
+            }
             self.next_heartbeat = grid_at_or_after(add(tick, 1)?)?;
         }
         let ordering_wakes = (self.mode != EspressoMode::StopFinalized).then(|| {
@@ -661,6 +718,7 @@ impl Upstream {
         if let Some(wake) = ordering_wakes
             .into_iter()
             .chain(self.dispatch_at())
+            .chain(self.held_heartbeat_wake())
             .chain(self.next_probe)
             .min()
         {
@@ -674,10 +732,77 @@ impl Upstream {
             return None;
         }
         self.tasks
-            .values()
-            .filter_map(|task| task.due)
+            .iter()
+            .filter_map(|(&key, task)| {
+                let due = task.due?.max(self.drain_after);
+                Some(
+                    self.gate
+                        .holds
+                        .get(&CandidateKey::Publication(key))
+                        .map_or(due, |held| due.max(held.until)),
+                )
+            })
             .min()
-            .map(|tick| tick.max(self.drain_after))
+    }
+
+    fn held_heartbeat_wake(&self) -> Option<u64> {
+        (self.mode != EspressoMode::StopFinalized)
+            .then(|| {
+                self.gate
+                    .holds
+                    .iter()
+                    .filter_map(|(key, hold)| {
+                        matches!(key, CandidateKey::Heartbeat(_)).then_some(hold.until)
+                    })
+                    .min()
+            })
+            .flatten()
+    }
+
+    fn drain_ordering_holds(
+        &mut self,
+        at: Delivery,
+        mut queue: Option<&mut Queue<'_>>,
+        stops: &StopLedger,
+        outputs: &mut Vec<UpstreamOutput>,
+        gate: &mut Gate<'_>,
+    ) -> PortResult<()> {
+        if self.mode == EspressoMode::StopFinalized {
+            return Ok(());
+        }
+        let tick = at.delivered_tick_us;
+        for key in self.gate.due(tick) {
+            match key {
+                CandidateKey::Heartbeat(_) => {
+                    if let Some(offer) = self.reoffer_ordering(at, key, gate)? {
+                        self.propose(
+                            at,
+                            self.mode == EspressoMode::Running,
+                            Vec::new(),
+                            None,
+                            Some(offer),
+                        )?;
+                    }
+                }
+                CandidateKey::Publication(result)
+                    if self.mode == EspressoMode::Running && tick >= self.drain_after =>
+                {
+                    let Some(queue) = queue.as_deref_mut() else {
+                        continue;
+                    };
+                    let Some(offer) = self.reoffer_ordering(at, key, gate)? else {
+                        continue;
+                    };
+                    // Boundary sees the retained object even if the actual
+                    // public cutoff now retires it without an attempt or q.
+                    if !self.apply_stop(at, queue, stops, result, outputs)? {
+                        self.submit(at, queue, result, outputs, Some(offer))?;
+                    }
+                }
+                CandidateKey::Publication(_) => {}
+            }
+        }
+        Ok(())
     }
 
     fn submit(
@@ -686,12 +811,16 @@ impl Upstream {
         queue: &mut Queue<'_>,
         key: ResultKey,
         outputs: &mut Vec<UpstreamOutput>,
+        offer: Option<Offer>,
     ) -> PortResult<()> {
         let task = queue.task(&key).expect("tracked task");
         let result = task.result.clone();
         let height = task.result.result().block.metadata.height;
         // Preflight before allocating a durable attempt, and submit its exact payload.
         let messages = task.verified_payload.clone().expect("queued payload");
+        if let Some(offer) = &offer {
+            offer.verify(&messages)?;
+        }
         self.check_endpoint(at.delivered_tick_us, &messages)?;
         let attempt = queue.prepare_attempt(&key, TickUs(at.delivered_tick_us))?;
         let (q, endpoint_ref) = self.admit_endpoint(at, &attempt.exact_payload,
@@ -722,6 +851,7 @@ impl Upstream {
                 attempt,
                 endpoint_ref,
             }),
+            offer,
         )?;
         self.tasks.get_mut(&key).expect("submitted task").due = None;
         outputs.push(progress(
@@ -836,7 +966,11 @@ impl Upstream {
         live: bool,
         messages: Vec<LogMessage>,
         publication: Option<InFlight>,
+        offer: Option<Offer>,
     ) -> PortResult<()> {
+        if let Some(offer) = &offer {
+            offer.verify(&messages)?;
+        }
         let tick = at.delivered_tick_us;
         let due = add(tick, FINALIZE_US)?;
         let row = checked(self.espresso.propose(TickUs(tick), live, messages))?;
@@ -845,6 +979,7 @@ impl Upstream {
             q: row.q,
             due,
             publication,
+            offer,
         });
         Ok(())
     }
@@ -854,6 +989,7 @@ impl Upstream {
         at: Delivery,
         inputs: &BridgeInputs<'_>,
         outputs: &mut Vec<UpstreamOutput>,
+        finalized: &mut Vec<OrderingFinalization>,
     ) -> PortResult<()> {
         let pending = self.pending.pop_front().expect("proposal ready");
         let tick = TickUs(at.delivered_tick_us);
@@ -869,6 +1005,9 @@ impl Upstream {
             self.publisher_reader
                 .receive_block(&self.config.source_id, row.clone(), tick),
         )?;
+        if let Some(offer) = pending.offer {
+            finalized.push(self.link_ordering_finalization(at, offer, &row, &finalized_ref)?);
+        }
         outputs.push(UpstreamOutput::Finalized(row, finalized_ref.clone()));
 
         if let Some(inflight) = pending.publication {
@@ -983,14 +1122,34 @@ impl Upstream {
     }
 }
 
-impl UpstreamPort for Port<'_, '_> {
-    fn step(&mut self, at: Delivery, input: UpstreamInput) -> PortResult<Vec<UpstreamOutput>> {
+impl Port<'_, '_> {
+    pub fn step_with_ordering_gate(
+        &mut self,
+        at: Delivery,
+        input: UpstreamInput,
+        mut gate: impl FnMut(OrderingCandidate) -> PortResult<OrderingDecision>,
+    ) -> PortResult<OrderingStep> {
+        self.run_step(at, input, Some(&mut gate))
+    }
+
+    fn run_step(
+        &mut self,
+        at: Delivery,
+        input: UpstreamInput,
+        gate: Option<&mut Gate<'_>>,
+    ) -> PortResult<OrderingStep> {
         let service = &mut self.service;
         if service.poisoned {
             return Err(problem(
                 "upstream attempt requires recovery after an incomplete commit",
             ));
         }
+        if service.gate.enabled && gate.is_none() {
+            return Err(problem(
+                "gated upstream requires its original proposal router",
+            ));
+        }
+        service.gate.enabled |= gate.is_some();
         if at.produced_tick_us > at.delivered_tick_us {
             return Err(problem("upstream input arrived before production"));
         }
@@ -1001,19 +1160,23 @@ impl UpstreamPort for Port<'_, '_> {
                 return Err(problem("conflicting upstream delivery identity"));
             }
             if !service.missing_refs.contains(&at.event_id) {
-                return Ok(previous.outputs.iter().map(copy_output).collect());
+                return Ok(OrderingStep {
+                    outputs: previous.outputs.iter().map(copy_output).collect(),
+                    finalized: previous.finalized.clone(),
+                });
             }
         }
         if at.delivered_tick_us < service.last_tick {
             return Err(problem("upstream input tick regressed"));
         }
+        let mut finalized = Vec::new();
         let result = match input {
             UpstreamInput::Regional(input) => {
                 service.regional(at, input, self.bytes, self.inputs, self.stops)
             }
             UpstreamInput::OrderingMode(mode) => service.ordering_mode(at, mode),
             UpstreamInput::PublisherRunning(running) => service.publisher_running(at, running),
-            UpstreamInput::Poll => service.poll(at, self.inputs, self.stops),
+            UpstreamInput::Poll => service.poll(at, self.inputs, self.stops, gate, &mut finalized),
         };
         match result {
             Ok(outputs) => {
@@ -1024,15 +1187,22 @@ impl UpstreamPort for Port<'_, '_> {
                         logical_delivery,
                         input: identity,
                         outputs: outputs.iter().map(copy_output).collect(),
+                        finalized: finalized.clone(),
                     },
                 );
-                Ok(outputs)
+                Ok(OrderingStep { outputs, finalized })
             }
             Err(error) => {
                 service.poisoned = true;
                 Err(error)
             }
         }
+    }
+}
+
+impl UpstreamPort for Port<'_, '_> {
+    fn step(&mut self, at: Delivery, input: UpstreamInput) -> PortResult<Vec<UpstreamOutput>> {
+        self.run_step(at, input, None).map(|step| step.outputs)
     }
 }
 
