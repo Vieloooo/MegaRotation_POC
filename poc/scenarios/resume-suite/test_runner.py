@@ -58,7 +58,7 @@ class RunnerTest(unittest.TestCase):
             "from pathlib import Path; import time; p=Path('runtime/events.jsonl'); "
             "p.parent.mkdir(); p.write_bytes(" + repr(original + b'{"open":') + "); time.sleep(20)"
         )
-        run.launch([sys.executable, "-B", "-c", child], self.root, "runtime", os.environ, manifest, 1, 0, False)
+        run.launch([sys.executable, "-B", "-c", child], self.root, "runtime", os.environ, manifest, 1, 0, None)
         bundle.collect_capture(self.root, manifest)
         self.assertEqual(manifest["termination"], "truncated")
         self.assertEqual(manifest["stop_reason"], "wall_time_limit")

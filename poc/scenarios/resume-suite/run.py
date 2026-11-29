@@ -17,11 +17,14 @@ from bundle import (
     checked_ref, collect_capture, compare_events, copy_inputs, decode, file_ref, index_runtime,
     make_interface, read_manifest, valid_sha,
 )
+from capture import AUTHORITY, native_resume
 from force_tools import runner as force
 from inputs import InputError, HERE, load_json
 from schedule import SCHEDULE
 
 LOCK = Path("/tmp/megaroation-poc-heavy.lock")
+AUTHORITY_TOOL = "RESUME_SUITE_AUTHORITY_ARTIFACT"
+NATIVE_TOOLS = {"RESUME_SUITE_PYTHON", "RESUME_SUITE_L1_PORT", "RESUME_SUITE_ANVIL", AUTHORITY_TOOL}
 WALL_PAUSE = {"grant_boundary": force.PAUSE_GRANT, "duration_us": 650_000}
 SHORT_REQUIRED = {
     "E1", "E2", "E2-freeze-theta", "E3a", "E3b", "P1", "P1-path-late", "B1",
@@ -54,8 +57,24 @@ def bind_sources(archive):
 
 
 def bind_binary(args, archive, manifest):
-    actual = force.candidate_state()
-    force.require_candidate(args.candidate, actual)
+    if getattr(args, "native_checkout", None):
+        checkout = args.native_checkout.resolve(strict=True)
+        git = lambda *argv: subprocess.check_output(["git", "-C", str(checkout), *argv])
+        if Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve() != checkout:
+            raise InputError("native checkout must be its Git root")
+        actual = {"head": git("rev-parse", "HEAD").decode().strip(),
+                  "dirty": bool(git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"))}
+        manifest["native_checkout"] = str(checkout)
+    elif args.command in ("native-preflight", "develop"):
+        source = force.git("rev-parse", "--verify", f"{args.candidate}^{{commit}}").decode().strip()
+        if source != args.candidate:
+            raise InputError("bind a full native source commit for the archived development binary")
+        # These modes replay a pinned binary and do not claim an integrated checkout.
+        actual = None
+    else:
+        actual = force.candidate_state()
+    if actual is not None:
+        force.require_candidate(args.candidate, actual)
     manifest.update(candidate_commit=args.candidate, checkout_before=actual)
     if not valid_sha(args.binary_sha256) or args.binary.name != "m1-smoke":
         raise InputError("bind m1-smoke using its full SHA-256")
@@ -102,16 +121,58 @@ def approved_tools(args, archive, manifest):
             raise InputError("independent Final helper digest differs from review card")
         checked_ref(archive.root, ref).chmod(0o755)
         manifest["binary_sha256"]["final_helper"] = ref["sha256"]
-    env = {}
-    for variable, tool in card.get("runtime_tools", {}).items():
+    return card, bind_runtime_tools(archive, manifest, card.get("runtime_tools", {}))
+
+
+def bind_runtime_tools(archive, manifest, pins):
+    if not NATIVE_TOOLS <= pins.keys():
+        raise Pending("missing native tool bindings: " + ", ".join(sorted(NATIVE_TOOLS - pins.keys())))
+    bindings = {}
+    for variable, tool in pins.items():
         if not variable.startswith(("RESUME_SUITE_", "FORCE_SUITE_")) or variable == "RESUME_SUITE_INVOCATION":
             raise InputError(f"unexpected runtime dependency variable: {variable}")
-        path = Path(tool["path"]).resolve(strict=True)
-        if force.hash_file(path) != tool["sha256"]:
-            raise InputError(f"runtime dependency changed: {variable}")
-        env[variable] = str(path)
-        manifest["binary_sha256"][variable] = tool["sha256"]
-    return card, env
+        declared = Path(tool["path"])
+        if not declared.is_absolute():
+            raise InputError(f"runtime dependency path must be absolute: {variable}")
+        source = declared.resolve(strict=True)
+        if not valid_sha(tool["sha256"]) or force.hash_file(source) != tool["sha256"]:
+            raise InputError(f"runtime dependency SHA-256 differs: {variable}")
+        item = {"source_path": str(source), "path": str(source), "sha256": tool["sha256"]}
+        if variable == AUTHORITY_TOOL:
+            if not str(source).endswith("/" + AUTHORITY):
+                raise InputError("bind the original CommitteeControlAuthority Forge artifact")
+            ref = archive.copy("committee_artifact", "inputs/tools/" + AUTHORITY, source)
+            if ref["sha256"] != tool["sha256"]:
+                raise InputError("Authority artifact bytes changed during binding")
+            item.update(path=str(archive.root / ref["path"]), file=ref)
+        bindings[variable] = item
+        manifest["binary_sha256"][variable] = item["sha256"]
+    manifest["runtime_tool_bindings"] = bindings
+    return {name: item["path"] for name, item in bindings.items()}
+
+
+def verify_runtime_tools(manifest):
+    for variable, item in manifest["runtime_tool_bindings"].items():
+        for name in ("source_path", "path"):
+            if force.hash_file(Path(item[name])) != item["sha256"]:
+                raise InputError(f"runtime dependency changed: {variable} ({name})")
+
+
+def write_native_invocation(args, archive, manifest, tools):
+    genesis = archive.files["genesis"]
+    checked_ref(archive.root, genesis)
+    invocation = {
+        "candidate": args.candidate, "attempt_id": manifest["attempt_id"], "run_id": manifest["run_id"],
+        "wall_pause": manifest["wall_pause"], "inputs": manifest["materials"], "runtime_tools": tools,
+        "runtime_tool_sha256": {key: manifest["binary_sha256"][key] for key in tools},
+        "genesis": genesis, "boundary_plan": load_json(HERE / "port-plan.json")["cases"].get(manifest["case_id"]),
+        "limits": manifest["limits"],
+    }
+    projection = archive.files.get("public_config_projection")
+    if projection is not None and not getattr(args, "omit_projection", False):
+        checked_ref(archive.root, projection)
+        invocation["public_config_projection"] = projection
+    return archive.put("runtime_invocation", "inputs/runtime-invocation.json", force.json_bytes(invocation))
 
 
 def checker_fingerprint():
@@ -210,7 +271,7 @@ def live_progress(root, manifest, runtime, started):
     temp.replace(root / "live.json")
 
 
-def launch(argv, root, name, env, manifest, wall_limit_s, disk_floor, formal):
+def launch(argv, root, name, env, manifest, wall_limit_s, disk_floor, execution_layer):
     limit = time.monotonic() + wall_limit_s
     started = time.monotonic_ns()
     runtime = {"argv": argv, "started_utc": now(), "wall_limit_s": wall_limit_s, "elapsed_us": None,
@@ -219,15 +280,15 @@ def launch(argv, root, name, env, manifest, wall_limit_s, disk_floor, formal):
     with (root / f"{name}.stdout").open("xb") as out, (root / f"{name}.stderr").open("xb") as err:
         proc = subprocess.Popen(argv, cwd=root, env=env, stdout=out, stderr=err, start_new_session=True)
         runtime["pid"] = proc.pid
-        if formal:
-            manifest.update(execution="EXECUTED", layer="end_to_end", capture_argv=argv,
+        if execution_layer:
+            manifest.update(execution="EXECUTED", layer=execution_layer, capture_argv=argv,
                             termination="infrastructure_error")
         try:
             while proc.poll() is None:
                 left = limit - time.monotonic()
                 runtime["wall_limited"] = left <= 0
                 runtime["disk_limited"] = shutil.disk_usage(root).free < disk_floor
-                if formal:
+                if execution_layer:
                     live_progress(root, manifest, runtime, started)
                 if runtime["wall_limited"] or runtime["disk_limited"]:
                     break
@@ -249,7 +310,7 @@ def check_preflight(archive, manifest, binary):
     receipt = root / "native-input-receipt.json"
     argv = [str(binary), "--resume-suite-check", "--scenario", manifest["scenario"]["path"],
             "--input-root", str(root), "--output", str(receipt)]
-    code = launch(argv, root, "preflight", os.environ, manifest, 30, 0, False)
+    code = launch(argv, root, "preflight", os.environ, manifest, 30, 0, None)
     if code or not receipt.is_file():
         raise Pending("native --resume-suite-check did not produce an input receipt")
     value = load_json(receipt)
@@ -259,6 +320,77 @@ def check_preflight(archive, manifest, binary):
     ):
         raise InputError("native input receipt failed version/run/digest binding")
     manifest["native_input_receipt"] = file_ref(root, receipt.name)
+
+
+def check_native(args, archive, manifest, binary):
+    root = archive.root
+    ref = write_native_invocation(args, archive, manifest, {})
+    receipt = root / "native-material-receipt.json"
+    argv = [str(binary), "--resume-suite-check-native", "--scenario", manifest["scenario"]["path"],
+            "--input-root", str(root), "--material-manifest", str(root / ref["path"]), "--output", str(receipt)]
+    code = launch(argv, root, "native-preflight", os.environ, manifest, 30, 0, None)
+    if code or not receipt.is_file():
+        raise Pending("named binary did not accept bound native config/genesis; see native-preflight.stderr")
+    value = load_json(receipt)
+    manifest["native_material_receipt"] = file_ref(root, receipt.name)
+    expected = {"result": "NATIVE_INPUT_BOUND", "run_id": manifest["run_id"],
+                "scenario_sha256": manifest["scenario"]["sha256"], "config_ref": manifest["config_ref"],
+                "public_config": manifest["materials"]["public_config"], "genesis": archive.files["genesis"],
+                "public_config_projection": None if args.omit_projection else archive.files.get("public_config_projection")}
+    if any(value.get(key) != field for key, field in expected.items()):
+        raise InputError("native material receipt disagrees with invocation")
+
+
+def launch_bound(args, archive, manifest, binary, runtime_env, floor, *, probe=False):
+    root = archive.root
+    tmp = root / "tmp"
+    tmp.mkdir()
+    ref = write_native_invocation(args, archive, manifest, runtime_env)
+    overrides = {**runtime_env, "RESUME_SUITE_INVOCATION": str(root / ref["path"]), "TMPDIR": str(tmp),
+                 "M1_CANDIDATE": args.candidate, "PYTHONDONTWRITEBYTECODE": "1"}
+    manifest["environment_overrides"] = overrides
+    mode = "--resume-suite-upstream-probe" if probe else "--resume-suite"
+    argv = [str(binary), mode, "--scenario", manifest["scenario"]["path"],
+            "--input-root", str(root), "--output", str(root / "runtime")]
+    archive.verify()
+    with LOCK.open("a") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Pending(f"host heavy-task lock is busy: {LOCK}") from exc
+        verify_runtime_tools(manifest)
+        return launch(argv, root, "runtime", {**os.environ, **overrides}, manifest,
+                      args.wall_limit_s, floor, "component" if probe else "end_to_end")
+
+
+def develop(args, archive, manifest, binary):
+    if manifest["case_id"] != "E2":
+        raise Pending("this development entry is bound to the E2 upstream probe")
+    tools = read_pinned(args.runtime_tools, args.runtime_tools_sha256, "development tool pins")
+    if archive.copy("tool_pins", "inputs/tool-pins.json", args.runtime_tools)["sha256"] != args.runtime_tools_sha256:
+        raise InputError("development tool pins changed during archive")
+    env = bind_runtime_tools(archive, manifest, tools)
+    cap = manifest["limits"]["max_evidence_bytes"]
+    disk_free = shutil.disk_usage(archive.root).free
+    manifest["resources"] = {"start_disk_free_bytes": disk_free, "runtime_byte_cap": cap}
+    if disk_free < cap:
+        raise Pending("insufficient data-disk space for the E2 probe evidence cap")
+    code = launch_bound(args, archive, manifest, binary, env, 0, probe=True)
+    root = archive.root
+    index_runtime(archive, manifest)
+    if manifest.get("runtime_files"):
+        index = checked_ref(root, manifest["runtime_files"])
+        files = {row["path"]: {"path": row["path"], "sha256": row["sha256"]}
+                 for _, _, row in event_rows(index)}
+        native_resume(root, files, manifest)
+    manifest["termination"] = "truncated" if code == 0 or manifest["runtime"]["wall_limited"] else "infrastructure_error"
+    manifest["pending"].append("E2 development scope ends before formal G/D and v1 EventRecord evidence")
+    manifest["derivation_inputs"] = {"committee_artifact": archive.files["committee_artifact"],
+                                    "genesis": archive.files["genesis"]}
+    manifest["resources"]["finish_disk_free_bytes"] = shutil.disk_usage(root).free
+    verify_runtime_tools(manifest)
+    archive.verify()
+    return 0 if code == 0 else 3
 
 
 def reject_unusable_pair(normal, paused):
@@ -347,28 +479,7 @@ def execute(args, archive, manifest, binary):
     if resource.free < reserve + floor:
         raise Pending("insufficient data-disk space for evidence cap and calibrated reserve")
 
-    tmp = root / "tmp"
-    tmp.mkdir()
-    adapter_plan = load_json(HERE / "port-plan.json")["cases"].get(manifest["case_id"])
-    invocation = {"candidate": args.candidate, "attempt_id": manifest["attempt_id"],
-                  "run_id": manifest["run_id"], "wall_pause": manifest["wall_pause"],
-                  "inputs": manifest["materials"], "runtime_tools": runtime_env,
-                  "genesis": archive.files["genesis"],
-                  "public_config_projection": archive.files["public_config_projection"],
-                  "boundary_plan": adapter_plan, "limits": manifest["limits"]}
-    ref = archive.put("runtime_invocation", "inputs/runtime-invocation.json", force.json_bytes(invocation))
-    runtime_env.update(RESUME_SUITE_INVOCATION=str(root / ref["path"]), TMPDIR=str(tmp),
-                       M1_CANDIDATE=args.candidate, PYTHONDONTWRITEBYTECODE="1")
-    manifest["environment_overrides"] = runtime_env
-    argv = [str(binary), "--resume-suite", "--scenario", manifest["scenario"]["path"],
-            "--input-root", str(root), "--output", str(root / "runtime")]
-    archive.verify()
-    with LOCK.open("a") as lease:
-        try:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise Pending(f"host heavy-task lock is busy: {LOCK}") from exc
-        launch(argv, root, "runtime", {**os.environ, **runtime_env}, manifest, args.wall_limit_s, floor, True)
+    launch_bound(args, archive, manifest, binary, runtime_env, floor)
     try:
         collect_capture(root, manifest)
     finally:
@@ -376,9 +487,7 @@ def execute(args, archive, manifest, binary):
     manifest["resources"]["finish_disk_free_bytes"] = shutil.disk_usage(root).free
     manifest["checkout_after"] = force.candidate_state()
     force.require_candidate(args.candidate, manifest["checkout_after"])
-    for variable, path in card.get("runtime_tools", {}).items():
-        if force.hash_file(Path(path["path"])) != manifest["binary_sha256"][variable]:
-            raise InputError(f"runtime dependency changed during execution: {variable}")
+    verify_runtime_tools(manifest)
     archive.verify()
 
 
@@ -404,10 +513,14 @@ def capture(args):
                         fault_batch_count=len(scenario["fault_batches"]), input_status="PREPARED")
         bind_sources(archive)
         archive.verify()
-        if args.command in ("preflight", "execute"):
+        if args.command in ("preflight", "native-preflight", "develop", "execute"):
             binary = bind_binary(args, archive, manifest)
             if args.command == "preflight":
                 check_preflight(archive, manifest, binary)
+            elif args.command == "native-preflight":
+                check_native(args, archive, manifest, binary)
+            elif args.command == "develop":
+                exit_status = develop(args, archive, manifest, binary)
             else:
                 execute(args, archive, manifest, binary)
                 if manifest["termination"] != "complete":
@@ -436,7 +549,8 @@ def capture(args):
     print(f"{manifest['input_status']} / {manifest['execution']} / {outcome} {root} {sha}", flush=True)
     if manifest["pending"] or manifest["error"]:
         print(manifest["error"] or "; ".join(manifest["pending"]), file=sys.stderr)
-    should_replay = manifest["events"] is not None and args.command in ("interface", "execute")
+    should_replay = (manifest["events"] is not None and args.command in ("interface", "execute")
+                     or args.command == "develop" and manifest["execution"] == "EXECUTED")
     if should_replay:
         helper = None
         if "final_helper" in archive.files:
@@ -444,7 +558,7 @@ def capture(args):
             helper = (root / ref["path"], ref["sha256"])
         code = check_bundle(root, sha, root / "rs05-report.json",
                             "interface" if args.command == "interface" else "case", helper=helper)
-        return exit_status or code
+        return exit_status if args.command == "develop" and code == 2 else exit_status or code
     return exit_status
 
 
@@ -462,16 +576,24 @@ def main():
     signal.signal(signal.SIGTERM, force.interrupted)
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="command", required=True)
-    for name in ("prepare", "preflight", "interface", "execute"):
+    for name in ("prepare", "preflight", "native-preflight", "interface", "develop", "execute"):
         command = subs.add_parser(name)
         command.add_argument("--output", type=Path, required=True)
         if name != "interface":
             command.add_argument("--case", type=Path, required=True)
             command.add_argument("--input-root", type=Path, default=HERE)
-        if name in ("preflight", "execute"):
+        if name in ("preflight", "native-preflight", "develop", "execute"):
             command.add_argument("--candidate", required=True)
             command.add_argument("--binary", type=Path, required=True)
             command.add_argument("--binary-sha256", required=True)
+        if name in ("native-preflight", "develop"):
+            command.add_argument("--native-checkout", type=Path)
+        if name == "native-preflight":
+            command.add_argument("--omit-projection", action="store_true")
+        if name == "develop":
+            command.add_argument("--runtime-tools", type=Path, required=True)
+            command.add_argument("--runtime-tools-sha256", required=True)
+            command.add_argument("--wall-limit-s", type=positive, required=True)
         if name == "execute":
             command.add_argument("--review-card", type=Path, required=True)
             command.add_argument("--review-card-sha256", required=True)
@@ -484,7 +606,10 @@ def main():
     pair.add_argument("--paused", type=Path, required=True)
     pair.add_argument("--paused-sha256", required=True)
     pair.add_argument("--report", type=Path, required=True)
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    if argv and argv[0] == "--formal":
+        argv[0] = "execute"
+    args = parser.parse_args(argv)
     try:
         if args.command == "pair":
             baseline, paused = args.baseline.resolve(), args.paused.resolve()
