@@ -1,5 +1,7 @@
 """Independently close a positive recovery at the first verified next regular block."""
 
+from collections import defaultdict
+
 from archive import decode, l1_position, position, uint
 from authorization import request_slot
 from live_evidence import original_observation
@@ -201,7 +203,7 @@ def terminal_slot(archive, events, profile, resume, case):
                expected, {"applied":state["applied_floor"],"active":state["requests"]["active"],"released":released},
                last.raw.loc(), last.tick)
 
-    sources, identities = {}, {}
+    sources, identities, observation_history = {}, {}, defaultdict(list)
     for event in events:
         if event.row["seq"] >= last.row["seq"]:
             break
@@ -221,6 +223,7 @@ def terminal_slot(archive, events, profile, resume, case):
                 raise ValueError(f"signer{member} reused terminal observation {key}")
         if member not in sources or envelope["seq"] > sources[member][0]["delivered_event"]["seq"]:
             sources[member] = obs,event
+            observation_history[member].append((obs,event))
     views = {}
     for member in range(3):
         stored = state["signers"][member]["observation"]
@@ -243,8 +246,43 @@ def terminal_slot(archive, events, profile, resume, case):
                    envelope, stored["delivered_event"], event.location, last.tick)
         views[f"signer{member}"] = {"seq":event.row["seq"],"tick_us":envelope["delivered_us"],
                                     "source":envelope["raw_ref"],"outer":event.location}
+        clock = terminal_clock(archive,state["signers"][member],actual,wrapper,observation_history[member],case,event)
+        if clock:
+            views[f"signer{member}"]["clock"] = clock
     return {"seq":last.row["seq"],"tick_us":last.tick,"store_tick_us":stored_tick,"checkpoint":last.raw.loc(),
             "signers":views}
+
+
+def terminal_clock(archive, signer, observed, wrapper, history, case, event):
+    member = observed["signer_id"]
+    key = f"stop/signer{member}/clock"
+    reference = observed.get("clock_sample_and_lease_ref")
+    if reference is None:
+        case.check(None,key,"governance","signer's original terminal Clock receive", "bound Clock FileRef",None,
+                   event.location,event.tick)
+        return None
+    blob = archive.ref(reference)
+    clock = decode(blob.raw)
+    sample = clock["sample"]
+    at = observed["delivered_event"]["delivered_us"]
+    valid = (wrapper["clock_ref"] == reference and signer["clock"] == clock
+             and bytes(sample["run_id"]).hex() == event.row["run_id"] and sample["node"] == 100+member
+             and sample["as_of_tick_us"] <= clock["received_us"] <= at < sample["lease_end_tick_us"])
+    source = None
+    if valid:
+        for candidate, original in reversed(history):
+            if candidate["delivered_event"]["delivered_us"] < clock["received_us"]:
+                break
+            _, receipts = original_observation(archive,candidate,original)
+            if any(label == "clock" and receipt.raw.sha256 == blob.sha256 and receipt.tick == clock["received_us"]
+                   for label,receipt in receipts):
+                source = original.location
+                break
+    case.check((True if source else None) if valid else False,key,"governance",
+               "same-reader committed Clock is valid at the terminal observation", reference,
+               source if valid else clock, blob.loc(),at)
+    return {"source":reference,"receive":source,"received_us":clock["received_us"],
+            "lease_end_tick_us":sample["lease_end_tick_us"]} if source else None
 
 
 def verify_stop(archive, manifest, scenario, profile, events, case):
@@ -297,6 +335,10 @@ def verify_stop(archive, manifest, scenario, profile, events, case):
     case.check(first_cover["seq"] <= last.row["seq"] and first_cover["tick_us"] <= last.tick,
                "stop/after-reader-and-slot", "schedule", "actual final commitment follows independent endpoint",
                first_cover, actual, last.location,last.tick)
+    if normal_early:
+        case.check(first_cover["tick_us"] == last.tick, "stop/same-tick-reader-closure", "schedule",
+                   "early stop drains on the virtual tick of the independently verified reader closure",
+                   first_cover, actual, last.location,last.tick)
 
 
 def capture_pc(raw):

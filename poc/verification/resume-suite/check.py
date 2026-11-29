@@ -143,6 +143,21 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
         raise ValueError("termination is unset for an executed run")
     reason = "missing_evidence"
     directed = scenario["case_id"] in DIRECTED_T11
+    if scope == "case" and "rs03_directed_t11" in manifest:
+        from t11_component import verify
+
+        try:
+            verify(archive, manifest, scenario, profile, materials, results)
+        except (OSError, KeyError, subprocess.SubprocessError) as error:
+            results.gaps.append(issue("T11/archived-originals", "schedule", "original directed T11 component",
+                                      "complete raw directed component evidence", str(error), [manifest_blob.loc()]))
+        except (ValueError, TypeError) as error:
+            results.differences.append(issue("T11/archived-originals", "schedule", "original directed T11 component",
+                                             "matching authority, cut and timers", str(error), [manifest_blob.loc()]))
+        report = make_report(manifest, scenario, manifest_blob, input_sha, argv, results, scope, reason)
+        report["limitations"] = ["由已授权定向夹具复核真实 Anvil、具名 D 和生产 GFR 状态机。区域前缀来自注册 Final 夹具。",
+                                 "自动治理 E2 和独立严格 SessionEnd 臂使用各自的原件。"]
+        return report
     try:
         if not manifest.get("events"):
             raise FileNotFoundError("captured events.jsonl")
