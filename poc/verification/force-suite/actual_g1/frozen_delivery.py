@@ -294,17 +294,30 @@ def _keyed(stages, stage, reader):
     return keys
 
 
-def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, credits, helpers, frame, prefix, window, *, allow_tail=False):
+def _reader_genesis(reader, first, observations, genesis, terminal_only, prefix):
+    if first is None:
+        raise Missing(f"{reader} original D row h1")
+    stage, row, blob, execution = first
+    need(stage["reader"] == reader and prefix._same_json(genesis, row["parent"]),
+         f"{reader} first D execution does not bind its own genesis parent", blob)
+    if terminal_only:
+        need((execution["row"]["source"], execution["row"]["recipient"]) == ("batch-delivery", reader),
+             f"{reader} first D execution trace has a different reader", blob)
+        need(not observations, "no-freeze reader unexpectedly emitted a freeze-tracker genesis observation",
+             observations[0]["raw"] if observations else None)
+    else:
+        need(len(observations) == 2 and all(prefix._same_json(genesis, _detail(event)) for event in observations),
+             "original D genesis observations differ from bound genesis")
+    return blob.loc()
+
+
+def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, credits, helpers, frame, prefix, window, *, allow_tail=False, terminal_only=False):
     delivery = _local_decoder("delivery")
     own_visible = _keyed(stages, "READER_VISIBLE", reader)
     own_da = _keyed(stages, "DA_READ", reader)
     own_d = _keyed(stages, "D_EXECUTED", reader)
     genesis_events = _selected(events, "DGenesisObserved")
-    need(len(genesis_events) == 2 and all(_detail(event) == public["genesis"] for event in genesis_events),
-         "original D genesis observations differ from bound genesis")
-    if 1 not in own_d:
-        raise Missing(f"{reader} original D row h1")
-    first_parent = own_d[1][2].loc()
+    first_parent = _reader_genesis(reader, own_d.get(1), genesis_events, public["genesis"], terminal_only, prefix)
     parent, physical_parent = public["genesis"], genesis[0]["physical"]
     output, pending_tail, opened = {}, None, 0
     previous_execution = (-1, -1)
@@ -395,6 +408,7 @@ def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, 
     return {"reader": reader, "genesis_parent_in_own_first_execution": first_parent,
             "unlabelled_genesis_observations": [event["loc"] for event in genesis_events], "rows": output, "own_l1_prefix_through": max(views[reader]),
             "owned_frames_opened": opened, "execution_uses_g_as_input": False,
+            **({"independent_terminal_head": parent} if terminal_only else {}),
             **({"post_prefix_pending": pending_tail} if allow_tail else {})}
 
 
@@ -794,7 +808,7 @@ def _check_reader_coverage(archive, report, case_id, scenario, indexes, events, 
     _, frame, _, _ = delivery._helpers(pins)
     window = scenario["profile"]["sequence_window_blocks"]
     ds = [_derived_rows(name, batches, stages, views, events, config, genesis, public, credits, helpers, frame, prefix, window,
-                        allow_tail=case_id == "long")
+                        allow_tail=case_id == "long", terminal_only=case_id == "K4")
           for name in ("d-a", "d-b")]
     expected_d_tip = batches[-1][0]["cursor_wire"][0]
     latest = []
@@ -819,17 +833,21 @@ def _check_reader_coverage(archive, report, case_id, scenario, indexes, events, 
          and drain["freeze_tick_us"] == (None if case_id == "K4" else cut.tick_us) and drain["end"] == scenario["end"] and not drain["unmet"]
          and drain["both_d_covered_at_us"] == (None if case_id == "K4" else max(latest)),
          "terminal END_CONDITION does not match independently replayed full coverage", end["raw"])
-    for declared, reader in zip(drain["readers"], ds, strict=True):
-        reached = reader["rows"][cut.height]
-        coverage = (declared["matched_through"], declared["matched_at_us"], declared["last_matched_ref"])
-        match = coverage == (None, None, None) if case_id == "K4" else coverage[:2] == (cut.height, reached["executed_us"]) and archive.ref(coverage[2]).loc() == reached["original"]
-        need(match and declared["reader"] == reader["reader"] and declared["last_observed_height"] == max(reader["rows"], default=0),
-             "terminal reader matched reference differs from independent execution", end["raw"])
+    if case_id == "K4":
+        _check_no_freeze_heads(end, ds, prefix)
+    else:
+        for declared, reader in zip(drain["readers"], ds, strict=True):
+            reached = reader["rows"][cut.height]
+            need(declared["reader"] == reader["reader"] and declared["last_observed_height"] == max(reader["rows"], default=0)
+                 and (declared["matched_through"], declared["matched_at_us"]) == (cut.height, reached["executed_us"])
+                 and archive.ref(declared["last_matched_ref"]).loc() == reached["original"],
+                 "terminal reader matched reference differs from independent execution", end["raw"])
     deadline = 1_840_500_000 if case_id == "long" else terminal
     assertions.append({"id": "TERMINAL_INDEPENDENT_D" if case_id == "K4" else "FROZEN_INDEPENDENT_D_AND_DRAIN",
                        "verdict": "PASS" if max(latest) <= deadline else "FAIL", "height": cut.height, "stop_us": terminal,
                        **({"covered_at_us": max(latest), "deadline_us": deadline} if case_id != "K3" else {}), "original": end["loc"],
-                       "detail": "each independently executed full certified frame and matches G through the frozen height"})
+                       "detail": "each reader executed its certified frames and matches terminal G" if case_id == "K4" else
+                                 "each independently executed full certified frame and matches G through the frozen height"})
     if max(latest) > deadline and report["verdict"] != "FAIL":
         report.update(verdict="FAIL", first_difference=assertions[-1])
     service_ok = all(0 <= reader["rows"][h]["g_to_inclusion_us"] <= 40 * US for reader in ds for h in range(1, cut.height + 1))
@@ -838,3 +856,21 @@ def _check_reader_coverage(archive, report, case_id, scenario, indexes, events, 
     assertions.append(service_assertion)
     if not service_ok and report["verdict"] != "FAIL":
         report.update(verdict="FAIL", first_difference=service_assertion)
+
+
+def _check_no_freeze_heads(end, readers, prefix):
+    detail = _detail(end)
+    diagnostics = detail["end_state"]["readers"]
+    heads = detail.get("d_heads")
+    if heads is None:
+        raise Missing("original no-freeze terminal D heads")
+    need(len(diagnostics) == len(heads) == len(readers) == 2, "no-freeze terminal reader count", end["raw"])
+    for reader, diagnostic, head in zip(readers, diagnostics, heads, strict=True):
+        name = reader["reader"]
+        expected = dict.fromkeys(("matched_through", "matched_at_us", "last_matched_ref",
+                                  "last_observed_height", "missing_height", "conflicting_height"))
+        need(diagnostic == {**expected, "reader": name}, f"{name} no-freeze coverage tracker has observations", end["raw"])
+        if head is None:
+            raise Missing(f"original {name} no-freeze terminal head")
+        need(prefix._same_json(reader["independent_terminal_head"], head),
+             f"{name} terminal head differs from independent execution", end["raw"])

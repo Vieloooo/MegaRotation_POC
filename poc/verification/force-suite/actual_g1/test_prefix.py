@@ -44,6 +44,57 @@ def row_vector(parent, metadata, credits, transfers=()):
 
 
 class PrefixPreparation(unittest.TestCase):
+    def test_no_freeze_uses_each_readers_bound_genesis_parent(self):
+        adapter = _local_decoder("frozen_delivery")
+        loc = {"height": 1}
+        original = SimpleNamespace(loc=lambda: loc)
+        genesis = {"anchor": {"block": {"height": 0}}, "native_hash": [42] * 32, "state": {"accounts": {"1": {"nonce": 0}}}}
+        for name in ("d-a", "d-b"):
+            wrapper = {"row": {"source": "batch-delivery", "recipient": name}}
+            first = ({"reader": name}, {"parent": genesis}, original, wrapper)
+            self.assertEqual(adapter._reader_genesis(name, first, [], genesis, True, prefix), loc)
+            with self.assertRaisesRegex(Rejected, "genesis parent"):
+                adapter._reader_genesis(name, first, [], {**genesis, "native_hash": [0] * 32}, True, prefix)
+            other = "d-b" if name == "d-a" else "d-a"
+            foreign = (*first[:3], {"row": {"source": "batch-delivery", "recipient": other}})
+            with self.assertRaisesRegex(Rejected, "different reader"):
+                adapter._reader_genesis(name, foreign, [], genesis, True, prefix)
+            typed = deepcopy(genesis)
+            typed["state"]["accounts"]["1"]["nonce"] = False
+            with self.assertRaisesRegex(Rejected, "genesis parent"):
+                adapter._reader_genesis(name, first, [], typed, True, prefix)
+            with self.assertRaisesRegex(Missing, "original D row h1"):
+                adapter._reader_genesis(name, None, [], genesis, True, prefix)
+            event = {"data": {"detail": genesis}, "raw": loc}
+            with self.assertRaisesRegex(Rejected, "no-freeze reader"):
+                adapter._reader_genesis(name, first, [event], genesis, True, prefix)
+            with self.assertRaisesRegex(Rejected, "genesis observations"):
+                adapter._reader_genesis(name, first, [], genesis, False, prefix)
+            self.assertEqual(adapter._reader_genesis(name, first, [event, event], genesis, False, prefix), loc)
+
+    def test_no_freeze_terminal_heads_and_unused_tracker(self):
+        adapter = _local_decoder("frozen_delivery")
+        readers = [{"reader": name, "independent_terminal_head": {"native_hash": [pid], "state": {"accounts": {"1": {"nonce": 1}}}}}
+                   for pid, name in enumerate(("d-a", "d-b"))]
+        diagnostics = [{**dict.fromkeys(("matched_through", "matched_at_us", "last_matched_ref",
+                                         "last_observed_height", "missing_height", "conflicting_height")),
+                        "reader": reader["reader"]} for reader in readers]
+        end = {"raw": {}, "data": {"detail": {"d_heads": [r["independent_terminal_head"] for r in readers],
+                                              "end_state": {"readers": diagnostics}}}}
+        adapter._check_no_freeze_heads(end, readers, prefix)
+        for key, value, error in (("last_observed_height", 1, "coverage tracker"), ("reader", "d-a", "coverage tracker")):
+            wrong = deepcopy(end)
+            wrong["data"]["detail"]["end_state"]["readers"][1][key] = value
+            with self.assertRaisesRegex(Rejected, error):
+                adapter._check_no_freeze_heads(wrong, readers, prefix)
+        wrong = deepcopy(end)
+        wrong["data"]["detail"]["d_heads"][1]["state"]["accounts"]["1"]["nonce"] = True
+        with self.assertRaisesRegex(Rejected, "terminal head"):
+            adapter._check_no_freeze_heads(wrong, readers, prefix)
+        end["data"]["detail"]["d_heads"].reverse()
+        with self.assertRaisesRegex(Rejected, "terminal head"):
+            adapter._check_no_freeze_heads(end, readers, prefix)
+
     def test_k3_force_observation_uses_the_independently_frozen_row(self):
         adapter = _local_decoder("frozen_delivery")
         predecessor = {"loc": {"seq": 10}}
