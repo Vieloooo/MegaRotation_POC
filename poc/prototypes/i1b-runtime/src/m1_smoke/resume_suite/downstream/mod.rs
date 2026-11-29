@@ -1,6 +1,7 @@
 //! RESUME v1 batch delivery and independently fed derivation readers.
 
 mod evidence;
+pub mod live;
 mod reader;
 mod source;
 
@@ -507,6 +508,26 @@ impl BatchPort {
         Ok(())
     }
 
+    fn reconcile_outbox(
+        &mut self,
+        at: Delivery,
+        store: &ArtifactStore,
+    ) -> PortResult<Option<DownstreamOutput>> {
+        match self.delivery.reconcile(at.event_id, &self.batcher.prefix) {
+            Ok(Some(terminal)) => {
+                let reference = store.record("batch-terminal", &json!({
+                    "delivery":at,"terminal":terminal,"tx_hash":self.outbox.as_ref().map(|outbox| outbox.tx_hash),
+                }))?;
+                self.outbox = None;
+                self.enqueue = None;
+                self.terms = None;
+                Ok(Some(DownstreamOutput::Evidence(reference)))
+            }
+            Ok(None) | Err(ReadError::Wait(_)) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn poll(
         &mut self,
         at: Delivery,
@@ -514,19 +535,8 @@ impl BatchPort {
         store: &ArtifactStore,
     ) -> PortResult<Vec<DownstreamOutput>> {
         let mut output = Vec::new();
-        match self.delivery.reconcile(at.event_id, &self.batcher.prefix) {
-            Ok(Some(terminal)) => {
-                output.push(DownstreamOutput::Evidence(store.record("batch-terminal", &json!({
-                    "delivery":at,"terminal":terminal,"tx_hash":self.outbox.as_ref().map(|outbox| outbox.tx_hash),
-                }))?));
-                self.outbox = None;
-                self.enqueue = None;
-                self.terms = None;
-                // The host refreshes the real nonce before the next plan.
-                return Ok(output);
-            }
-            Ok(None) | Err(ReadError::Wait(_)) => {}
-            Err(error) => return Err(error.into()),
+        if let Some(terminal) = self.reconcile_outbox(at, store)? {
+            return Ok(vec![terminal]);
         }
         let Some(batch_cursor) = self.batcher.cursor.as_ref().filter(|cursor| {
             self.batcher
@@ -585,6 +595,12 @@ impl BatchPort {
             }
             Ok(None) => {}
             Err(ReadError::Wait(reason)) => {
+                output.push(DownstreamOutput::Wait(Wait {
+                    reader: self.batcher_g,
+                    next_gfr_position: None,
+                    l1_position: None,
+                    missing: vec![reason.clone()],
+                }));
                 output.push(DownstreamOutput::Evidence(store.record(
                     "batch-wait",
                     &json!({
