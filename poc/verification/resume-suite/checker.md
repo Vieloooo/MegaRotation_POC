@@ -35,7 +35,7 @@ EventRecord 只是一笔具名交付。相同内容可重用 FileRef，各角色
 | `regional_result,native_grant,native_ack,g_append` | raw_ref 为不可变 H3RS 或原始原生 protobuf。regional_result 的 committed_ack_ref 引用释放该结果的 Ack。验证原始 Grant/Ack、签名审计、持久记录、BLS Final，并关联原始公开的证明/正文及物理祖先。`g_append` 的 outcome_ref 投影包含 `physical_hash,first_complete_q`。 |
 | `clock_sample,publisher_path,governance_release` | 每名 signer 的实收钟样本含 `reader,sample_seq,uncertainty_us,lease_end_tick_us`，发布路径观测含 `reader,region,ready`。发布请求投影含 `region,digest,approvals`，每个 approval 含 `reader,digest,sample_seq,local_us`。由原始 PELG 重算各人的连续推进和鲜度，并检查对应读者实收的发布路径。可选 closed_queue_budget 用于已清账公式的数值交叉检查，原始能力探针、候选、完整资格与签署前进度界留待实包绑定。 |
 | `d_l1_prefix,d_l1_block,d_da,d_snapshot` | 旧平铺输入用具名读者实收 RPC 原件。链式输入逐 `d_l1_block` 归档具名读者原件，快照 raw_ref 指 RS03 L1 prefix，outcome_ref 指 D prefix。按前链、原始收据、打开承诺的本地 DA 和 N 独立派生。缺已接纳 DA 时，保留同块此前已提交切面和以前的完整块，停在该日志。 |
-| `control_release,governance_frontier` | 提供原始 TxIntent、ReleaseIntent、签名和按 signer 分送的原始观测。对照 EIP-712、原交易和独立 L1 账本。RS04 的哈希投影沿同一 reader 的 RS03 D 原链核对，其他读者与 G 的引用属于反例。受控 outbox 的终点覆盖用于零/一次控制判定。 |
+| `control_release,control_slot_checkpoint,governance_frontier` | 提供原始 TxIntent、ReleaseIntent、签名和按 signer 分送的原始观测。对照 EIP-712、原交易和独立 L1 账本。RS04 的哈希投影沿同一 reader 的 RS03 D 原链核对，其他读者与 G 的引用属于反例。用原始 RS04 持久 checkpoint 验证 Force/RESUME 共用槽、释放后保持原交易和终点 outbox 覆盖。 |
 
 ## 已有原件的最早复现
 
