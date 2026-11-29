@@ -498,8 +498,8 @@ enum Event {
     ResumeOrder(FinalizedBlock, ResumeFileRef),
     ResumeMine(u64),
     ResumeFinalize(u64),
-    ResumeL1(u64),
-    ResumeSecondaryL1(u64),
+    ResumeL1(FinalizedL1Source),
+    ResumeSecondaryL1(FinalizedL1Source),
     ResumeFreeze,
     ResumeReleaseReader(u64),
     ResumeReleaseDep(T14Delivery),
@@ -510,8 +510,8 @@ enum Event {
     ResumeReopenDB,
     ResumeContinueDB,
     ResumeRedeliverDB,
-    ResumeBatcherL1(u64),
-    ResumeDerivationL1(ResumeReader, u64),
+    ResumeBatcherL1(FinalizedL1Source),
+    ResumeDerivationL1(ResumeReader, FinalizedL1Source),
     ResumeDa(DaRequest),
     ResumeReaderOrdering(ResumeReader, FinalizedBlock, ResumeFileRef),
     ResumeSignerInput(ResumeReader, u64, SignerInput),
@@ -741,8 +741,19 @@ enum HeldDB {
     Da(DaRequest),
 }
 
+#[derive(Clone, Copy)]
+struct FinalizedL1Source {
+    slot: u64,
+    tick_us: u64,
+    command_id: Option<u64>,
+}
+
+impl FinalizedL1Source {
+    const GENESIS: Self = Self { slot: 0, tick_us: 0, command_id: None };
+}
+
 enum HeldGfrB {
-    L1(u64),
+    L1(FinalizedL1Source),
     Ordering(FinalizedBlock, ResumeFileRef),
     Cut(PendingHistoricalCut),
 }
@@ -1989,14 +2000,6 @@ impl Hub<'_> {
         }
         let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
-        let mut pause_receipt = None;
-        if self.capture.is_some() {
-            let raw = self.upstream.as_mut().expect("RESUME runtime").bytes(&bytes)?;
-            let at = ResumeDelivery { event_id: grant.event_id, producer_seq: grant.logical_step_id,
-                produced_tick_us: grant.tick_us, delivered_tick_us: grant.tick_us, causal_wave: grant.causal_wave };
-            pause_receipt = paused_grant.map(|pause| (pause, raw.clone()));
-            self.capture_resume_event(at, "hub", &format!("worker-{node}"), "native_grant", raw, None, None)?;
-        }
         let mut detail = json!({
             "logical_step_id":grant.logical_step_id, "grant_hash": grant.grant_hash, "input": kind,
         });
@@ -2022,6 +2025,14 @@ impl Hub<'_> {
                 self.send(node, &frame).await?;
             }
         } else { self.send(node, &bytes).await?; }
+        let pause_receipt = if self.capture.is_some() {
+            let raw = self.upstream.as_mut().expect("RESUME runtime").bytes(&bytes)?;
+            let at = ResumeDelivery { event_id: grant.event_id, producer_seq: grant.logical_step_id,
+                produced_tick_us: grant.tick_us, delivered_tick_us: grant.tick_us, causal_wave: grant.causal_wave };
+            let pause_receipt = paused_grant.map(|pause| (pause, raw.clone()));
+            self.capture_resume_event(at, "hub", &format!("worker-{node}"), "native_grant", raw, None, None)?;
+            pause_receipt
+        } else { None };
         let rx = &mut self.workers[node as usize].rx;
         let bytes = tokio::time::timeout(WATCHDOG, async {
             let len = rx.read_u32().await? as usize;
@@ -3399,7 +3410,7 @@ impl Hub<'_> {
                 self.resume_follower_replay(ResumeReader::GfrB)?;
                 for event in held {
                     match event {
-                        HeldGfrB::L1(slot) => self.resume_gfr_b_l1(slot)?,
+                        HeldGfrB::L1(source) => self.resume_gfr_b_l1(source)?,
                         HeldGfrB::Ordering(row, reference) =>
                             self.resume_reader_ordering(ResumeReader::GfrB, row, reference)?,
                         HeldGfrB::Cut(pending) => {
@@ -4657,14 +4668,14 @@ impl Hub<'_> {
             let opened = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
                 .expect("batch relay").enable_batcher(at, path)?;
             self.log("ResumeBatcherOpened", None, json!({"raw_ref":opened}))?;
-            self.resume_schedule_batch_reads(0)?;
+            self.resume_schedule_batch_reads(FinalizedL1Source::GENESIS)?;
             self.schedule(150_000, Event::ResumeBatchPoll)?;
         }
         for (tick, batch) in timed {
             self.schedule(tick, Event::ResumeFault(batch, None))?;
         }
         if let Some(tick_us) = freeze { self.schedule(tick_us, Event::ResumeFreeze)?; }
-        self.schedule(0, Event::ResumeL1(0))?;
+        self.schedule(0, Event::ResumeL1(FinalizedL1Source::GENESIS))?;
         for slot in 1..=slots {
             let tick = slot * l1::L1_SLOT_US;
             self.schedule(tick, Event::ResumeMine(slot))?;
@@ -4674,7 +4685,7 @@ impl Hub<'_> {
             self.schedule(250, Event::ResumeSignerClock(0))?;
             self.schedule(0, Event::ResumeProbeRound(0))?;
             self.resume_schedule_gov_poll(100_000)?;
-            self.schedule(0, Event::ResumeSecondaryL1(0))?;
+            self.schedule(0, Event::ResumeSecondaryL1(FinalizedL1Source::GENESIS))?;
         }
         self.resume_poll_at(10 * SECOND)
     }
@@ -5192,21 +5203,35 @@ impl Hub<'_> {
     fn resume_upstream_finalize(&mut self, slot: u64) -> M1Result<()> {
         let l1 = &mut self.upstream.as_mut().expect("RESUME upstream").l1;
         l1::ready(&l1.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?)?;
-        l1::ready(&l1.apply(l1_adapter::Action::Finalize { through_height: slot })?)?;
+        let finalized = l1.apply(l1_adapter::Action::Finalize { through_height: slot })?;
+        l1::ready(&finalized)?;
+        let source = FinalizedL1Source { slot, tick_us: finalized.reference_us, command_id: Some(finalized.id) };
         self.log("L1Finalized", None, json!({"height":slot}))?;
-        self.resume_schedule_batch_reads(slot)?;
+        self.resume_schedule_batch_reads(source)?;
         if self.live.is_some() {
             let delay = self.upstream.as_ref().expect("RESUME runtime").input.profile.reader_delays_us.gfr[1];
-            self.schedule(self.now.tick + delay, Event::ResumeSecondaryL1(slot))?;
+            self.schedule(self.now.tick + delay, Event::ResumeSecondaryL1(source))?;
         }
-        self.schedule(self.now.tick, Event::ResumeL1(slot))
+        self.schedule(self.now.tick, Event::ResumeL1(source))
     }
 
-    fn resume_upstream_l1(&mut self, slot: u64) -> M1Result<()> {
+    fn resume_upstream_l1(&mut self, source: FinalizedL1Source) -> M1Result<()> {
+        let slot = source.slot;
         let (block, commands) = self.upstream.as_mut().expect("RESUME upstream").l1.deliver_with_commands("public-a", slot)?;
         self.resume_batch_transactions(block.verified_block(), commands[1], L1Stage::Finalized)?;
         self.resume_boundary_finalized(&block)?;
         self.public.deliver_anvil(block.verified_block())?;
+        if self.capture.is_some() {
+            let raw = self.resume_raw(&json!({
+                "reader":block.reader(),"commands":commands,"block":block.verified_block(),
+                "finalize_command":source.command_id,
+            }))?;
+            let at = ResumeDelivery {
+                event_id: self.now.id, producer_seq: self.now.id, produced_tick_us: source.tick_us,
+                delivered_tick_us: self.now.tick, causal_wave: self.now.wave,
+            };
+            self.capture_resume_event(at, "anvil", "gfr_a", "L1FinalizedDelivery", raw, None, None)?;
+        }
         // A second named gateway cursor gives Publisher its own verified prefix.
         let run = self.upstream.as_mut().expect("RESUME upstream");
         let publisher = run.l1.deliver("slow-gfr-control", slot)?;
@@ -5417,27 +5442,29 @@ impl Hub<'_> {
         }
     }
 
-    fn resume_gfr_b_l1(&mut self, slot: u64) -> M1Result<()> {
-        if slot != 0 && self.resume_gfr_b_gate(GfrBStream::L1) {
-            return self.resume_offer_gfr_b(HeldGfrB::L1(slot), None);
+    fn resume_gfr_b_l1(&mut self, source: FinalizedL1Source) -> M1Result<()> {
+        if source.slot != 0 && self.resume_gfr_b_gate(GfrBStream::L1) {
+            return self.resume_offer_gfr_b(HeldGfrB::L1(source), None);
         }
-        self.resume_receive_gfr_b_l1(slot, None)
+        self.resume_receive_gfr_b_l1(source, None)
     }
 
-    fn resume_receive_gfr_b_l1(&mut self, slot: u64, delivered: Option<ResumeDelivery>) -> M1Result<()> {
+    fn resume_receive_gfr_b_l1(&mut self, source: FinalizedL1Source, delivered: Option<ResumeDelivery>) -> M1Result<()> {
         let live = self.live.as_mut().expect("governance");
         let actor = live.readers.get_mut(&ResumeReader::GfrB).expect("public B");
         if actor.public.is_stopped() {
-            live.x05.as_mut().expect("X05").held.push(HeldGfrB::L1(slot));
+            live.x05.as_mut().expect("X05").held.push(HeldGfrB::L1(source));
             return Ok(());
         }
         let run = self.upstream.as_mut().expect("RESUME runtime");
-        let (block, commands) = run.l1.deliver_with_commands("public-b", slot)?;
+        let (block, commands) = run.l1.deliver_with_commands("public-b", source.slot)?;
         let reference = run.bytes(&serde_json::to_vec(&json!({
             "reader":"public-b","commands":commands,"block":block.verified_block(),
+            "finalize_command":source.command_id,
         }))?)?;
         actor.public.receive_l1(&block, &self.public.inputs)?;
-        let at = match delivered { Some(at) => at, None => self.resume_delivery()? };
+        let mut at = match delivered { Some(at) => at, None => self.resume_delivery()? };
+        at.produced_tick_us = source.tick_us;
         if let Some(x05) = self.live.as_mut().expect("live").x05.as_mut() {
             x05.record_gfr_b(reader_recovery::InputKind::L1, at, reference.clone());
         }
@@ -5498,10 +5525,11 @@ impl Hub<'_> {
         }
         let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("named boundary");
         let (object, raw_ref, produced_tick_us) = match &input {
-            HeldGfrB::L1(slot) => {
-                let (hash, reference, finalized_at) = boundary.finalized_l1.get(slot)
+            HeldGfrB::L1(source) => {
+                let (hash, reference, finalized_at) = boundary.finalized_l1.get(&source.slot)
                     .ok_or_else(|| problem("named L1 offer has not reached the authority's finalized source"))?;
-                (boundary::ReaderObject::L1 { block: *slot, block_hash: *hash }, reference.clone(), *finalized_at)
+                check(*finalized_at == source.tick_us, "named L1 offer differs from the actual finalized source tick")?;
+                (boundary::ReaderObject::L1 { block: source.slot, block_hash: *hash }, reference.clone(), source.tick_us)
             }
             HeldGfrB::Ordering(row, reference) =>
                 (boundary::ReaderObject::Watermark { q: row.proposal.q, theta_us: row.proposal.theta_us.0 },
@@ -5525,7 +5553,7 @@ impl Hub<'_> {
         })?;
         match decision.route {
             boundary::Route::Pass => match input {
-                HeldGfrB::L1(slot) => self.resume_receive_gfr_b_l1(slot, Some(at)),
+                HeldGfrB::L1(source) => self.resume_receive_gfr_b_l1(source, Some(at)),
                 HeldGfrB::Ordering(row, reference) => self.resume_receive_ordering(ResumeReader::GfrB, row, reference, Some(at)),
                 HeldGfrB::Cut(pending) => self.resume_receive_cut(pending, at),
             },
@@ -5560,11 +5588,11 @@ impl Hub<'_> {
         Ok(())
     }
 
-    fn resume_schedule_batch_reads(&mut self, slot: u64) -> M1Result<()> {
+    fn resume_schedule_batch_reads(&mut self, source: FinalizedL1Source) -> M1Result<()> {
         let run = self.upstream.as_ref().expect("RESUME runtime");
         if run.delivery.is_none() { return Ok(()); }
         let delays = run.input.profile.reader_delays_us;
-        self.schedule(self.now.tick, Event::ResumeBatcherL1(slot))?;
+        self.schedule(self.now.tick, Event::ResumeBatcherL1(source))?;
         for reader in DELIVERY_READERS {
             let lag = match reader {
                 ResumeReader::DA => delays.d[0],
@@ -5575,13 +5603,15 @@ impl Hub<'_> {
                 ResumeReader::Certifier => delays.certifier,
                 _ => unreachable!("derivation lanes"),
             };
-            self.schedule(self.now.tick + lag, Event::ResumeDerivationL1(reader, slot))?;
+            self.schedule(self.now.tick + lag, Event::ResumeDerivationL1(reader, source))?;
         }
         Ok(())
     }
 
-    fn resume_batch_l1(&mut self, reader: Option<ResumeReader>, slot: u64) -> M1Result<()> {
-        let at = self.resume_delivery()?;
+    fn resume_batch_l1(&mut self, reader: Option<ResumeReader>, source: FinalizedL1Source) -> M1Result<()> {
+        let slot = source.slot;
+        let mut at = self.resume_delivery()?;
+        at.produced_tick_us = source.tick_us;
         if let Some(reader) = reader && !self.resume_signer_running(reader) {
             self.resume_hold_signer(reader, at, HeldSignerInput::L1(slot));
             return Ok(());
@@ -5636,7 +5666,7 @@ impl Hub<'_> {
         if let Some(reader) = reader.filter(|reader| RESUME_SIGNERS.contains(reader)) && self.live.is_some() {
             self.live.as_mut().expect("governance").readers.get_mut(&reader)
                 .expect("named signer").public.receive_l1(&block, &self.public.inputs)?;
-            self.resume_signer_input(reader, self.now.tick, SignerInput::FinalizedL1 {
+            self.resume_signer_input(reader, at.produced_tick_us, SignerInput::FinalizedL1 {
                 block, block_ref: report.source_ref.clone(),
             })?;
             self.resume_follower_replay(reader)?;
@@ -5980,8 +6010,8 @@ impl Hub<'_> {
                 Event::ResumeOrder(row, reference) => {
                     let mut at = self.resume_delivery()?;
                     at.produced_tick_us = row.finalized_at_us.0;
-                    self.capture_resume_event(at, "espresso", "gfr_a", "espresso_delivery", reference, None, None)?;
                     self.public.deliver_resume_ordering(row, self.now.tick)?;
+                    self.capture_resume_event(at, "espresso", "gfr_a", "espresso_delivery", reference, None, None)?;
                     self.replay_upstream_prefix()?;
                 }
                 Event::ResumeMine(slot) => self.resume_offer_mine(slot)?,
@@ -5992,16 +6022,16 @@ impl Hub<'_> {
                         self.resume_drain_finality()?;
                     }
                 }
-                Event::ResumeL1(slot) => self.resume_upstream_l1(slot)?,
-                Event::ResumeBatcherL1(slot) => self.resume_batch_l1(None, slot)?,
-                Event::ResumeDerivationL1(reader, slot) => self.resume_batch_l1(Some(reader), slot)?,
+                Event::ResumeL1(source) => self.resume_upstream_l1(source)?,
+                Event::ResumeBatcherL1(source) => self.resume_batch_l1(None, source)?,
+                Event::ResumeDerivationL1(reader, source) => self.resume_batch_l1(Some(reader), source)?,
                 Event::ResumeCertifierOrder(row) => {
                     self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
                         .expect("batch relay").certifier_gfr.receive_espresso(row, self.now.tick)?;
                     self.resume_certifier_replay()?;
                 }
                 Event::ResumeDa(request) => self.resume_da(request)?,
-                Event::ResumeSecondaryL1(slot) => self.resume_gfr_b_l1(slot)?,
+                Event::ResumeSecondaryL1(source) => self.resume_gfr_b_l1(source)?,
                 Event::ResumeReleaseReader(tick) => self.resume_release_gfr_b(tick)?,
                 Event::ResumeReleaseDep(original) => {
                     let at = ResumeDelivery {delivered_tick_us:self.now.tick,causal_wave:self.now.wave,..original.origin};
