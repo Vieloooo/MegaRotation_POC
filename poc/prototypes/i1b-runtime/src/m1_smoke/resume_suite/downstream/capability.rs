@@ -422,6 +422,8 @@ impl LiveDelivery {
         if quote["source_ref"] != json!(queue.source_ref)
             || quote["l1_prefix"] != prefix
             || quote["as_of_tick_us"] != budget.as_of_tick_us
+            || quote["broadcast_by_us"] != budget.broadcast_by_us
+            || quote["valid_until_us"] != budget.valid_until_us
             || quote["first_slot"] != json!(first)
             || quote["last_slot"] != json!(last)
         {
