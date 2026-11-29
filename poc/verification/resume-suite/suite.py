@@ -452,18 +452,59 @@ def first_batch(facts, height):
     return next((batch for batch in facts.batches if any(row["height"] == height for row in batch.records)), None)
 
 
-def e2_enter_coverage(case, resume):
+def recovered_enter_coverage(case, resume):
     selected = case.results.g_verified.get(("gfr_a", resume.target + 1)) if resume else None
     entries = case.results.native_enter.get(selected["cid"], {}) if selected else {}
-    actual = [{"pid":pid, **row} for pid,row in sorted(entries.items()) if 10 <= pid <= 14]
-    times = sorted(row["tick_us"] for row in actual)
-    if resume is not None:
-        case.check(None if len(times) < 4 else times[3] <= resume.act_us+500_000,
-                   "case/R2-fourth-enter", "regional", "four original ready participants by the health budget",
-                   resume.act_us+500_000, actual)
-    case.check(True if len(set(times[:4])) == 4 else None,
-               "case/R2-enter-stagger", "regional", "specified Hub-tick Enter stagger",
-               "separate virtual Enter ticks", actual)
+    participants = [dict(pid=pid, **row) for pid,row in entries.items() if 10 <= pid <= 14]
+    actual = sorted(participants, key=lambda row: (row["tick_us"], row.get("seq", -1)))
+    ticks = [row["tick_us"] for row in actual]
+    groups = [(t, sum(p <= t for p in ticks)) for t in sorted(set(ticks))]
+    strides = [right-left for left,right in zip(ticks,ticks[1:])]
+    first_off = next((row for row, delta in zip(actual[1:],strides) if delta != 3_000), None)
+    applied = next((g for g in case.results.g_history["gfr_a"]
+                    if resume is not None and g.position == (resume.act_us,"resume",resume.position)), None)
+    final = (case.results.native_finals.get((selected["cid"],selected.get("physical_hash")))
+             if selected is not None else None)
+    case.results.recovery_enter = {"cid":selected and selected["cid"],"act_us":resume and resume.act_us,
+                                   "applied_tick_us":applied and applied.tick_us, "entries":actual,
+                                   "native_active_counts":groups, "hub_tick_deltas_us":strides,
+                                   "first_final":final}
+    if len(actual) >= 4 and resume is not None:
+        fourth = actual[3]
+        deadline = min(resume.act_us+500_000, (11+resume.target)*1_000_000-1_000)
+        case.check(fourth["tick_us"] <= deadline, "case/R2-fourth-enter", "regional",
+                   "four original ready participants before the health and earliest local slot bounds",
+                   deadline, fourth, fourth.get("event"), fourth["tick_us"])
+    else:
+        case.check(None, "case/R2-fourth-enter", "regional", "four original ready participants", 4, actual)
+    staggered = len(groups) == 5 and [count for _,count in groups[-3:]] == [3,4,5]
+    case.check(True if staggered else None, "case/R2-enter-stagger", "regional", "observed Hub-tick 3→4→5",
+               "five separate native Enter ticks", groups,
+               first_off and first_off.get("event"), first_off and first_off["tick_us"])
+    if staggered:
+        case.check(True if strides == [3_000]*4 else None, "case/R2-enter-interval", "regional",
+                   "release stagger reference achieved", [3_000]*4, strides,
+                   first_off and first_off.get("event"), first_off and first_off["tick_us"])
+    for row in actual:
+        if applied is not None and row["tick_us"] < applied.tick_us:
+            case.check(False, "case/R2-enter-before-assignment", "regional",
+                       "Start follows the authoritative RESUME application",
+                       applied.tick_us, row, row.get("event"), row["tick_us"])
+            break
+    starts = [(row.get("genesis_digest"),row.get("native_config_hash"),row.get("epoch")) for row in actual]
+    common = len(starts) >= 4 and all(all(value is not None for value in state) for state in starts)
+    other = next((row for row,state in zip(actual[1:],starts[1:]) if state != starts[0]), None)
+    case.check(len(set(starts)) == 1 if common else None, "case/R2-one-native-state", "regional",
+               "same original genesis, native engine configuration and epoch", 1, starts,
+               other and other.get("event"), other and other["tick_us"])
+    signer_rows = [] if final is None else final["signers"]
+    causal = final is not None and all(s["pid"] in entries for s in signer_rows)
+    case.check(
+        len({s["pid"] for s in signer_rows}) >= 4 and all(
+            10 <= s["pid"] <= 14 and entries[s["pid"]]["seq"] < s["sign_seq"] < final["seq"] for s in signer_rows)
+        if causal else None, "case/R2-final-after-enter", "regional",
+        "at least four distinct R2 contributors created the Final vote after committed Start",
+        "four members of the restored CID", final, final and final["source"], final and final["tick_us"])
 
 
 def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
@@ -471,9 +512,14 @@ def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
     da = facts.d_frontiers.get("d_a")
     receipts = None if da is None else da.resumes
     eq = case.check
-    if name == "E2":
+    if name in {"E2", "P1"}:
         resume = receipts[0] if receipts and len(receipts) == 1 else None
-        e2_enter_coverage(case, resume)
+        recovered_enter_coverage(case, resume)
+        release = facts.release_details.get(resume.tx_hash) if resume is not None else None
+        reconcile = release and release["reconciliations"]
+        eq(True if reconcile else None, "case/control-release-reconcile", "governance",
+           "original driver submit and subsequent same-hash/nonce/command reconciliation", True, release,
+           release and release["source"], release and release["tick_us"])
     if name in {"E2", "E2-freeze-theta", "E3b", "P1"}:
         cover = min((p["finalized_us"] for p in public.values() if p["key_us"] >= 24_000_000), default=None)
         if cover is not None:

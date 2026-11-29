@@ -105,6 +105,8 @@ def make_report(manifest, scenario, manifest_blob, input_sha, argv, results, sco
         "coverage": [{"check_id": key, "status": value} for key, value in sorted(coverage.items())],
         "limitations": (["接口模式仅核对证据封套和公共位置形状。"] if scope == "interface"
                         else ["此报告以本次归档的虚拟时间、角色和实际原始证据为限。"]),
+        **({"recovery_enter": results.recovery_enter} if results.recovery_enter is not None else {}),
+        **({"control_release_evidence": results.release_details} if results.release_details else {}),
         **({"long_rounds": results.long_rounds} if results.long_rounds else {}),
     }
 
