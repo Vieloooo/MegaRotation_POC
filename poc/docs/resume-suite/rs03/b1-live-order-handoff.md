@@ -59,7 +59,7 @@
 
 1. **RS06 声明放行范围，RS01 保存外部语义。** 在故障输入中显式授权“对该旧 cursor 的首个
    合法 FIFO 范围只发一次，其余旧工作只处理已释放原件”。用既有受控故障/释放入口绑定该授权，
-   配合 Batcher 重开事件安装范围。不得按 case 名或虚拟时刻修改 signer 资格。该输入是工作
+   在同 tick 撤回旧样本并安装范围。实际服务打开后另行提交重开回执和后续 poll。不得按 case 名或虚拟时刻修改 signer 资格。该输入是工作
    的放行上限和对账义务，公开档案应包含控制输入、绑定游标及作用域变更。
 2. **RS03 把工作义务与普通容量分开。** 在 `LiveDelivery` 下的 `BatchPort` 安装可持久核查的
    drain scope。绑定当时具名 `CurrentCursor` 的身份和写位置、原 G 分支；当前 cursor 的旧
@@ -99,3 +99,78 @@
   保留 b31 h2，同一 nonce 2。这是组件对照。整机另核对及时 [h2,h3] 及零控制，并保留
   已接纳缺 DA 的原位 WAIT 对照。旧多组原件索引为 RS03 `x02-fixture/matrix-summary.json`，
   管线只到迟批收录的旧正式探针为 RS01 `checkpoint-34560b3/verification.json`。
+
+## 已实现的 RS01/RS06 接口
+
+实现候选 `00f0131309776dcc3fc6132640c5eb0da558af12` 在 RS03 工作树，基于已合 main
+`613165af3defd802e46acae84f5d72325d1cd181`。沿用 RS06 已固定 SHA 的 `boundary_plan_ref`，
+其 `old_batch_drain` 条目以 `first_committed_fifo_range` 指定 `reopen_batch_id` 与 `service`。
+服务可为 `batcher` 或 `certifier`。RS01 由封存计划核对恢复故障的 id 和角色，在同 tick 先传原件并撤回旧样本，再提交实际 Running(true) 回执与后续 poll。外部 arm 记录和服务 `opened` 是两个独立事实。
+
+```rust
+let arm_ref = live.arm_old_batch_drain(at, authorization_ref)?;
+// 现有真实 Batch TxIntent → Enqueue → feedback 后交同一原始 release 归档。
+let original = live.observe_old_batch_drain_release(at, release_ref)?;
+```
+
+两处 `FileRef` 按值传递。实际重开失败或未获 `opened` 时，真实子进程握手、批次准备和能力探针均不能提供可签上界或该旧批的释放。`arm_ref` 链接外部计划、具体旧 G 分支、实际 Batcher `CurrentCursor`
+和原接纳。首次正常 poll 至已签时，`old-batch-drain-selected` 归档实际 G 位置与行、原 job、
+nonce、raw 和承诺。释放原件使用 Hub 已有的 `batch_release` 字段与原始同编号 command/RPC。
+此前的无关原件返回 `None`，缺失或无发送 RPC 保持 WAIT，选中原件的冲突字段拒绝。
+若授权在原件已入队后才安装，需要主动重交其原始 release 归档。
+
+下游正常 poll 接口及 `BatchPoll.reserved_terms` 未换格式。RS01 必须照常立即镜像同一 driver。
+h1 对账成功的 poll 正常返回终态。安排一个单次后续事件，使原旧批的持久计划尽快占用真实 nonce；
+在 plan 已持久、Certifier 或材料仍待时也保留该预留。原批真正发送后，账户 nonce 递增，单靠
+lane 的同 nonce 互斥已不足以挡住控制。已绑定的 drain 等同一原件的收据与 `Accepted`，此时
+会继续发 WAIT。普通未安装 scope 的运行沿用原采样和上界。
+
+完成由 `old-batch-drain-closed` 绑定两个服务的具名历史、当前 cursor 和本地终态。共享样本还要
+实际读取与该收据匹配的 DA。每位 signer 要通过自己收到的同块同位置及对应 DA 字节再生成
+`old-batch-drain-reader`，链接原具名 Deliver/Read 和该读者 DA 归档，才收到有限上界。可用 `live.old_batch_drain_armed()` 决定何时
+归档首发及回应实际 DA 交付，重新安排既有采样和投递。若在先前已发布普通能力后才 arm，
+Hub 先同步分送清过能力的具名 view，再让治理重验。若 signer A 的具名材料被扣，B 的原件
+不会替它补足。旧分支在原批完成后拒绝形成下一新工作。对应新分支需实际新 cursor 和配对
+Resume 均通过双方 GFR 守卫。
+
+### b31 夹具首轮原件
+
+`fixture/live-00f0131-r1` 保留到 b31 的失败，未运行 b32。真实退出的 Batcher 原 journal
+仅含 h1 job `0x6072530de0ef68d3e81cc2bb53b07f9bab690371e437bb9bb787d778bed03ec3`，
+对应原交易 `0x09d347fa8fe41215db18007749b3b8a3f0ff24a2c5401c0345fbc5dbae5390ce`。
+它真实于 b6 成功收录，退出进程、原 `active.json` 及 `state.json` 一致保留 nonce 1，
+其 `terminal` 仍为空。`release-h1-real.json` 对上原 Submit 的 hash。预挂 drain 时
+真实子进程仍未重开，归档的 signer b31 观察没有 Batcher ready 或任何有限上界。
+
+首轮 `mirror.rs:494` 错把“不应产生新工作”断言为“不应有任何预留”，并在读到 nonce 1 时
+停止。正确负例应在 offered nonce 2 的 poll 中保留原 h1 的 nonce 1，并核对无新 intent 或
+发送。修正属于夹具，生产代码候选保持 `00f0131`。逐项 SHA 与判断在
+`b1-old-batch-drain/r1-journal-seal.json`。这份 r1 原件的证据层截至 b31。
+
+### r2 命名组件结果
+
+源码 `00f0131309776dcc3fc6132640c5eb0da558af12`，运行 `fixture/live-00f0131-r2`，测试二进制
+SHA-256 `a291463459174e222688f5024c74a3cdfdb91c74ba44156a0a48358a1fac7fe3`。
+使用一条新初始化 Anvil 链、一个唯一 driver、真实 Batcher/Certifier/DA、独立双 D，以及预设
+的已提交 G 输入。复现命令及冻结工具位于 `b1-old-batch-drain/fixture/README.md`。
+
+- 虚拟 63.600000 秒，授权 arm 是 wave 32。wave 41 的实际 poll 仍无 opened，只留原 h1
+  nonce 1，获 offered nonce 2 但无新 intent、无新增预留、无 Batch RPC。具名 b31 只有 WAIT。
+  wave 42 才从原目录接到实际 opened，PID `2271705 → 2271776`，wave 45 结清真实 h1。
+- 暂停 Certifier 时，正常 poll 已将首段旧 `[h2,h3]` 的真实 nonce 2 持久预留，未输出 intent。
+  恢复后同一 nonce、job `ba90ddd684cec4246e45ec9263004bde10362751cb774ccc01ec52c7c5c15f51`
+  于 63.800000 秒经 Submit 484 发出。原交易 `0x6290a5c77aa577290bf8d2d77618ff33c715182ae159392a6c20cd0fd0f1d7a5`
+  只在 b32 `(32,0,0)` 成功接纳一次。b31 已签未发、已发未拿 b32、b32 已到未对账均保持 WAIT。
+  缓存 Ready 缺原 RPC，不能形成释放见证。
+- b32 接纳后双 D 保持 b31 已确定的 h2 `ee6873c9c57960f89561a903e78689d3b16eb38b08b670ebf367a9e75aa1abb0`。
+  65.500000 秒先分别观察 signer0 已有自己的 b32 与 DA、signer1 仍在 b31、signer2 已有 b32
+  但缺本地 DA。只有 signer0 得 h7/through b34。实际逐件投递后，三位各自取得同一值，三份
+  `old-batch-drain-reader` 各绑定自己的 b32 原始读取、DA 交付和选中原件。旧 G 已有 h4 时仍无新旧批。
+
+组件结果止于 b32 的真实批次、清账与逐 signer 能力交付。修正后的正式 B1 签署、b33 控制、
+h81 整窗由 RS01、RS06 和 RS05 的整机验收逐级签收。此运行的无 opened 负例使用真实已退出
+的子进程，实际子进程启动失败的守卫另见 `batch_services::batcher::process::Client::start` 的握手与错误路径。
+
+独立报告为 `b1-old-batch-drain/verifier/independent-live-00f0131-r2.json`。其
+`archive_sha256` 和三个 `named` 项提供原始文件索引。前述正式红项的离线审计重跑逐字节一致，
+见 `b1-live-order-verifier/replayed-sealed-b813a51.json`。
