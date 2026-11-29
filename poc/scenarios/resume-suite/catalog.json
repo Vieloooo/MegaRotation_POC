@@ -260,22 +260,6 @@
       ],
       "check": "已接纳 h2 的 DA 过 b31 仍缺。读者原位 WAIT，匹配承诺的 DA 补齐后正常执行，零控制。"
     },
-    "E2-one-signer": {
-      "scenario": "cases/E2-one-signer.json",
-      "input_status": "PREPARED",
-      "execution": "NOT_RUN",
-      "layer": "end_to_end",
-      "required_adapters": [],
-      "check": "暂停两位治理读者的实际步骤，复查只有一票时零广播。"
-    },
-    "E2-one-offline": {
-      "scenario": "cases/E2-one-offline.json",
-      "input_status": "PREPARED",
-      "execution": "NOT_RUN",
-      "layer": "end_to_end",
-      "required_adapters": [],
-      "check": "另两位有独立合格依据时只发一笔。"
-    },
     "lost-governance-reply": {
       "scenario": "cases/lost-governance-reply.json",
       "input_status": "PREPARED",

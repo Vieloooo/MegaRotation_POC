@@ -264,7 +264,7 @@
       "accepted_pair_helper": "a2a6185bf8cf121e78c57bb4d849fd70729f7526",
       "accepted_boundary_source": "c0edee63a5dcfac8ad9961d404a72d5d59de42da",
       "runtime_accounting": "1848450e12133ccb8786d51970e803edccf2705c",
-      "corpus_cases": 45,
+      "corpus_cases": 43,
       "positioned_input": "7c1697297f55fd64563c21ec58a03a0eb08825d9",
       "directed_binding": "ce854483346d228cca156ffef6cc10efb6bf449b",
       "resource_estimate": ".build/commander-jobs/resume-suite-20261130/rs06/resource-55d95c8/resource-estimate.json",
@@ -339,15 +339,19 @@
   "short_matrix": {
     "review_card": ".build/commander-jobs/resume-suite-20261130/coordinator/b813a51-short-matrix-review-card.json",
     "sha256": "a247b34b43631e5c0354b105f3a7118c8b1f7bcd4ce5a36eccf8f5a77824d301",
-    "following_first_three": 39,
+    "following_first_three": 37,
     "directed_T11_component_arms": 2,
-    "suite_catalog_cases": 45,
+    "suite_catalog_cases": 43,
     "queue_path": ".build/commander-jobs/resume-suite-20261130/rs06/b813a51-short-matrix",
     "queue_handoff": "durable supervisor started; waiting for primary cases and reviewed replacement revision before deploying remaining 39",
-    "e461f90_independent_after_pair": 21,
+    "e461f90_independent_after_pair": 19,
     "b1_order_dependent_on_hold": 18,
     "next_card_sha256": "3a847945f618bd98686f9ee22809cc63b1484a8d1e7d27f18c693314a31f8655",
-    "next_queue": ".build/commander-jobs/resume-suite-20261130/rs06/e461f90-independent-short-matrix"
+    "next_queue": ".build/commander-jobs/resume-suite-20261130/rs06/e461f90-independent-short-matrix",
+    "user_excluded": [
+      "E2-one-signer",
+      "E2-one-offline"
+    ]
   },
   "release_history": [
     {
