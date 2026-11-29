@@ -258,6 +258,83 @@ class CaptureTest(unittest.TestCase):
             with self.assertRaisesRegex(run.InputError, "old-batch drain"):
                 run.old_batch_drain_input(malformed, scenario, profile, "case")
 
+    def test_old_batch_drain_index_requires_same_job_and_named_capability(self):
+        archive = force.Archive(self.root)
+        def fact(name, value):
+            return archive.put(name, name, force.json_bytes(value))
+        authorization = {"kind": "first_committed_fifo_range", "reopen_batch_id": 2, "service": "batcher"}
+        plan = fact("inputs/boundary-plan.json", {"rule": {"kind": "old_batch_drain_only"},
+                                                 "old_batch_drain": authorization})
+        arm_at = {"event_id": 1, "delivered_tick_us": 10}
+        reader_at = {"event_id": 3, "delivered_tick_us": 30}
+        arm = fact("arm.json", {"authorization_ref": plan, "authorization": authorization, "delivery": arm_at})
+        armed = fact("armed.json", {"authorization_ref": plan, "reopen_fault_batch": 2, "service": "batcher",
+                                    "delivery": arm_at, "arm_receipt": arm})
+        tx = fact("raw.json", {})
+        job = fact("job.json", {"case": "fixture"})
+        release = fact("release.json", {"lane": "batch", "tx_hash": "tx", "nonce": 2,
+                                        "raw_tx_ref": tx, "request_or_job_ref": job})
+        selection = fact("selection.json", {"arm_ref": arm, "tx_hash": "tx", "nonce": 2,
+                                             "raw_tx_ref": tx, "job_ref": job})
+        closure = fact("closure.json", {"arm_ref": arm, "release_ref": release, "selection_ref": selection,
+                                        "terminal_ref": fact("terminal.json", {"kind": "accepted"})})
+        proof = fact("rs03/old-batch-drain-reader/fixture.json", {
+            "reader": "signer1", "scope_ref": closure, "pending_bound_ref": fact("pending.json", {}),
+            "l1_source_ref": fact("l1.json", {}), "da_body_ref": fact("da.json", {}),
+        })
+        sample = fact("sample.json", {})
+        delivery = {"reader": "signer1", "sample_ref": sample, "delivery": reader_at,
+                    "evidence": {"pending_jobs_ref": proof, "pending_advance_bound": 3}}
+        delivered = fact("rs03/live-capability-delivery/fixture.json", delivery)
+        def event(seq, kind, at, ref, recipient="batcher"):
+            return force.json_bytes({"seq": seq, "kind": kind, "delivery": at, "raw_ref": ref,
+                                     "recipient": recipient, "outcome": "COMMITTED"})
+        events = archive.put("events", "runtime/events.jsonl", b"".join((
+            event(1, "old_batch_drain_armed", arm_at, armed),
+            event(2, "old_batch_drain_released", {"event_id": 2, "delivered_tick_us": 20}, release),
+            event(3, "service_capability", reader_at, sample, "signer1"),
+        )))
+        faults = fact("runtime/fault-receipts.jsonl", {"batch_id": 2, "status": "committed", "resolved_tick_us": 10})
+        trace = self.root / "runtime/trace.jsonl"
+        def write_trace(source):
+            trace.write_bytes(force.json_bytes({"kind": "ResumeBatchEvidence", "detail": {"raw_ref": source}}))
+        manifest = {"boundary_plan": plan, "events": events, "fault_receipts": faults, "pending": []}
+        bundle.bind_boundary_receipts(self.root, manifest)
+        self.assertFalse(manifest["boundary_receipts_complete"])
+        self.assertIn("named closure and capability delivery", manifest["pending"][0])
+        write_trace(delivered)
+        manifest["pending"] = []
+        bundle.bind_boundary_receipts(self.root, manifest)
+        self.assertTrue(manifest["boundary_receipts_complete"])
+        self.assertEqual(manifest["old_batch_drain_evidence"]["named_deliveries"]["signer1"]["closure_ref"], closure)
+        forged = fact("rs03/live-capability-delivery/changed.json", {**delivery, "reader": "signer0"})
+        write_trace(forged)
+        with self.assertRaisesRegex(run.InputError, "actual named delivery"):
+            bundle.bind_boundary_receipts(self.root, manifest)
+
+    def test_x02_boundary_receipt_alone_does_not_close_original_batch_drain(self):
+        archive = force.Archive(self.root)
+        auth = {"kind": "first_committed_fifo_range", "reopen_batch_id": 2, "service": "batcher"}
+        rule = {"kind": "batcher_restart_boundary", "phase": "included_before_reconcile", "first_height": 2}
+        name = "B1-x02-included-before-reconcile"
+        plan = archive.put("plan", "inputs/boundary-plan.json",
+                           force.json_bytes({"old_batch_drain": auth, "rule": rule}))
+        hit = archive.put("hit", "hit.json", b"test hit")
+        continuation = archive.put("continued", "continuation.json", b"test continuation")
+        archive.put("boundary", bundle.BOUNDARY_RECEIPTS, force.json_bytes({
+            "schema_version": 1, "run_id": "fixture", "case_id": name, "plan": plan, "tick_us": 20,
+            "status": "hit", "reason": "x02_restart_continued", "object": {
+                "phase": rule["phase"], "first_height": 2, "armed_tick_us": 10,
+                "hit_ref": hit, "continuation_ref": continuation,
+            },
+        }))
+        manifest = {"boundary_plan": plan, "run_id": "fixture", "case_id": name, "pending": [],
+                    "end": {"hard_end_us": 100}}
+        bundle.bind_boundary_receipts(self.root, manifest)
+        self.assertFalse(manifest["boundary_receipts_complete"])
+        self.assertEqual(manifest["boundary_receipt_count"], 1)
+        self.assertTrue(any("native old-batch drain missing" in note for note in manifest["pending"]))
+
     def test_typed_boundary_digest_and_e2_stop_only_change(self):
         for case, expected in (("E2", None), ("B1-recovery-b61", 61)):
             root = self.root / case
@@ -309,7 +386,9 @@ class CaptureTest(unittest.TestCase):
                        "object": {**object_ref, "actual_next_block": 61}}
             journal.write_bytes(force.json_bytes(hit) + force.json_bytes(release))
             bundle.bind_boundary_receipts(root, manifest)
-            self.assertTrue(manifest["boundary_receipts_complete"])
+            self.assertTrue(manifest["boundary_selector_complete"])
+            self.assertFalse(manifest["old_batch_drain_complete"])
+            self.assertFalse(manifest["boundary_receipts_complete"])
             receipt["plan"] = {**plan, "sha256": "c" * 64}
             journal.write_bytes(force.json_bytes(receipt))
             with self.assertRaisesRegex(ValueError, "receipt binding"):

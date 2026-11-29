@@ -233,11 +233,116 @@ def bind_partial_inputs(root, manifest, capture):
         manifest["fault_timing"] = bind_fault_timing(root, manifest)
 
 
+def bind_old_batch_drain(root, manifest, plan, authorization):
+    evidence = {"authorization": plan, "named_deliveries": {}}
+    manifest["old_batch_drain_evidence"] = evidence
+    samples = set()
+    event_ref = manifest.get("events")
+    if event_ref:
+        for _, _, row in event_rows(checked_ref(root, event_ref), allow_open_tail=True):
+            if row["outcome"] != "COMMITTED":
+                continue
+            kind = row["kind"]
+            if kind == "service_capability" and row["raw_ref"]:
+                samples.add((row["delivery"]["event_id"], row["recipient"], row["raw_ref"]["sha256"]))
+            elif kind == "old_batch_drain_armed":
+                raw = decode(checked_ref(root, row["raw_ref"]).read_bytes())
+                if ("arm" in evidence or raw["authorization_ref"] != plan
+                        or raw["reopen_fault_batch"] != authorization["reopen_batch_id"]
+                        or raw["service"] != authorization["service"] or raw["delivery"] != row["delivery"]):
+                    raise InputError("native old-batch drain arm differs from the bound restore")
+                arm = decode(checked_ref(root, raw["arm_receipt"]).read_bytes())
+                if (arm["authorization_ref"] != plan or arm["authorization"] != authorization
+                        or arm["delivery"] != row["delivery"]):
+                    raise InputError("native old-batch drain receipt differs from the authorization")
+                evidence["arm"] = {"seq": row["seq"], "delivery": row["delivery"], "event_ref": row["raw_ref"],
+                                   "receipt_ref": raw["arm_receipt"]}
+            elif kind == "old_batch_drain_released":
+                if "arm" not in evidence or "release" in evidence:
+                    raise InputError("native old-batch drain release lacks a unique preceding arm")
+                release = decode(checked_ref(root, row["raw_ref"]).read_bytes())
+                if release["lane"] != "batch":
+                    raise InputError("native old-batch drain release is not the original batch lane")
+                for key in ("raw_tx_ref", "request_or_job_ref"):
+                    checked_ref(root, release[key])
+                evidence["release"] = {"seq": row["seq"], "delivery": row["delivery"], "event_ref": row["raw_ref"]}
+
+    missing = [field for field in ("arm", "release") if field not in evidence]
+    receipts = manifest.get("fault_receipts")
+    if "arm" in evidence and receipts:
+        tick = evidence["arm"]["delivery"]["delivered_tick_us"]
+        for line, _, row in event_rows(checked_ref(root, receipts), allow_open_tail=True):
+            if (row["batch_id"] == authorization["reopen_batch_id"] and row["status"] == "committed"
+                    and row["resolved_tick_us"] == tick):
+                evidence["restore"] = {"original": receipts, "line": line}
+                break
+    if "restore" not in evidence:
+        missing.append("committed restore fault")
+    trace = archive_path(root, "runtime/trace.jsonl")
+    if not missing and trace.is_file():
+        index_old_batch_drain_deliveries(root, trace, evidence, samples, release)
+    if not evidence["named_deliveries"]:
+        missing.append("named closure and capability delivery")
+    if missing:
+        manifest["pending"].append("native old-batch drain missing " + ", ".join(missing))
+    return not missing
+
+
+def index_old_batch_drain_deliveries(root, trace, evidence, samples, release):
+    for line, _, row in event_rows(trace, allow_open_tail=True):
+        if row["kind"] != "ResumeBatchEvidence":
+            continue
+        raw = row["detail"].get("raw_ref") or {}
+        if not raw.get("path", "").startswith("rs03/live-capability-delivery/"):
+            continue
+        delivery = decode(checked_ref(root, raw).read_bytes())
+        reader = delivery["reader"]
+        jobs = delivery["evidence"].get("pending_jobs_ref") or {}
+        if not jobs.get("path", "").startswith("rs03/old-batch-drain-reader/"):
+            continue
+        if (reader not in ("signer0", "signer1", "signer2")
+                or (delivery["delivery"]["event_id"], reader, delivery["sample_ref"]["sha256"]) not in samples
+                or delivery["evidence"]["pending_advance_bound"] is None):
+            raise InputError("old-batch drain capability lacks its actual named delivery")
+        proof = decode(checked_ref(root, jobs).read_bytes())
+        scope_ref = proof["scope_ref"]
+        scope = decode(checked_ref(root, scope_ref).read_bytes())
+        if (proof["reader"] != reader or scope["arm_ref"] != evidence["arm"]["receipt_ref"]
+                or scope["release_ref"] != evidence["release"]["event_ref"]):
+            raise InputError("old-batch drain closure differs from the original arm or release")
+        selection = decode(checked_ref(root, scope["selection_ref"]).read_bytes())
+        if (selection["tx_hash"] != release["tx_hash"] or selection["nonce"] != release["nonce"]
+                or selection["raw_tx_ref"] != release["raw_tx_ref"]
+                or selection["job_ref"] != release["request_or_job_ref"]
+                or selection["arm_ref"] != evidence["arm"]["receipt_ref"]):
+            raise InputError("old-batch drain closure changed the selected original job or transaction")
+        checked_ref(root, scope["terminal_ref"])
+        for key in ("pending_bound_ref", "l1_source_ref", "da_body_ref"):
+            checked_ref(root, proof[key])
+        evidence["named_deliveries"].setdefault(reader, {
+            "trace_line": line, "delivery_ref": raw, "reader_evidence_ref": jobs, "closure_ref": scope_ref,
+            "selection_ref": scope["selection_ref"], "terminal_ref": scope["terminal_ref"],
+        })
+    if evidence["named_deliveries"]:
+        evidence["trace"] = file_ref(root, "runtime/trace.jsonl")
+
+
 def bind_boundary_receipts(root, manifest):
     plan = manifest.get("boundary_plan")
     if plan is None:
         return
-    rule = decode(checked_ref(root, plan).read_bytes())["rule"]
+    document = decode(checked_ref(root, plan).read_bytes())
+    rule = document["rule"]
+    drain_complete = True
+    authorization = document.get("old_batch_drain")
+    if authorization is not None:
+        drain_complete = bind_old_batch_drain(root, manifest, plan, authorization)
+        manifest["old_batch_drain_complete"] = drain_complete
+    if rule["kind"] == "old_batch_drain_only":
+        if authorization is None:
+            raise InputError("drain-only boundary plan lacks its authorization")
+        manifest["boundary_receipts_complete"] = drain_complete
+        return
     journal = archive_path(root, BOUNDARY_RECEIPTS)
     if not journal.is_file():
         manifest["pending"].append("native boundary selection receipts")
@@ -351,10 +456,11 @@ def bind_boundary_receipts(root, manifest):
                              and delivery_position(expected[0]) < delivery_position(reopened[0]))
     if rule.get("reconcile") is not None:
         complete_rule = complete_rule and reconcile_complete(reconcile, rule["reconcile"])
-    manifest["boundary_receipts_complete"] = (
-        tail is None and not missed and complete_rule and held == released
-    )
-    if not manifest["boundary_receipts_complete"]:
+    selector_complete = tail is None and not missed and complete_rule and held == released
+    if authorization is not None:
+        manifest["boundary_selector_complete"] = selector_complete
+    manifest["boundary_receipts_complete"] = selector_complete and drain_complete
+    if not selector_complete:
         manifest["pending"].append("boundary selection missed, did not release all original objects, or lacks coverage")
 
 
