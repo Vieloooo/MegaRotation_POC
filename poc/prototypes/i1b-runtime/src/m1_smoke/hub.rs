@@ -35,7 +35,7 @@ use super::{
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, LONG_INSTALL_FRAME, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
-        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
+        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1EnqueueStatus, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
@@ -195,6 +195,7 @@ struct Worker {
     next_config: Option<Arc<Resolved>>,
     launched: bool,
     pending_prepare: Option<(ActionIntent, Install)>,
+    join_not_before: BTreeMap<Cid, u64>,
     local_ready: bool,
     last_manager_time_us: u64,
     route_clock: Option<RouteClock>,
@@ -206,6 +207,15 @@ struct Worker {
     last_work: Option<p::Work>,
     regional: Regional,
     local_stop_ack: Option<p::Ack>,
+}
+
+fn join_dispatchable(bounds: &BTreeMap<Cid, u64>, action: &ActionKind, tick: u64) -> bool {
+    let cid = match action {
+        ActionKind::Create { descriptor, .. } => Some(descriptor.cid),
+        ActionKind::Prepare { cid, .. } | ActionKind::Enter { cid, .. } => Some(*cid),
+        _ => None,
+    };
+    cid.and_then(|cid| bounds.get(&cid)).is_none_or(|not_before| tick >= *not_before)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -492,6 +502,7 @@ enum Event {
     ResumeProbeReply(super::force_suite::types::ProbeRequest),
     ResumeProbeClose(u64, RegionId),
     ResumeGovPoll,
+    ResumeHistoricalCut(PendingHistoricalCut),
     ResumeCapability(ResumeReader,u64,Arc<super::resume_suite::downstream::live::capability::CapabilitySample>),
     ResumeAnchorWork(ResumeReader, RegionId, u64, Pid, super::resume_suite::live_governance::anchor_path::Request),
     ResumeAnchorCommit(ResumeReader, RegionId, u64,
@@ -556,6 +567,14 @@ enum Event {
 
 const RESUME_SIGNERS: [ResumeReader; 3] = [ResumeReader::Signer0, ResumeReader::Signer1, ResumeReader::Signer2];
 
+fn cut_recipient(reader: ResumeReader) -> ResumeReader {
+    match reader {
+        ResumeReader::DA => ResumeReader::GfrA,
+        ResumeReader::DB => ResumeReader::GfrB,
+        other => other,
+    }
+}
+
 fn resume_capture_reader(reader: ResumeReader) -> &'static str {
     match reader {
         ResumeReader::GfrA => "gfr_a",
@@ -595,6 +614,14 @@ struct CapabilityAttempt {
     retry_at: Option<u64>,
 }
 
+struct ReleasedGovernanceTx {
+    action: L1Enqueue,
+    release_ref: ResumeFileRef,
+    command_id: u64,
+    status: L1EnqueueStatus,
+    last_reconcile_tick: Option<u64>,
+}
+
 struct LiveResume<'a> {
     governance: LiveGovernance<'a>,
     readers: BTreeMap<ResumeReader, SignerReplay>,
@@ -602,12 +629,29 @@ struct LiveResume<'a> {
     polls: BTreeSet<u64>,
     anchor_members: BTreeMap<RegionId, (u64, Pid)>,
     anchor_requests: BTreeMap<(ResumeReader, RegionId), (u64, u64, Hash32, u64)>,
-    transaction: Option<(Hash32, u64)>,
+    transaction: Option<ReleasedGovernanceTx>,
     applied_target: Option<u64>,
     completed_recovery: Option<u64>,
     capability_sample: Option<CapabilityAttempt>,
     capability_revision: u64,
-    pending_cuts: Vec<super::resume_suite::api::HistoricalCut>,
+    pending_cuts: Vec<PendingHistoricalCut>,
+    cut_witnesses: BTreeMap<(ResumeReader, L1Position), CutWitness>,
+}
+
+struct PendingHistoricalCut {
+    cut: super::resume_suite::api::HistoricalCut,
+    produced: ResumeDelivery,
+    delivered: Option<ResumeDelivery>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct CutWitness {
+    source_reader: ResumeReader,
+    cut_ref: ResumeFileRef,
+    receipt_ref: ResumeFileRef,
+    produced: ResumeDelivery,
+    delivered: ResumeDelivery,
+    verified: ResumeDelivery,
 }
 
 struct Hub<'a> {
@@ -720,7 +764,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
             }))).collect::<M1Result<_>>()?;
         capture = Some(RuntimeCapture::open(attempt, &run.input.scenario.run_id, &run.input.profile, &run.genesis_ref)?);
         Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
-            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new() })
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new() })
     } else { None };
     let mut hub = Hub {
         trace: File::options()
@@ -979,6 +1023,7 @@ impl Hub<'_> {
                 next_config: None,
                 launched: false,
                 pending_prepare: None,
+                join_not_before: BTreeMap::new(),
                 local_ready: false,
                 last_manager_time_us: 0,
                 route_clock: None,
@@ -1192,11 +1237,14 @@ impl Hub<'_> {
                 .manager
                 .dispatchable(worker.last_manager_time_us)
                 .into_iter()
-                .find(|intent| match intent.kind {
-                    ActionKind::Prepare { .. } => worker.pending_prepare.is_none()
-                        && (!multi_cid || worker.next_config.is_none() || worker.terminal),
-                    ActionKind::Publish { .. } => false,
-                    _ => true,
+                .find(|intent| {
+                    join_dispatchable(&worker.join_not_before, &intent.kind, self.now.tick)
+                        && match intent.kind {
+                            ActionKind::Prepare { .. } => worker.pending_prepare.is_none()
+                                && (!multi_cid || worker.next_config.is_none() || worker.terminal),
+                            ActionKind::Publish { .. } => false,
+                            _ => true,
+                        }
                 })
                 .cloned();
             let Some(intent) = intent else {
@@ -1238,6 +1286,7 @@ impl Hub<'_> {
                     )?;
                 }
                 ActionKind::Prepare { cid, .. } => {
+                    let join_not_before_us = self.workers[node as usize].join_not_before.get(&cid).copied();
                     let descriptor = self.workers[node as usize]
                         .manager
                         .view()
@@ -1272,7 +1321,7 @@ impl Hub<'_> {
                         Some(node),
                         json!({
                             "action": action_id(id), "cid": cid, "anchor": install.execution.anchor,
-                            "state_root": install.execution.state.root()?,
+                            "state_root": install.execution.state.root()?, "join_not_before_us": join_not_before_us,
                         }),
                     )?;
                     self.workers[node as usize].pending_prepare = Some((intent, install));
@@ -1290,6 +1339,7 @@ impl Hub<'_> {
                 ActionKind::Enter {
                     cid, instance_ref, ..
                 } => {
+                    let join_not_before_us = self.workers[node as usize].join_not_before.get(&cid).copied();
                     let start = self.cfg(node)?.start();
                     let ack = self.grant(node, input::Kind::Start(start)).await?;
                     require_lifecycle(&ack, cid, "started")?;
@@ -1300,6 +1350,7 @@ impl Hub<'_> {
                         json!({
                             "cid": cid, "action": action_id(id), "local_time_us": entry_time_us,
                             "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
+                            "join_not_before_us": join_not_before_us,
                         }),
                     )?;
                     self.manager_receipt(
@@ -1671,6 +1722,9 @@ impl Hub<'_> {
         ack: &p::Ack,
     ) -> M1Result<()> {
         let prepared = prepared_from_ack(self.workers[node as usize].pid, &pending, &install, ack)?;
+        let join_not_before_us = self.workers[node as usize].join_not_before.get(&prepared.cid).copied();
+        check(join_not_before_us.is_none_or(|tick| self.now.tick >= tick),
+            "native preparation completed before the session join bound")?;
         self.log(
             "Ready",
             Some(node),
@@ -1678,6 +1732,7 @@ impl Hub<'_> {
                 "cid": prepared.cid, "action": action_id(pending.id), "anchor": prepared.anchor,
                 "state_root": install.execution.state.root()?, "execution_ref": prepared.execution_ref,
                 "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
+                "join_not_before_us": join_not_before_us,
             }),
         )?;
         self.commit_manager(node, ManagerInput::PreparationCompleted(prepared.clone()))?;
@@ -2172,12 +2227,29 @@ impl Hub<'_> {
     }
 
     fn apply_manager_records(&mut self, node: u32, records: &[(u64, RecordDelivery)]) -> M1Result<()> {
+        let controlled_resume = self.upstream.is_some();
+        let region = self.workers[node as usize].pid.region();
+        let delay = 1_000 + u64::from(node % 5) * STARTUP_SKEW_US;
+        let mut new_bound = None;
         let mut assigned = false;
         for (sequence, delivery) in records {
-            assigned |= delivery.record().events.iter().any(|event| {
-                matches!(&event.body, LifecycleBody::SessionAssigned { descriptor }
-                    if descriptor.plan.region == self.workers[node as usize].pid.region())
-            });
+            for event in &delivery.record().events {
+                if let LifecycleBody::SessionAssigned { descriptor } = &event.body
+                    && descriptor.plan.region == region {
+                    assigned = true;
+                    if controlled_resume {
+                        let worker = &mut self.workers[node as usize];
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            worker.join_not_before.entry(descriptor.cid)
+                        {
+                            let not_before = self.now.tick.checked_add(delay)
+                                .ok_or_else(|| problem("session join tick overflow"))?;
+                            entry.insert(not_before);
+                            new_bound = Some(not_before);
+                        }
+                    }
+                }
+            }
             let verified = VerifiedReplayInput {
                 source: self.source, seq: *sequence, record: delivery.record().clone(),
                 validation_ref: delivery.id(),
@@ -2189,7 +2261,12 @@ impl Hub<'_> {
             };
             self.commit_manager(node, input)?;
         }
-        let delay = if assigned { 1_000 + u64::from(node % 5) * STARTUP_SKEW_US } else { 0 };
+        if let Some(not_before) = new_bound {
+            self.schedule(not_before, Event::Actions(node))?;
+        }
+        // Other due work may run immediately. The per-cid bound also covers
+        // wakeups from unrelated records, clock readiness and native receipts.
+        let delay = if assigned && !controlled_resume { delay } else { 0 };
         self.schedule(self.now.tick + delay, Event::Actions(node))
     }
 
@@ -2589,33 +2666,61 @@ impl Hub<'_> {
             InputRef::Expire(height) => json!({"kind":"expire","height":height}),
             InputRef::SessionEnd(session) => json!({"kind":"session_end","session":session}),
         };
-        let mut physical = None;
-        let effects = row.effects.iter().map(|effect| match effect {
-            ReplayEffect::Append { first,last,source:GlobalSource::Regional(key) } => {
-                if let Some(complete) = state.publications.results.get(key).and_then(|entry|entry.q_avail) {
-                    physical = Some(json!({"physical_hash":key.block_hash,"cid":key.cid,"first_complete_q":complete,
-                        "first_height":first,"last_height":last}));
+        let mut outcome = None;
+        let mut kind = if row.position.kind == ReplayKind::Expire { "g_expire" } else { "g_commit" };
+        let effects = row.effects.iter().map(|effect| -> M1Result<Value> {
+            Ok(match effect {
+                ReplayEffect::Append { first,last,source:GlobalSource::Regional(key) } => {
+                    let complete = state.publications.results.get(key).and_then(|entry|entry.q_avail)
+                        .ok_or_else(||problem("committed regional append lacks its first complete position"))?;
+                    let offset = last.checked_sub(state.genesis.anchor.block.height)
+                        .and_then(|index|index.checked_sub(1)).ok_or_else(||problem("invalid G append height"))?;
+                    let entry = state.entries.get(usize::try_from(offset)?)
+                        .ok_or_else(||problem("G append outcome has no exact committed row"))?;
+                    check(entry.position == row.position && entry.source == GlobalSource::Regional(*key)
+                        && entry.block.physical_digest == Some(key.block_hash)
+                        && entry.block.state.metadata.height == *last,
+                        "G append outcome differs from the selected physical row")?;
+                    kind = "g_append";
+                    outcome = Some(json!({
+                        "physical_hash":key.block_hash,"cid":key.cid,"first_complete_q":complete,
+                        "first_height":first,"last_height":last,"height":last,
+                        "origin":entry.block.state.metadata.origin,"native_hash":entry.block.native_hash,
+                        "post_state_root":entry.block.state.root()?,
+                    }));
+                    json!({"kind":"append","first_height":first,"last_height":last,"cid":key.cid,
+                        "physical_hash":key.block_hash})
                 }
-                json!({"kind":"append","first_height":first,"last_height":last,"cid":key.cid,"physical_hash":key.block_hash})
-            }
-            ReplayEffect::Append { first,last,source:GlobalSource::Derived{resume_position,height} } =>
-                json!({"kind":"append","first_height":first,"last_height":last,"resume_position":resume_position,"height":height}),
-            ReplayEffect::Reset { resume_position,target_height,cut_digest } =>
-                json!({"kind":"reset","resume_position":resume_position,"target_height":target_height,"cut_digest":cut_digest}),
-            ReplayEffect::Duty { .. } => json!({"kind":"duty"}),
-        }).collect::<Vec<_>>();
+                ReplayEffect::Append { first,last,source:GlobalSource::Derived{resume_position,height} } =>
+                    json!({"kind":"append","first_height":first,"last_height":last,"resume_position":resume_position,"height":height}),
+                ReplayEffect::Reset { resume_position,target_height,cut_digest } => {
+                    let witness=self.live.as_ref().and_then(|live|live.cut_witnesses.get(&(reader,*resume_position)))
+                        .ok_or_else(||problem("GFR applied before recording its named cut evidence"))?;
+                    let basis=record.resume_material()
+                        .ok_or_else(||problem("RESUME record lacks its actual anchor"))?;
+                    check(basis.position==*resume_position && basis.target.anchor.block.height==*target_height,
+                        "captured anchor does not correspond to committed replacement")?;
+                    kind = "g_replace";
+                    outcome = Some(json!({
+                        "l1_position":resume_position,"target_height":target_height,"cut_digest":cut_digest,
+                        "cut":witness,"native_hash":basis.target.native_hash,
+                        "post_state_root":basis.target.state.root()?,
+                    }));
+                    json!({"kind":"reset","resume_position":resume_position,"target_height":target_height,
+                        "cut_digest":cut_digest,"cut_ref":witness.cut_ref})
+                }
+                ReplayEffect::Duty { .. } => json!({"kind":"duty"}),
+            })
+        }).collect::<M1Result<Vec<_>>>()?;
         let reference = self.resume_raw(&json!({"reader":reader,
             "position":poc_types::hex(&checked(poc_viewer_gfr::encode_position(&row.position))?),
             "record_id":record.id(),"event_ids":record.event_ids(),"branch_before":before_branch,
             "branch_after":state.branch,"events":row.events,"input":input,"effects":effects}))?;
         let at = self.resume_delivery()?;
-        let kind = match row.position.kind {
-            ReplayKind::Resume => "g_replace",
-            ReplayKind::Expire => "g_expire",
-            _ if physical.is_some() => "g_append",
-            _ => "g_commit",
-        };
-        let outcome = physical.as_ref().map(|value|self.resume_raw(value)).transpose()?;
+        if kind=="g_replace" && let Some(value)=&mut outcome {
+            value["applied"]=json!(at);
+        }
+        let outcome = outcome.as_ref().map(|value|self.resume_raw(value)).transpose()?;
         self.capture_resume_outcome(at, "gfr", resume_capture_reader(reader), kind,
             reference.clone(), Some(&row.position), None,outcome)?;
         Ok(reference)
@@ -2659,28 +2764,50 @@ impl Hub<'_> {
         }
     }
 
+    fn resume_deliver_cut(&mut self, mut pending: PendingHistoricalCut) -> M1Result<()> {
+        let mut at = self.resume_delivery()?;
+        at.produced_tick_us = pending.produced.produced_tick_us;
+        pending.delivered = Some(at);
+        let reader = cut_recipient(pending.cut.reader);
+        self.capture_resume_event(at, resume_capture_reader(pending.cut.reader), resume_capture_reader(reader),
+            "g_cut_delivery", pending.cut.cut_ref.clone(), None, None)?;
+        self.live.as_mut().expect("live").pending_cuts.push(pending);
+        self.resume_apply_cuts()
+    }
+
     fn resume_apply_cuts(&mut self) -> M1Result<()> {
         let Some(live) = &mut self.live else { return Ok(()); };
         let pending = std::mem::take(&mut live.pending_cuts);
         let mut matched = BTreeSet::new();
-        for mut cut in pending {
-            let reader = match cut.reader {
-                ResumeReader::DA => ResumeReader::GfrA, ResumeReader::DB => ResumeReader::GfrB,
-                reader => reader,
-            };
-            cut.reader = reader;
+        for pending in pending {
+            let source_reader=pending.cut.reader;
+            let reader=cut_recipient(source_reader);
+            let mut bound=pending.cut.clone();
+            bound.reader=reader;
             let archive = self.root.parent().ok_or_else(|| problem("missing attempt root"))?;
-            let bytes = super::force_suite::config::reference_bytes(archive, &cut.cut_ref)?;
-            let receipt: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(archive, &cut.pair.receipt_ref)?)?;
+            let bytes = super::force_suite::config::reference_bytes(archive, &bound.cut_ref)?;
+            let receipt: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(archive, &bound.pair.receipt_ref)?)?;
             let ready = match reader {
-                ResumeReader::GfrA => self.public.attach_resume_cut(&cut, bytes, &receipt)?,
+                ResumeReader::GfrA => self.public.attach_resume_cut(&bound, bytes, &receipt)?,
                 ResumeReader::Certifier => self.upstream.as_mut().expect("resume").delivery.as_mut()
-                    .expect("batch relay").certifier_gfr.attach_resume_cut(reader,&cut,bytes,&receipt,&self.public.inputs)?,
+                    .expect("batch relay").certifier_gfr.attach_resume_cut(reader,&bound,bytes,&receipt,&self.public.inputs)?,
                 _ => self.live.as_mut().expect("live").readers.get_mut(&reader).expect("named reader")
-                    .public.attach_resume_cut(reader,&cut,bytes,&receipt,&self.public.inputs)?,
+                    .public.attach_resume_cut(reader,&bound,bytes,&receipt,&self.public.inputs)?,
             };
-            if ready { matched.insert(reader); }
-            else { self.live.as_mut().expect("live").pending_cuts.push(cut); }
+            if ready {
+                let key=(reader,bound.pair.resume_recorded);
+                let verified=self.resume_delivery()?;
+                let evidence=CutWitness { source_reader, cut_ref:bound.cut_ref,receipt_ref:bound.pair.receipt_ref,
+                    produced:pending.produced, delivered:pending.delivered.expect("cut scheduled for actual delivery"),verified };
+                let witnesses=&mut self.live.as_mut().expect("live").cut_witnesses;
+                if let Some(old)=witnesses.get(&key) {
+                    check(old.cut_ref==evidence.cut_ref && old.receipt_ref==evidence.receipt_ref,
+                        "conflicting named cut witness")?;
+                } else {
+                    witnesses.insert(key,evidence);
+                }
+                matched.insert(reader);
+            } else { self.live.as_mut().expect("live").pending_cuts.push(pending); }
         }
         for reader in matched {
             match reader {
@@ -2936,32 +3063,93 @@ impl Hub<'_> {
                 }
                 GovernanceOutput::WakeAt(tick) => self.resume_schedule_gov_poll(tick)?,
                 GovernanceOutput::Probe(request) => self.schedule(self.now.tick + 10_000, Event::ResumeProbeReply(request))?,
-                GovernanceOutput::Submit(intent) | GovernanceOutput::Reconcile(intent) => {
-                    let at = self.resume_delivery()?;
-                    check(intent.lane == L1Lane::Governance, "unexpected governance lane")?;
-                    let ack = self.resume_raw(&json!({"tx_hash":intent.tx_hash,"raw_tx_ref":intent.raw_tx_ref,
-                        "request_or_job_ref":intent.request_or_job_ref,"nonce":intent.nonce,"delivery":at}))?;
-                    let run = self.upstream.as_mut().expect("resume");
-                    let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
-                    let receipt = run.l1.enqueue(root,self.now.tick,L1Enqueue {
-                        lane:intent.lane,action_id:intent.action_id,raw_tx_ref:intent.raw_tx_ref,
-                        tx_hash:intent.tx_hash,nonce:intent.nonce,request_or_job_ref:intent.request_or_job_ref,
-                        release_seq:at.event_id,
-                    },false)?;
-                    let live = self.live.as_mut().expect("live");
-                    live.transaction = Some((receipt.tx_hash,intent.nonce));
-                    let confirmed = live.governance.enqueue_receipt(at,receipt,&run.l1)?;
-                    self.capture_resume_event(at,"committee","anvil","control_release",ack.clone(),None,Some(ack))?;
-                    self.resume_governance_outputs(confirmed)?;
-                }
+                GovernanceOutput::Submit(intent) => self.resume_governance_release(intent)?,
+                GovernanceOutput::Reconcile(intent) => self.resume_governance_reconcile(intent)?,
             }
+        }
+        Ok(())
+    }
+
+    fn resume_governance_release(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        check(intent.lane == L1Lane::Governance, "unexpected governance lane")?;
+        if self.live.as_ref().and_then(|live| live.transaction.as_ref())
+            .is_some_and(|release| release.action.tx_hash == intent.tx_hash) {
+            return self.resume_governance_reconcile(intent);
+        }
+        let at = self.resume_delivery()?;
+        let run = self.upstream.as_mut().expect("resume");
+        let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+        let action = L1Enqueue {
+            lane: intent.lane, action_id: intent.action_id, raw_tx_ref: intent.raw_tx_ref,
+            tx_hash: intent.tx_hash, nonce: intent.nonce, request_or_job_ref: intent.request_or_job_ref,
+            release_seq: at.event_id,
+        };
+        check(!run.l1.was_queued(action.tx_hash), "control transaction already has an original release")?;
+        let receipt = run.l1.enqueue(root, self.now.tick, action.clone(), false)?;
+        let driver = run.l1.control_submit_receipt(root, &action)?;
+        let release_ref = self.resume_raw(&json!({
+            "tx_hash": action.tx_hash, "raw_tx_ref": action.raw_tx_ref, "nonce": action.nonce,
+            "request_or_job_ref": action.request_or_job_ref, "action_id": action.action_id,
+            "release_seq": action.release_seq, "delivery": at, "driver": driver,
+        }))?;
+        self.capture_resume_event(at, "committee", "anvil", "control_release",
+            release_ref.clone(), None, Some(driver.command_reply_ref.clone()))?;
+        let live = self.live.as_mut().expect("live");
+        live.transaction = Some(ReleasedGovernanceTx {
+            action, release_ref, command_id: driver.command_id, status: receipt.status,
+            last_reconcile_tick: None,
+        });
+        let confirmed = live.governance.enqueue_receipt(at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
+        self.resume_governance_outputs(confirmed)
+    }
+
+    fn resume_governance_reconcile(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        let release = self.live.as_mut().expect("live").transaction.as_mut()
+            .ok_or_else(|| problem("governance reconciliation has no original driver release"))?;
+        let action = &release.action;
+        check(action.lane == intent.lane && action.action_id == intent.action_id
+            && action.raw_tx_ref == intent.raw_tx_ref && action.tx_hash == intent.tx_hash
+            && action.nonce == intent.nonce && action.request_or_job_ref == intent.request_or_job_ref,
+            "governance reconciliation changed the original control release")?;
+        let tick = self.now.tick;
+        let first = release.last_reconcile_tick.is_none();
+        if release.last_reconcile_tick == Some(tick) || (!first && release.status != L1EnqueueStatus::Unknown) {
+            return Ok(());
+        }
+        release.last_reconcile_tick = Some(tick);
+        let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+        let l1 = &mut self.upstream.as_mut().expect("resume").l1;
+        let Some(reconciled) = l1.reconcile_control(root, action, tick, first)? else {
+            return Ok(());
+        };
+        let receipt = reconciled.queue_receipt.clone();
+        let previous_status = release.status;
+        release.status = receipt.status;
+        let release_ref = release.release_ref.clone();
+        let release_seq = action.release_seq;
+        let command_id = release.command_id;
+        let at = self.resume_delivery()?;
+        let raw = self.resume_raw(&json!({
+            "tx_hash": batch_services::crypto::hex(intent.tx_hash.as_bytes()),
+            "nonce": intent.nonce, "raw_tx_ref": intent.raw_tx_ref,
+            "release_ref": release_ref, "release_seq": release_seq, "command_id": command_id,
+            "previous_status": previous_status, "driver": reconciled, "delivery": at,
+        }))?;
+        self.capture_resume_event(at, "anvil", "committee", "l1_reconcile", raw, None,
+            Some(reconciled.driver_observation_ref))?;
+        if receipt.status != previous_status {
+            let outputs = self.live.as_mut().expect("live").governance.enqueue_receipt(
+                at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
+            self.resume_governance_outputs(outputs)?;
         }
         Ok(())
     }
 
     fn resume_governance_transaction(&mut self, block: &Value, finalized: Option<&batch_services::accepted_view::FinalizedBlock>)
         -> M1Result<()> {
-        let Some((hash, nonce)) = self.live.as_ref().and_then(|live| live.transaction) else { return Ok(()); };
+        let Some(action) = self.live.as_ref().and_then(|live| live.transaction.as_ref()).map(|release| &release.action)
+            else { return Ok(()); };
+        let (hash, nonce) = (action.tx_hash, action.nonce);
         let transaction_hash = batch_services::crypto::hex(hash.as_bytes());
         let Some((index,receipt)) = block["receipts"].as_array().into_iter().flatten().enumerate()
             .find(|(_,row)|row["transactionHash"] == transaction_hash) else { return Ok(()); };
@@ -2995,6 +3183,30 @@ impl Hub<'_> {
     fn capture_resume_event(&mut self, at:ResumeDelivery, producer:&str, recipient:&str, kind:&str,
         raw_ref:ResumeFileRef, position:Option<&ReplayPosition>, committed_ack_ref:Option<ResumeFileRef>) -> M1Result<()> {
         self.capture_resume_outcome(at,producer,recipient,kind,raw_ref,position,committed_ack_ref,None)
+    }
+
+    fn capture_resume_reader_wait(&mut self, wait: &super::resume_suite::api::Wait) -> M1Result<()> {
+        if self.capture.is_none() { return Ok(()); }
+        let run=self.upstream.as_ref().expect("RESUME runtime");
+        let run_id=run.input.scenario.run_id.clone();
+        let view=run.delivery.as_ref().and_then(|relay|relay.live.view(wait.reader));
+        let l1_prefix=view.as_ref().and_then(|view|view.verified_l1.as_ref())
+            .map(|tip|tip.prefix_ref.clone());
+        let snapshot=view.and_then(|view|view.d.map(|tip|tip.prefix_ref));
+        let at=self.resume_delivery()?;
+        let raw=self.resume_raw(&json!({"reader":wait.reader,"delivery":at,
+            "l1_position":wait.l1_position,"next_gfr_position":wait.next_gfr_position,
+            "missing":wait.missing,"verified_l1_prefix":l1_prefix,"snapshot_ref":snapshot}))?;
+        let position=wait.next_gfr_position.as_ref();
+        self.capture.as_mut().expect("RESUME capture").record(EventRecord {
+            schema_version:1,run_id,seq:0,producer:"derivation".into(),
+            recipient:resume_capture_reader(wait.reader).into(),
+            kind:if DELIVERY_READERS.contains(&wait.reader) {"d_wait"} else {"delivery_wait"}.into(),
+            delivery:at,tie_rank:poc_types::hex(&self.now.tie),public_key_us:position.map(|p|p.key_us),
+            replay_position:position.map(poc_viewer_gfr::encode_position).transpose()?.map(|b|poc_types::hex(&b)),
+            l1_position:wait.l1_position,local_clock:None,raw_ref:raw,committed_ack_ref:None,
+            outcome:TraceOutcome::Wait,outcome_ref:snapshot,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3326,6 +3538,7 @@ impl Hub<'_> {
         for request in report.da_requests {
             self.schedule(self.now.tick, Event::ResumeDa(request))?;
         }
+        self.resume_apply_cuts()?;
         if reader == Some(ResumeReader::Certifier) { self.resume_certifier_replay()?; }
         Ok(())
     }
@@ -3375,13 +3588,20 @@ impl Hub<'_> {
                 DownstreamOutput::Cut(cut) => {
                     self.log("ResumeHistoricalCut", None, json!({"reader":cut.reader,
                         "position":cut.pair.resume_recorded,"raw_ref":cut.cut_ref}))?;
-                    if let Some(live) = &mut self.live {
-                        live.pending_cuts.push(*cut);
-                        self.resume_apply_cuts()?;
+                    if self.live.is_some() {
+                        let at=self.resume_delivery()?;
+                        self.capture_resume_event(at,"derivation",resume_capture_reader(cut.reader),
+                            "d_cut",cut.cut_ref.clone(),None,None)?;
+                        self.schedule(self.now.tick, Event::ResumeHistoricalCut(PendingHistoricalCut {
+                            cut:*cut, produced:at, delivered:None,
+                        }))?;
                     }
                 }
-                DownstreamOutput::Wait(wait) => self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
-                    "l1_position":wait.l1_position,"missing":wait.missing}))?,
+                DownstreamOutput::Wait(wait) => {
+                    self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
+                        "l1_position":wait.l1_position,"missing":wait.missing}))?;
+                    self.capture_resume_reader_wait(&wait)?;
+                }
                 DownstreamOutput::Evidence(reference) => {
                     if reference.path.starts_with("rs03/batch-terminal/") {
                         self.resume_capability_source_changed()?;
@@ -3644,6 +3864,7 @@ impl Hub<'_> {
                 Event::ResumeProbeReply(request) => self.resume_probe_reply(request)?,
                 Event::ResumeProbeClose(round, region) => self.resume_probe_close(round, region)?,
                 Event::ResumeGovPoll => self.resume_governance_poll()?,
+                Event::ResumeHistoricalCut(pending) => self.resume_deliver_cut(pending)?,
                 Event::ResumeCapability(reader,produced,sample) => self.resume_deliver_capability(reader,produced,sample)?,
                 Event::ResumeAnchorWork(reader,region,branch,pid,request) =>
                     self.resume_anchor_work(reader,region,branch,pid,request)?,
@@ -5173,6 +5394,36 @@ mod g4_tests {
     use super::*;
     use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
     use commonware_codec::Encode;
+
+    #[test]
+    fn resume_same_tick_wake_preserves_each_new_cid_join_bound() {
+        let (_, _, manager, install) = g5_route_fixture();
+        let assigned_at = 74_001_000;
+        let cid = install.descriptor.cid;
+        let create = &manager.dispatchable(11_012_000).into_iter()
+            .find(|action| matches!(action.kind, ActionKind::Create { .. })).unwrap().kind;
+        let pause = ActionKind::Pause { cid, instance_ref: Hash32::new([4; 32]) };
+        let next_cid = Cid::new(Hash32::new([5; 32]));
+        let mut regular = install.descriptor.clone();
+        regular.cid = next_cid;
+        let create_regular = ActionKind::Create { descriptor: regular, provenance_ref: Hash32::new([6; 32]) };
+        let bounds = (0..5).map(|member| {
+            BTreeMap::from([
+                (cid, assigned_at + 1_000 + member * STARTUP_SKEW_US),
+                (next_cid, assigned_at + 11_001_000 + member * STARTUP_SKEW_US),
+            ])
+        }).collect::<Vec<_>>();
+        for (at, expected) in [
+            (assigned_at, 0),
+            (assigned_at + 7_000, 3),
+            (assigned_at + 10_000, 4),
+            (assigned_at + 13_000, 5),
+        ] {
+            assert_eq!(bounds.iter().filter(|worker| join_dispatchable(worker, create, at)).count(), expected);
+            assert!(bounds.iter().all(|worker| join_dispatchable(worker, &pause, at)));
+            assert!(bounds.iter().all(|worker| !join_dispatchable(worker, &create_regular, at)));
+        }
+    }
 
     #[test]
     fn final_capacity_hub_classifies_retention_without_relabeling_bad_evidence() {
