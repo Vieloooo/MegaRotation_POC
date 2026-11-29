@@ -179,7 +179,8 @@ def _accepted(value, recipient, batch, loc):
     return evidence["reference_us"]
 
 
-def _batch(archive, indexes, events, headers, record, config, helpers, *, previous_cursor=None):
+def _batch(archive, indexes, events, headers, record, config, helpers, *, previous_cursor=None,
+           indexed_acceptance=None, included_only=False):
     codec, _, abi, _, _ = helpers
     tx, receipt, proof, raw, send_loc, sender, chain = record
     loc = proof["receipt"]
@@ -210,18 +211,25 @@ def _batch(archive, indexes, events, headers, record, config, helpers, *, previo
              "receipt": receipt, "tx": tx, "timestamp_s": timestamp, "chain": chain, "inbox": config["inbox"],
              "config_ref": hex_bytes(config["configRef"], 32), "submission": submission, "commitment": commitment,
              "gpos": gpos, "cursor_wire": nxt}
-    bfile = _one((blob for blob in indexes["inbox_rows"].values() if blob.json()["position"] == batch["position"]),
-                 "indexed batcher Inbox acceptance", loc)
-    indexed = bfile.json()
-    visible = _accepted(indexed["accepted"], "batcher", batch, bfile)
-    need(indexed["reader"] == "batcher" and indexed["visible_us"] == visible and indexed["position"] == batch["position"]
-         and (indexed["first_height"], indexed["last_height"], indexed["rpc_log_index"]) == (first, last, batch["rpc_log_index"]),
-         "indexed Inbox position/range and batcher visibility", bfile)
     _, inc_file, inc = _stage(archive, events, "INCLUDED")
-    fin, fin_file, finalized = _stage(archive, events, "FINALIZED")
-    need(fin["inclusion"] == inc["data"]["raw_ref"] and inc_file.json()["receipt"] == receipt
-         and inc["data"]["tick_us"] == timestamp * 1_000_000 < finalized["data"]["tick_us"] <= visible,
-         "distinct included/finalized Inbox stage bind", fin_file)
+    included_us = inc["data"]["tick_us"]
+    need(inc_file.json()["receipt"] == receipt and included_us == timestamp * 1_000_000, "original included Inbox stage", inc_file)
+    visible = finalized_us = finalized_loc = accepted_loc = None
+    if not included_only:
+        bfile = indexed_acceptance
+        if bfile is None:
+            bfile = _one((blob for blob in indexes["inbox_rows"].values() if blob.json()["position"] == batch["position"]),
+                         "indexed batcher Inbox acceptance", loc)
+        indexed = bfile.json()
+        visible = _accepted(indexed["accepted"], "batcher", batch, bfile)
+        need(indexed["reader"] == "batcher" and indexed["visible_us"] == visible and indexed["position"] == batch["position"]
+             and (indexed["first_height"], indexed["last_height"], indexed["rpc_log_index"]) == (first, last, batch["rpc_log_index"]),
+             "indexed Inbox position/range and batcher visibility", bfile)
+        fin, fin_file, finalized = _stage(archive, events, "FINALIZED")
+        finalized_us = finalized["data"]["tick_us"]
+        need(fin["inclusion"] == inc["data"]["raw_ref"] and included_us < finalized_us <= visible,
+             "distinct included/finalized Inbox stage bind", fin_file)
+        finalized_loc, accepted_loc = fin_file.loc(), bfile.loc()
     released = _event(events, "BatchActionReleased")
     prepared = _event(events, "BatchPreparedAck")
     detail, ack = released["data"]["detail"], prepared["data"]
@@ -235,9 +243,9 @@ def _batch(archive, indexes, events, headers, record, config, helpers, *, previo
          and hex_bytes(queue["tx_hash"], 32) == hex_bytes(tx["hash"], 32), "batch action/Ack/nonce/RLP and queue join", released["raw"])
     return batch, {"position": batch["position"], "rpc_log_index": batch["rpc_log_index"], "tx_hash": tx["hash"], "nonce": action["nonce"],
                    "queue_seq": queue["queue_seq"], "timestamp_s": timestamp, "cursor": submission["next"], "commitment": commitment.hex(),
-                   "signature_status": "CERTIFIER_AND_DA_VERIFIED", "included_us": inc["data"]["tick_us"], "batcher_visible_us": visible,
-                   "finalized_us": finalized["data"]["tick_us"], "receipt": loc, "rpc_send": send_loc, "included": inc_file.loc(),
-                   "finalized": fin_file.loc(), "indexed_acceptance": bfile.loc(), "batch_ack": prepared["raw"].loc(),
+                   "signature_status": "CERTIFIER_AND_DA_VERIFIED", "included_us": included_us, "batcher_visible_us": visible,
+                   "finalized_us": finalized_us, "receipt": loc, "rpc_send": send_loc, "included": inc_file.loc(),
+                   "finalized": finalized_loc, "indexed_acceptance": accepted_loc, "batch_ack": prepared["raw"].loc(),
                    "batch_grant": grant_file.loc(), "job": job_file.loc(), "original_raw_transaction": raw_file.loc()}
 
 

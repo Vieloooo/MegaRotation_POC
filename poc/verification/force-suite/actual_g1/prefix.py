@@ -1,5 +1,6 @@
 """Shared position, authoritative freeze and native-row checks for the G3 slice."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -115,6 +116,8 @@ class FrozenCut:
     loc: dict
     appends: tuple
     next_record_trace_seq: int | None = None
+    trigger: str = "first_g_covering"
+    record_tick_us: int | None = None
 
 
 def first_covering(events, target, *, genesis_height=0, first_source_seq):
@@ -123,20 +126,33 @@ def first_covering(events, target, *, genesis_height=0, first_source_seq):
     This matches archived record IDs. The summary lacks inputs to recompute H3's
     full record digest or to authorize the public transition itself.
     """
+    return _replay_cut(events, target, genesis_height, first_source_seq, at_tick=False)
+
+
+def last_replay_at_tick(events, tick_us, *, genesis_height=0, first_source_seq):
+    """Take the last authoritative record of the complete append-only tick prefix."""
+    return _replay_cut(events, tick_us, genesis_height, first_source_seq, at_tick=True)
+
+
+def _replay_cut(events, target, genesis_height, first_source_seq, *, at_tick):
     previous = _u64(genesis_height)
     next_seq = _u64(first_source_seq)
-    need(_u64(target) > previous, "freeze target must follow genesis")
+    need(at_tick or _u64(target) > previous, "freeze target must follow genesis")
+    _u64(target)
     entries, record_ids, l1_kinds = [], set(), {}
     last_position, last_trace, cut = None, 0, None
+    trigger = "at_tick" if at_tick else "first_g_covering"
+    next_trace = None
     for event in events:
         row = event["row"]
         if row["kind"] != "GfrReplayRecord":
             continue
         loc = event["loc"]
         trace = _u64(row["seq"], loc)
-        if cut is not None:
+        if (at_tick and _u64(row["delivered_us"], loc) > target) or (not at_tick and cut is not None):
             need(trace > last_trace, "next replay record does not follow the selected cut", loc)
-            return FrozenCut(*cut, trace)
+            next_trace = trace
+            break
         data = event["data"]
         detail = data["detail"]
         rec_id = hex_bytes(detail["id"], 32).hex()
@@ -159,15 +175,17 @@ def first_covering(events, target, *, genesis_height=0, first_source_seq):
             need(first == previous + 1 and last >= first, "authoritative Append intervals are not continuous", loc)
             entries.append(Append(first, last, hex_bytes(item["cid"], 32).hex(), hex_bytes(item["physical_id"], 32).hex(), encoded))
             previous = last
-        if before < target <= previous:
+        if at_tick or before < target <= previous:
             cut = (target, before, previous, next_seq, rec_id, encoded, _u64(data["causal_event_id"], loc),
-                   _u64(row["delivered_us"], loc), trace, loc, tuple(entries))
+                   target if at_tick else _u64(row["delivered_us"], loc), trace, loc)
+            record_tick = _u64(row["delivered_us"], loc) if at_tick else None
         record_ids.add(rec_id)
         next_seq += 1
         last_position, last_trace = position, trace
     if cut is None:
-        raise Missing(f"no authoritative recording covers height {target} in supplied prefix")
-    return FrozenCut(*cut)
+        detail = f"by tick {target}" if at_tick else f"covers height {target}"
+        raise Missing(f"no authoritative recording {detail} in supplied prefix")
+    return FrozenCut(*cut, tuple(entries), next_trace, trigger, record_tick)
 
 
 def verify_frozen_index(archive, cut, marker, marker_line, frozen, genesis_ref):
@@ -185,10 +203,17 @@ def verify_frozen_index(archive, cut, marker, marker_line, frozen, genesis_ref):
     material = archive.ref(row["raw_ref"])
     contents = material.json()
     boundary = contents["boundary"]
-    wave = _u64(boundary["wave"], loc)
-    expected_boundary = {"trigger": "first_g_covering", "target": cut.target, "previous_height": cut.previous_height,
-                         "replay_record_sequence": cut.source_seq, "record_id": list(bytes.fromhex(cut.record_id)),
-                         "causal_event_id": cut.causal_event_id, "wave": wave}
+    if cut.trigger == "at_tick":
+        wave = _u64(boundary["last_processed_wave"], loc)
+        processed = _u64(boundary["last_processed_tick_us"], loc)
+        expected_boundary = {"trigger": "at_tick", "target_tick_us": cut.target, "last_processed_tick_us": processed,
+                             "last_processed_wave": wave, "causal_event_id": _u64(boundary["causal_event_id"], loc)}
+        need(cut.record_tick_us <= processed <= cut.tick_us, "FrozenPrefix marker precedes a committed replay record or crosses the requested tick", material)
+    else:
+        wave = _u64(boundary["wave"], loc)
+        expected_boundary = {"trigger": "first_g_covering", "target": cut.target, "previous_height": cut.previous_height,
+                             "replay_record_sequence": cut.source_seq, "record_id": list(bytes.fromhex(cut.record_id)),
+                             "causal_event_id": cut.causal_event_id, "wave": wave}
     need(_same_json(expected_boundary, boundary),
          "FrozenPrefix marker differs from authoritative whole-Append boundary", material)
     need(contents["rows"] == frozen["rows"] and contents["gpos"] == frozen["gpos"] == cut.position.hex()
@@ -196,25 +221,30 @@ def verify_frozen_index(archive, cut, marker, marker_line, frozen, genesis_ref):
          "FrozenPrefix gpos, rows reference or whole-Append H*", material)
     annex = archive.ref(frozen["rows"])
     refs = annex.json()
-    if cut.appends[0].first != 1:
+    if cut.height and (not cut.appends or cut.appends[0].first != 1):
         raise Missing("authoritative frozen Append prefix from h1 is not supplied")
     need(isinstance(refs, list) and len(refs) == cut.height + 1 and refs[0] == genesis_ref,
          "frozen row index must bind original genesis and exactly the complete H*", annex)
     items = list(archive.index(annex).values())
-    index = 1
+    verify_append_rows(dict(enumerate(items)), cut)
+    return {"height": cut.height, "gpos": cut.position.hex(), "index": annex.loc(), "marker": material.loc(),
+            "original_rows": [blob.loc() for blob in items], "declared_wave": wave, "wave_verified": False,
+            "unverified": ["no independently bound executor wave for the selected replay record"]}
+
+
+def verify_append_rows(items, cut):
+    """Bind each indexed non-genesis G row to the complete authoritative Append."""
     for append in cut.appends:
         for height in range(append.first, append.last + 1):
-            blob = items[index]
+            if height not in items:
+                raise Missing(f"missing original G row {height} in the authoritative prefix")
+            blob = items[height]
             value = blob.json()
             src = value["source"]
             need(_u64(value["height"], blob) == height and value["entry_gpos"] == append.position.hex()
                  and encode_position(value["position"], blob) == append.position
                  and hex_bytes(src["cid"], 32).hex() == append.cid and hex_bytes(src["block_hash"], 32).hex() == append.target,
                  "frozen row does not bind its exact height/public position/Append source", blob)
-            index += 1
-    return {"height": cut.height, "gpos": cut.position.hex(), "index": annex.loc(), "marker": material.loc(),
-            "original_rows": [blob.loc() for blob in items], "declared_wave": wave, "wave_verified": False,
-            "unverified": ["no independently bound executor wave for the selected replay record"]}
 
 
 def padding_metadata(anchor, height, headers, *, l2_slot_us, t_dep_us, t_drift_us, loc=None):
@@ -223,12 +253,12 @@ def padding_metadata(anchor, height, headers, *, l2_slot_us, t_dep_us, t_drift_u
     Headers use the existing L1 reader fields block and timestamp_seconds; their
     provenance/finality and cutoff must be established by the caller.
     """
-    ah = _u64(anchor["block"]["height"], loc)
-    ao = _u64(anchor["block"]["origin"], loc)
-    at, h = _u64(anchor["timestamp_us"], loc), _u64(height, loc)
-    slot, lag, drift = (_u64(x, loc) for x in (l2_slot_us, t_dep_us, t_drift_us))
-    need(h > ah and slot > 0, "padding metadata requires a future anchor-relative slot", loc)
-    ts = _u64(at + (h - ah) * slot, loc)
+    timestamps = l1_schedule(headers, loc)
+    return padding_at(anchor, height, timestamps, len(timestamps), l2_slot_us=l2_slot_us,
+                      t_dep_us=t_dep_us, t_drift_us=t_drift_us, loc=loc)
+
+
+def l1_schedule(headers, loc=None):
     timestamps = []
     for number, header in enumerate(headers):
         observed = _u64(header["block"], loc)
@@ -238,15 +268,25 @@ def padding_metadata(anchor, height, headers, *, l2_slot_us, t_dep_us, t_drift_u
         need(observed == number and (not timestamps or stamp > timestamps[-1]),
              "finalized L1 schedule has a duplicate height or nonincreasing timestamp", loc)
         timestamps.append(stamp)
-    if ao >= len(timestamps) or timestamps[-1] < ts - lag:
+    return tuple(timestamps)
+
+
+def padding_at(anchor, height, timestamps, visible, *, l2_slot_us, t_dep_us, t_drift_us, loc=None):
+    ah = _u64(anchor["block"]["height"], loc)
+    ao = _u64(anchor["block"]["origin"], loc)
+    at, h = _u64(anchor["timestamp_us"], loc), _u64(height, loc)
+    slot, lag, drift = (_u64(x, loc) for x in (l2_slot_us, t_dep_us, t_drift_us))
+    need(h > ah and slot > 0, "padding metadata requires a future anchor-relative slot", loc)
+    ts = _u64(at + (h - ah) * slot, loc)
+    if ao >= visible or timestamps[visible - 1] < ts - lag:
         raise Missing(f"finalized L1 schedule does not cover height {h} or anchor origin {ao}")
     need(timestamps[ao] <= at <= timestamps[ao] + drift, "source anchor violates L1 timestamp/drift bounds", loc)
 
     def scheduled(time):
-        eligible = [number for number, stamp in enumerate(timestamps) if stamp + lag <= time]
-        if not eligible:
+        number = bisect_right(timestamps, time - lag, hi=visible) - 1
+        if number < 0:
             raise Missing(f"no canonical finalized L1 origin eligible at {time}")
-        return eligible[-1]
+        return number
 
     sch = scheduled(ts)
     origin = min(ao + h - ah, max(ao, sch))

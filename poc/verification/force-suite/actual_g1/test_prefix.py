@@ -42,6 +42,66 @@ def row_vector(parent, metadata, credits, transfers=()):
 
 
 class PrefixPreparation(unittest.TestCase):
+    def test_tick_freeze_includes_every_same_tick_replay_record(self):
+        first = recording(0, 5, 7, (1, 18))
+        later_wave = recording(1, 7, 8, (19, 20))
+        future = recording(2, 10, 9, (21, 21))
+        future["row"]["delivered_us"] += 1
+        cut = prefix.last_replay_at_tick([first, later_wave, future], first["row"]["delivered_us"], first_source_seq=0)
+        self.assertEqual((cut.trigger, cut.height, cut.trace_seq, cut.next_record_trace_seq), ("at_tick", 20, 7, 10))
+        wrong = {"kind":"FrozenPrefix", "outcome":"COMMITTED", "seq":6, "delivered_us":cut.tick_us}
+        with self.assertRaisesRegex(Rejected, "outside"):
+            prefix.verify_frozen_index(None, cut, {"row":wrong,"loc":{}}, (json.dumps(wrong) + '\n').encode(), {}, {})
+
+    def test_k2_unknown_reconciliation_binds_original_queue_and_retry_nonce(self):
+        final = _local_decoder("final_cases")
+
+        class Original:
+            def __init__(self, data):
+                self.data = data
+
+            def json(self):
+                return self.data
+
+            def loc(self):
+                return {"source_fixture": True}
+
+        tx_hash = "0x" + "ab" * 32
+        initial = {"nonce":2,"tx_hash":tx_hash,"release_seq":10}
+        status = {"queue_seq":2,"tx_hash":tx_hash,"status":"unknown"}
+        first = {"payload":{"request_id":1},"position":{"block":8},"tx_hash":tx_hash,"nonce":2,
+                 "observed":{"ForceIncluded":{"trace_seq":22}},"originals":{"receipt":{}}}
+        release = {"request_id":1,"action":"Submit","queue_seq":2,"trace_seq":11,"receipt":status,"enqueue":initial,
+                   "raw_transaction":{"sha256":digest(b'signed-source-fixture')},"original":{}}
+        retry = {**release,"action":"Reconcile","trace_seq":20,"enqueue":{**initial,"release_seq":19}}
+        files = {"runtime/l1/queue-00000002.json":Original({"queue_seq":2,"slot":8,"action":initial}),
+                 "runtime/l1/queue-00000002-reply.json":Original(status)}
+        self.assertEqual(final._lost_ack(files,[release,retry],first)["nonce"],2)
+        with self.assertRaisesRegex(Rejected, "nonce or queue|nonce, hash or queue"):
+            final._lost_ack(files,[release,{**retry,"enqueue":{**retry["enqueue"],"nonce":3}}],first)
+        with self.assertRaisesRegex(Rejected, "before original inclusion"):
+            final._lost_ack(files,[release,{**retry,"trace_seq":23}],first)
+
+    def test_regular_transition_binds_same_record_physical_anchor(self):
+        final = _local_decoder("final_cases")
+        anchor = {"timestamp_us":10_000_000,"block":{"height":0,"origin":3,"block_id":[9]*32}}
+        old = {"cid":[1]*32,"anchor":anchor,"plan":{"region":0,"session":{"beta":0,"r":0},"window":{"h_min":1,"h_max":10}}}
+        initial = {"data":{"detail":{"descriptor":old}}}
+        current = {"height":10,"origin":7,"timestamp_us":20_000_000}
+        new_anchor = {"timestamp_us":current["timestamp_us"],"block":{"height":10,"origin":7,"block_id":[8]*32}}
+        new = {"cid":[2]*32,"anchor":new_anchor,"plan":{"cause":"Handoff","reference_block":anchor["block"],"source_region":0,
+               "region":1,"session":{"beta":0,"r":1},"window":{"h_min":11,"h_max":20}}}
+        pos = position("Espresso", 20_200_000, 30)
+        event = {"row":{"seq":10},"loc":{},"raw":{},"data":{"detail":{"append":[{"last":10}],"position":pos,"events":[
+            {"body":{"SessionClosed":{"reason":"Complete","session":old["plan"]["session"]}},"position":pos},
+            {"body":{"SessionAssigned":{"descriptor":new}},"position":pos}]}}}
+        g = {10:{"state":{"metadata":current},"last_physical":"08"*32}}
+        cfg = {"genesis":{"timestamp_us":10_000_000},"l2_slot_us":1_000_000}
+        self.assertEqual(final._regular([event],initial,g,cfg,8_000_000,prefix,[])[0]["to"],1)
+        new_anchor["block"]["block_id"] = [7]*32
+        with self.assertRaisesRegex(Rejected, "verified anchor"):
+            final._regular([event],initial,g,cfg,8_000_000,prefix,[])
+
     def test_slow_wait_and_commit_require_original_ordering_watermark(self):
         adapter = _local_decoder("frozen_delivery")
         reader = "slow-gfr-control"

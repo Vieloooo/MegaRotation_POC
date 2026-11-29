@@ -1,5 +1,6 @@
 """Bounded adapter for original frozen G and independently delivered D prefixes."""
 
+from bisect import bisect_right
 from collections import defaultdict
 from pathlib import Path
 import struct
@@ -17,7 +18,7 @@ def _detail(event):
 
 
 def _selected(events, kind):
-    return [event for event in events if event["row"]["kind"] == kind]
+    return list(events.select(kind)) if hasattr(events, "select") else [event for event in events if event["row"]["kind"] == kind]
 
 
 def _h(value):
@@ -123,14 +124,22 @@ def _frozen_g(archive, indexes, rows, cut, records, assignments, initial, public
               genesis, genesis_blob, prefix, final, tool, tool_inputs, grace):
     wire = prefix.WIRE
     config = public["config"]
-    available = _published(espresso, indexes["public_bytes"], wire)
+    available = defaultdict(list)
+    for q, tag, subject, objects, location in _published(espresso, indexes["public_bytes"], wire):
+        available[tag, subject].append((q, objects, location))
     records_by_pos, assignments = _through_freeze(records, assignments, cut, prefix)
-    results = {}
+    results, physical_history = {}, {}
     parent, physical_parent = public["genesis"], genesis[0]["physical"]
     applied, sources = {}, []
+    available_l1 = views["batcher"]
+    timestamps = prefix.l1_schedule({"block": h, "timestamp_seconds": item["data"]["timestamp"]} for h, item in available_l1.items())
+    l1_delivery_ticks = tuple(item["row"]["delivered_us"] for item in available_l1.values())
+    need(all(a <= b for a, b in zip(l1_delivery_ticks, l1_delivery_ticks[1:])), "batcher L1 visibility is out of trace order")
+    selected, duty_cursor = _detail(initial)["descriptor"], 0
     for interval in cut.appends:
         event = records_by_pos[interval.position]
         pos = prefix.decode_position(interval.position)
+        need(pos["kind"] == "Espresso", "physical Append is not at an original Espresso position", event["raw"])
         tail = rows[interval.last].json()
         result = archive.ref(tail["physical_ancestry_ref"])
         parsed = wire.decode_result(result.raw, str(result.path))
@@ -144,11 +153,21 @@ def _frozen_g(archive, indexes, rows, cut, records, assignments, initial, public
         r.finish(None)
         plan = parsed["descriptor"]
         anchor = plan["anchor"]
-        choices = [d for pc, d, assigned in assignments if assigned["row"]["seq"] < event["row"]["seq"] and prefix.compare_positions(pc, pos) < 0]
-        if not choices:
+        while duty_cursor < len(assignments) and assignments[duty_cursor][2]["row"]["seq"] < event["row"]["seq"]:
+            pc, selected, assigned = assignments[duty_cursor]
+            need(prefix.compare_positions(pc, pos) < 0, "prior selected duty does not precede Append", assigned["raw"])
+            duty_cursor += 1
+        if _h(selected["cid"]) != interval.cid and duty_cursor < len(assignments):
+            pc, successor, assigned = assignments[duty_cursor]
+            before = applied.get(interval.first - 1)
+            need(assigned["row"]["seq"] == event["row"]["seq"] and prefix.compare_positions(pc, pos) == 0
+                 and before is not None and before["position"] == pos and before["kind"] == "PHYSICAL"
+                 and interval.first - 1 == selected["plan"]["window"]["h_max"] and successor["plan"]["cause"] == "Handoff"
+                 and _h(successor["cid"]) == interval.cid, "same-record duty change lacks its completed physical predecessor", result)
+            selected, duty_cursor = successor, duty_cursor + 1
+        if not duty_cursor:
             need(plan["cause"] == 0 and anchor_tag == 0 and initial["row"]["seq"] < event["row"]["seq"],
                  "no selected duty for physical Append", event["raw"])
-        selected = choices[-1] if choices else _detail(initial)["descriptor"]
         observed_anchor = selected["anchor"]
         need((plan["beta"], plan["session"], plan["region"], plan["source_region"], plan["config_ref"], plan["window"], plan["cid"]) == (
             selected["plan"]["session"]["beta"], selected["plan"]["session"]["r"], selected["plan"]["region"], selected["plan"]["source_region"],
@@ -156,17 +175,22 @@ def _frozen_g(archive, indexes, rows, cut, records, assignments, initial, public
              and anchor == {"height": observed_anchor["block"]["height"], "origin": observed_anchor["block"]["origin"],
                             "timestamp_us": observed_anchor["timestamp_us"], "physical": _h(observed_anchor["block"]["block_id"])}
              and parsed["body"]["physical"] == interval.target and parsed["body"]["height"] == interval.last and plan["cid"] == interval.cid
-             and chain[-1] == target_body, "original physical result does not bind selected public duty and Append", result)
+             and bool(chain) and chain[-1] == target_body, "original physical result does not bind selected public duty and Append", result)
         if anchor_tag == 0:
             need(anchor_objects == [genesis_blob.raw] and anchor_ref == b"\0\1" + bytes.fromhex(plan["config_ref"]),
                  "H3RS genesis anchor evidence", result)
         elif anchor_tag == 1:
             prior = results.get(anchor["physical"])
-            meta = tuple(parent["state"]["metadata"][k] for k in FIELDS)
+            anchor_parent = applied.get(anchor["height"])
+            need(prior is not None and anchor_parent is not None and prior["height"] <= anchor["height"],
+                 "H3RS regional anchor lacks its earlier independently checked state", result)
+            meta = tuple(anchor_parent["state"]["metadata"][k] for k in FIELDS)
+            need(meta == (anchor["height"], anchor["timestamp_us"], anchor["origin"])
+                 and anchor_parent["last_physical"] == anchor["physical"], "H3RS regional anchor height/origin/last physical join", result)
             anchor_bytes = (b"\0\1" + struct.pack(">QQ", anchor["height"], anchor["origin"]) + bytes.fromhex(anchor["physical"])
-                            + struct.pack(">Q", anchor["timestamp_us"]) + prefix.EXECUTION.state_bytes(meta, parent["state"]["accounts"])[2:]
-                            + hex_bytes(parent["native_hash"], 32))
-            need(prior is not None and anchor_ref == b"\0\1" + bytes.fromhex(prior["cid"] + anchor["physical"])
+                            + struct.pack(">Q", anchor["timestamp_us"]) + prefix.EXECUTION.state_bytes(meta, anchor_parent["state"]["accounts"])[2:]
+                            + hex_bytes(anchor_parent["native_hash"], 32))
+            need(anchor_ref == b"\0\1" + bytes.fromhex(prior["cid"] + anchor["physical"])
                  and anchor_objects == [anchor_bytes], "H3RS regional anchor does not bind earlier independent execution", result)
         else:
             raise Missing("unimplemented H3RS anchor evidence type in frozen prefix")
@@ -176,30 +200,33 @@ def _frozen_g(archive, indexes, rows, cut, records, assignments, initial, public
             h = body["height"]
             need(body["parent"] == chain_parent and h > chain_height and plan["window"][0] <= h <= plan["window"][1],
                  "sparse physical body height/parent through covered Append", result)
+            if h < interval.first:
+                need(physical_history.get(h) == raw_body, "known physical ancestor differs from earlier independently checked bytes", result)
             bodies[h] = (body, raw_body)
             chain_parent, chain_height = body["physical"], h
         body_fields = {body["physical"]: raw for body, raw in bodies.values()}
         observations = {}
-        for q, tag, subject, objects, location in available:
-            if tag == "body" and subject in body_fields:
-                need(objects == (body_fields[subject],), "public physical body bytes differ from H3RS", location)
-                observations.setdefault(subject, (q, location))
-            if tag == "proof" and subject == interval.target:
-                need(objects == (descriptor_bytes, proof), "published descriptor or Final differs from H3RS", location)
-                observations.setdefault("proof", (q, location))
+        sources_wanted = [("body", subject, (raw_body,)) for subject, raw_body in body_fields.items()]
+        sources_wanted.append(("proof", interval.target, (descriptor_bytes, proof)))
+        for tag, subject, expected_bytes in sources_wanted:
+            for q, objects, location in available[tag, subject]:
+                if q > pos["index"]["Espresso"]:
+                    break
+                need(objects == expected_bytes, "public body, descriptor or Final differs from H3RS", location)
+                observations.setdefault(subject if tag == "body" else "proof", (q, location))
         need(observations.keys() == body_fields.keys() | {"proof"}, "Append lacks original bodies or Final bytes", result)
         q = max(item[0] for item in observations.values())
         publication = espresso["records"][q]
-        need(pos == {"kind": "Espresso", "key_us": publication["theta_us"], "index": {"Espresso": q}}
-             and publication["finalized_us"] <= event["row"]["delivered_us"]
+        committed = espresso["records"][pos["index"]["Espresso"]]
+        need(q <= committed["q"] and pos["key_us"] == committed["theta_us"]
+             and committed["finalized_us"] <= event["row"]["delivered_us"]
              and pos["key_us"] < genesis[1][1] + (plan["window"][1] + 1) * config["l2_slot_us"] + grace,
              "earliest complete public result and strict SessionEnd", event["raw"])
-        headers = [{"block": h, "timestamp_seconds": item["data"]["timestamp"]}
-                   for h, item in views["batcher"].items() if item["row"]["delivered_us"] <= event["row"]["delivered_us"]]
+        visible = bisect_right(l1_delivery_ticks, event["row"]["delivered_us"])
         for h in range(interval.first, interval.last + 1):
             blob = rows[h]; value = blob.json()
-            meta = prefix.padding_metadata(observed_anchor, h, headers, l2_slot_us=config["l2_slot_us"], t_dep_us=config["t_dep_us"],
-                                           t_drift_us=config["t_drift_us"], loc=blob)
+            meta = prefix.padding_at(observed_anchor, h, timestamps, visible, l2_slot_us=config["l2_slot_us"], t_dep_us=config["t_dep_us"],
+                                     t_drift_us=config["t_drift_us"], loc=blob)
             need(pos["key_us"] < meta["timestamp_us"] + 30 * US and value["q_avail"] == q
                  and value["accepted_us"] == event["row"]["delivered_us"]
                  and value["physical_ancestry_ref"] == tail["physical_ancestry_ref"] and archive.ref(value["publication_ref"]).loc() == publication["original"],
@@ -209,36 +236,53 @@ def _frozen_g(archive, indexes, rows, cut, records, assignments, initial, public
                                              physical_parent=physical_parent, loc=blob)
             if physical:
                 physical_parent = physical[0]["physical"]
+                physical_history[h] = physical[1]
             applied[h] = {**parent, "position": pos, "accepted_us": event["row"]["delivered_us"], "original": blob.loc(),
-                          "physical_digest": value["physical_digest"], "source": value["source"]}
+                          "physical_digest": value["physical_digest"], "source": value["source"], "last_physical": physical_parent,
+                          "region": plan["region"], "session": selected["plan"]["session"], "cid": interval.cid}
         final_context = {"final": {"original": proof_loc}, "computed_subject": interval.target, "cid": interval.cid}
         verified = _run_final(archive, final_context, result, final, tool, tool_inputs)
-        results[interval.target] = {"raw": result, "cid": interval.cid}
+        results[interval.target] = {"height": interval.last, "cid": interval.cid}
         sources.append({"target": interval.target, "cid": interval.cid, "q_avail": q, "append": [interval.first, interval.last], "result": result.loc(),
                         "proof": proof_loc, "publication": {key: item[1] for key, item in observations.items()}, "crypto": verified})
     return applied, sources
 
 
-def _batches(archive, indexes, events, stages, headers, raw_batches, cfg, helpers, prefix, replay):
+def _batches(archive, indexes, events, stages, headers, raw_batches, cfg, helpers, prefix, replay, *, pending_tail=None):
     previous = [cfg["genesisHeight"], cfg["genesisOrigin"], bytes(32), 0, b""]
     included = {body["receipt"]["transactionHash"]: (event, e) for event, body, _, e in stages["INCLUDED"]}
     finalized = {body["inclusion"]["path"]: e for _, body, _, e in stages["FINALIZED"]}
     prepared = {_h(e["data"]["tx_hash"]): e for e in _selected(events, "BatchPreparedAck")}
     enqueued = {_h(_detail(e)["action"]["tx_hash"]): e for e in _selected(events, "BatchActionReleased")}
-    need(len(included) == len(finalized) == len(prepared) == len(enqueued) == len(raw_batches), "batch trace roles and original receipts do not close")
+    acceptances = {_key(blob.json()["position"]): blob for blob in indexes["inbox_rows"].values()}
+    need(len(included) == len(prepared) == len(enqueued) == len(raw_batches) and len(acceptances) == len(indexes["inbox_rows"]),
+         "batch trace roles and original receipts do not close")
+    last_finalized = max((_detail(event)["height"] for event in _selected(events, "L1Finalized")), default=-1)
     results = []
     g_rows = {body["height"]: body for body in (blob.json() for blob in indexes["g_rows"].values())}
     for record in sorted(raw_batches, key=lambda value: value[2]["block_tx"]):
         tx = record[0]["hash"]
         evt, inc = included.pop(tx)
-        group = [inc, finalized.pop(evt["raw_ref"]["path"]), prepared.pop(_h(tx)), enqueued.pop(_h(tx))]
-        batch, report = _local_decoder("delivery")._batch(archive, indexes, group, headers, record, cfg, helpers, previous_cursor=previous)
+        group = [inc, prepared.pop(_h(tx)), enqueued.pop(_h(tx))]
+        finalized_event = finalized.pop(evt["raw_ref"]["path"], None)
+        bfile = acceptances.pop((*record[2]["block_tx"], 0), None)
+        included_only = pending_tail is not None and finalized_event is None and bfile is None and record[2]["block_tx"][0] > last_finalized
+        if not included_only:
+            need(bfile is not None and finalized_event is not None and not pending_tail,
+                 "indexed finalized batcher Inbox acceptance missing at original receipt position", record[2]["receipt"])
+            group.append(finalized_event)
+        batch, report = _local_decoder("delivery")._batch(archive, indexes, group, headers, record, cfg, helpers,
+                                                          previous_cursor=previous, indexed_acceptance=bfile, included_only=included_only)
         previous = batch["cursor_wire"]
         pc = prefix.decode_position(batch["gpos"], report["receipt"])
         last = batch["submission"]["last_height"]
         need(last in g_rows and prefix.compare_positions(g_rows[last]["position"], pc) <= 0 and prefix.encode_position(pc) in replay,
              "signed batch gpos does not cover its original terminal height", report["receipt"])
-        results.append((batch, report))
+        if included_only:
+            pending_tail.append({**report, "status": "INCLUDED_NOT_FINALIZED_AT_STOP"})
+        else:
+            results.append((batch, report))
+    need(not finalized and not acceptances, "unjoined finalized batcher Inbox acceptances")
     return results
 
 
@@ -250,7 +294,7 @@ def _keyed(stages, stage, reader):
     return keys
 
 
-def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, credits, helpers, frame, prefix, window):
+def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, credits, helpers, frame, prefix, window, *, allow_tail=False):
     delivery = _local_decoder("delivery")
     own_visible = _keyed(stages, "READER_VISIBLE", reader)
     own_da = _keyed(stages, "DA_READ", reader)
@@ -258,18 +302,31 @@ def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, 
     genesis_events = _selected(events, "DGenesisObserved")
     need(len(genesis_events) == 2 and all(_detail(event) == public["genesis"] for event in genesis_events),
          "original D genesis observations differ from bound genesis")
+    if 1 not in own_d:
+        raise Missing(f"{reader} original D row h1")
     first_parent = own_d[1][2].loc()
     parent, physical_parent = public["genesis"], genesis[0]["physical"]
-    output = {}
+    output, pending_tail, opened = {}, None, 0
     for batch, report in batches:
         pos, submission = batch["position"], batch["submission"]
         b = pos["block"]
-        ve, observed, vis_blob, _ = own_visible.pop(_key(pos))
+        key = _key(pos)
+        if key not in own_visible and allow_tail:
+            pending_tail = {"stage": "READER_VISIBLE", "position": pos, "original_receipt": report["receipt"]}
+            break
+        if key not in own_visible:
+            raise Missing(f"{reader} original Inbox visibility at {pos}")
+        ve, observed, vis_blob, _ = own_visible.pop(key)
         service_ref_us = delivery._accepted(observed["acceptance"], reader, batch, vis_blob)
         visible = observed["visible_us"]
         need(b in views[reader] and views[reader][b]["row"]["delivered_us"] == visible == ve["tick_us"]
              and report["finalized_us"] <= service_ref_us <= visible, "D reader's own finalized Inbox visibility", vis_blob)
-        de, da, da_blob, _ = own_da.pop(_key(pos))
+        if key not in own_da and allow_tail:
+            pending_tail = {"stage": "DA_READ", "position": pos, "original_receipt": report["receipt"]}
+            break
+        if key not in own_da:
+            raise Missing(f"{reader} original DA opening at {pos}")
+        de, da, da_blob, _ = own_da.pop(key)
         raw_frame = hex_bytes(da["frame_bytes"])
         need(helpers[0].keccak256(raw_frame) == batch["commitment"] == hex_bytes(da["commitment"], 32)
              and da["attestation"] == submission and da["position"] == pos and visible <= de["tick_us"],
@@ -280,8 +337,14 @@ def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, 
              and da["frame"] == {"channel_id": list(raw_frame[6:22]), "records": [
                  {"block_number": x["height"], "epoch_num": x["origin"], "transactions": [list(tx) for tx in x["transactions"]]} for x in records]},
              "full certified batch frame range/origin and raw summary", da_blob)
+        opened += 1
         for index, record in enumerate(records):
             h, origin = record["height"], record["origin"]
+            if h not in own_d and allow_tail:
+                pending_tail = {"stage": "D_EXECUTED", "position": pos, "height": h, "original_receipt": report["receipt"]}
+                break
+            if h not in own_d:
+                raise Missing(f"{reader} original independent execution h{h}")
             row_event, row, blob, _ = own_d.pop(h)
             last = parent["state"]["metadata"]
             ts = genesis[1][1] + (h - genesis[1][0]) * cfg["l2_slot_us"]
@@ -322,39 +385,63 @@ def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, 
             output[h] = {**expected, "original": blob.loc(), "execution_trace": row_event["event_id"], "included_us": report["included_us"],
                          "finalized_us": report["finalized_us"], "visible_us": visible, "da_us": de["tick_us"], "executed_us": row_event["tick_us"],
                          "position": pos, "inclusive_native_cutoff": cutoff, "accepted": vis_blob.loc(), "da": da_blob.loc()}
+        if pending_tail:
+            break
     need(not own_visible and not own_da and not own_d, "unjoined reader-specific accepted/DA/D evidence")
     return {"reader": reader, "genesis_parent_in_own_first_execution": first_parent,
             "unlabelled_genesis_observations": [event["loc"] for event in genesis_events], "rows": output, "own_l1_prefix_through": max(views[reader]),
-            "owned_frames_opened": len(batches), "execution_uses_g_as_input": False}
+            "owned_frames_opened": opened, "execution_uses_g_as_input": False,
+            **({"post_prefix_pending": pending_tail} if allow_tail else {})}
 
 
-def _applied(controls, records, assignments, frozen, terminal, events, prefix, cfg):
+def _applied(controls, records, assignments, frozen, terminal, events, prefix, cfg, *, initial=None, recovery_source=None, grace=None):
     force_records = [event for event in records if _detail(event)["position"]["kind"] == "Force"]
-    applied = []
+    resolution_events = _selected(events, "ForceResolution")
+    applied, matched_count = [], 0
     for control in controls:
         pos = {"kind": "Force", "key_us": control["act_us"], "index": {"L1": control["position"]}}
         matching = [event for event in force_records if prefix.compare_positions(_detail(event)["position"], pos) == 0]
         time_eligible = pos["key_us"] <= terminal
         need(len(matching) <= 1 and (time_eligible or not matching), "duplicate Force application or application before activation", control["originals"]["receipt"])
         status = "APPLIED" if matching else "TIME_ELIGIBLE_UNAPPLIED" if time_eligible else "INCLUDED_AND_FINALIZED_FUTURE_ACTIVATION"
+        if initial is not None and control["observed"]["ForceFinalized"] is None:
+            need(not matching, "unfinalized original Authority record was applied", control["originals"]["receipt"])
+            status = "INCLUDED_NOT_FINALIZED"
         control.update(activation_time_eligible_at_stop=time_eligible, application_records=len(matching),
                        activation_status=status)
         if not matching:
             continue
         rec, = matching
+        matched_count += 1
         need(uint(rec["row"]["delivered_us"]) and rec["row"]["delivered_us"] >= pos["key_us"],
              "original public Force application before activation", rec["raw"])
-        before = [(pc, desc, event) for pc, desc, event in assignments if prefix.compare_positions(pc, pos) < 0]
-        need(bool(before), "no observed predecessor duty for original Force", rec["raw"])
-        old_pc, old, previous_event = before[-1]
-        nexts = [desc for pc, desc, _ in assignments if prefix.compare_positions(pc, pos) == 0]
+        seq = rec["row"]["seq"]
+        before = [(pc, desc, event) for pc, desc, event in assignments if event["row"]["seq"] < seq and prefix.compare_positions(pc, pos) < 0]
+        need(bool(before) or (initial is not None and initial["row"]["seq"] < seq), "no observed predecessor duty for original Force", rec["raw"])
+        old_pc, old, previous_event = before[-1] if before else (None, _detail(initial)["descriptor"], initial)
+        old_plan, c = old["plan"], control["payload"]
+        replay = _detail(rec)
+        resolution = [e for e in resolution_events if prefix.compare_positions(e["data"]["record_position"], pos, e["raw"]) == 0]
+        need(len(resolution) == 1 and resolution[0]["data"]["events"] == replay["events"], "ForceResolution does not bind its original replay effects", rec["raw"])
+        resolved, = resolution
+        need(uint(resolved["row"]["delivered_us"]) and resolved["row"]["delivered_us"] == rec["row"]["delivered_us"] and resolved["row"]["seq"] > seq,
+             "ForceResolution does not follow actual public application at its virtual tick", resolved["raw"])
+        if initial is not None:
+            need(replay.get("input") == {"target_beta": c["target_beta"], "position": control["position"], "control_seq": c["control_seq"]},
+                 "Force public input differs from independently verified receipt payload", rec["raw"])
+        need(not replay["append"], "Force replay record unexpectedly modifies G", rec["raw"])
+        halted = any(e["row"]["seq"] < seq for e in _selected(events, "PublicHalt"))
+        if halted or c["target_beta"] != old_plan["session"]["beta"]:
+            need(not replay["events"] and resolved["data"]["applied"] is None, "halted or stale Force changed the public branch", rec["raw"])
+            control["activation_status"] = "NOOP_HALTED" if halted else "NOOP_STALE_BRANCH"
+            continue
+        nexts = [desc for pc, desc, event in assignments if event["row"]["seq"] == seq and prefix.compare_positions(pc, pos) == 0]
         need(len(nexts) == 1, "Force record does not bind one actual assignment", rec["raw"])
         new, = nexts
         prior = {h: row for h, row in frozen.items() if prefix.compare_positions(row["position"], pos) < 0}
         need(bool(prior) and sorted(prior) == list(range(1, max(prior)+1)), "missing independent G before Force predecessor", rec["raw"])
-        old_plan, c = old["plan"], control["payload"]
         contributions = [h for h, row in prior.items() if row["kind"] == "PHYSICAL" and row["source"]["cid"] == old["cid"]
-                         and prefix.compare_positions(row["position"], old_pc) > 0]
+                         and (old_pc is None or prefix.compare_positions(row["position"], old_pc) > 0)]
         anchor_height = max(prior)
         physical = max(h for h, row in prior.items() if row["physical_digest"] is not None)
         anchor = {"timestamp_us": prior[anchor_height]["state"]["metadata"]["timestamp_us"],
@@ -367,16 +454,25 @@ def _applied(controls, records, assignments, frozen, terminal, events, prefix, c
         h_min = max(anchor_height + 1, (ready - cfg["genesis"]["timestamp_us"]) // cfg["l2_slot_us"] + 1)
         wanted = {"session": {"beta": old_plan["session"]["beta"] + 1, "r": old_plan["session"]["r"] + int(bool(contributions))},
                   "source_region": region, "region": target, "window": {"h_min": h_min, "h_max": h_min + 9}}
-        need(c["target_beta"] == old_plan["session"]["beta"] and new["anchor"] == anchor
+        need(new["anchor"] == anchor
              and all(new["plan"][k] == value for k, value in wanted.items()), "Force differs from rule on actual predecessor G and duty", rec["raw"])
-        resolution = [e for e in _selected(events, "ForceResolution") if e["data"]["record_position"] == pos]
-        need(len(resolution) == 1 and resolution[0]["data"]["events"] == _detail(rec)["events"]
-             and uint(resolution[0]["row"]["delivered_us"]) and resolution[0]["row"]["delivered_us"] >= pos["key_us"]
-             and resolution[0]["data"]["applied"]["cid"] == new["cid"] and resolution[0]["row"]["delivered_us"] == rec["row"]["delivered_us"],
-             "ForceResolution does not match actual public record and assigned context", rec["raw"])
+        closure = {"body": {"BranchClosed": {"branch": old_plan["session"]["beta"], "reason": "Force"}}, "position": pos}
+        need([e for e in replay["events"] if "BranchClosed" in e["body"]] == [closure]
+             and resolved["data"]["applied"]["cid"] == new["cid"] and resolved["data"]["applied"]["branch"] == wanted["session"]["beta"],
+             "Force does not close the actual old branch and bind its one successor", rec["raw"])
+        keys = None
+        if recovery_source is not None:
+            first_missing = anchor_height + 1
+            expire = cfg["genesis"]["timestamp_us"] + first_missing * cfg["l2_slot_us"] + 30 * US
+            session_end = cfg["genesis"]["timestamp_us"] + (h_min + 10) * cfg["l2_slot_us"] + grace
+            keys = {"next_missing_height": first_missing, "earliest_missing_expiry_us": expire, "session_end_us": session_end,
+                    "deadline_us": min(expire, session_end), "frontier_sha256": recovery_source}
+            need(resolved["data"].get("public_recovery_keys") == keys and resolved["data"]["applied"]["deadline_us"] == keys["deadline_us"],
+                 "Force recovery keys differ from independent public Expire/SessionEnd minimum", resolved["raw"])
         applied.append({"position": pos, "record": rec, "descriptor": new, "old_descriptor": old, "control": control,
-                        "predecessor": previous_event, "expected": wanted, "contributions": contributions, "prior": prior})
-    need(len(applied) == len(force_records) == len(_selected(events, "ForceResolution")), "unmatched original Force application records")
+                        "predecessor": previous_event, "expected": wanted, "contributions": contributions, "prior": prior,
+                        **({"recovery_keys": keys} if keys is not None else {})})
+    need(matched_count == len(force_records) == len(resolution_events), "unmatched original Force application records")
     return applied
 
 
@@ -504,6 +600,11 @@ def _slow(archive, indexes, events, active, headers, receipts, genesis, prefix, 
 def check_case(archive, report, pins, files, bundle, scenario, indexes, events, trace_blob, originals, end, final_build):
     facts = report["checked_prefix"]
     prefix, ctrl, delivery, final = (_local_decoder(name) for name in ("prefix", "controls", "delivery", "final_evidence"))
+    case_id = scenario["case_id"]
+    final_case = _local_decoder("final_cases") if pins.get("final_suite") and case_id != "K3" else None
+    if final_case:
+        final_case.check_scenario(case_id, scenario["end"])
+        final_case.finish(report, case_id, None)
     helpers, shared = ctrl._helpers(pins)
     headers, receipt_rows, _ = originals
     receipts = {raw["transactionHash"]: raw for raw, _ in receipt_rows}
@@ -512,12 +613,16 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
     birth = delivery._one(transactions["creation"], "original Authority CREATE")
     boot, cfg, committee, caller = ctrl._bootstrap(birth, headers, archive.ref(files["binary_committee_authority"]), events, helpers)
     all_included = [tx for group in transactions.values() for tx in group]
-    verified = [ctrl._force(record, all_included, headers, events, helpers, cfg, committee, caller) for record in transactions["submitForce"]]
+    last_finalized = max((_detail(e)["height"] for e in _selected(events, "L1Finalized")), default=-1) if final_case and case_id == "long" else None
+    verified = [ctrl._force(record, all_included, headers, events, helpers, cfg, committee, caller, allow_unfinalized_after=last_finalized)
+                for record in transactions["submitForce"]]
     controls, domains = [v[0] for v in verified], [v[1] for v in verified]
     scene = {"run_id": scenario["run_id"], "profile_hash": files["profile"]["sha256"]}
     kinds = {"SignerObservation", "Poll", "ProbeRoundDelivered", "SignDue", "Prepared", "ForceIncluded", "ForceFinalized", "ForceResolution"}
-    _, _, governance = ctrl._governance(indexes["signer_decisions"], archive, events, kinds, controls, domains,
-                                       committee.members, helpers[0], scene)
+    logs, _, governance = ctrl._governance(indexes["signer_decisions"], archive, events, kinds, controls, domains,
+                                          committee.members, helpers[0], scene,
+                                          unreleased_context=(helpers[1], cfg, caller) if final_case else None,
+                                          keep_decision_logs=case_id != "long")
     for control in controls:
         control["queue"] = governance["queues_by_request"][control["payload"]["request_id"]]
     facts["controls"] = {"bootstrap": boot, "authority": controls, "governance": governance, "shared": shared}
@@ -526,27 +631,55 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
                                     "full governance State transition replay and complete general G authorization remain unverified"])
 
     frozen = bundle["frozen_prefix"]
-    original_index = archive.ref(frozen["rows"])
-    refs = original_index.json()
-    genesis_ref = refs[0]
-    genesis_blob = archive.ref(genesis_ref)
+    need(not final_case or case_id != "K4" or frozen is None, "K4 requires an original null frozen-prefix field")
+    terminal = end["row"]["delivered_us"]
+    records = _selected(events, "GfrReplayRecord")
+    provenance, supplementary = delivery._supplemental(archive, pins)
+    if frozen is None and final_case and case_id == "K4":
+        genesis_blob = supplementary.get("runtime/genesis.bin")
+        if genesis_blob is None:
+            raise Missing("original approved K4 runtime/genesis.bin")
+    elif frozen is None:
+        raise Missing("original frozen prefix index and marker")
+    else:
+        original_index = archive.ref(frozen["rows"])
+        refs = original_index.json()
+        genesis_ref = refs[0]
+        genesis_blob = archive.ref(genesis_ref)
     public = archive.ref(files["public_config"]).json()
     config = public["config"]
     genesis = delivery._genesis(genesis_blob, prefix.WIRE, public["genesis"])
     need(prefix.EXECUTION.digest("PoC/ExecutionState/v1", prefix.EXECUTION.state_bytes(genesis[1], genesis[2])) == _h(config["genesis_state_root"])
          and genesis[3] == _h(config["genesis_native_hash"]), "frozen original genesis roots", genesis_blob)
-    records = _selected(events, "GfrReplayRecord")
-    cut = prefix.first_covering(records, scenario["end"]["freeze"]["height"], genesis_height=genesis[1][0], first_source_seq=0)
-    marker = delivery._event(events, "FrozenPrefix")
-    start, length = marker["loc"]["byte_offset"], marker["loc"]["byte_length"]
-    checked = prefix.verify_frozen_index(archive, cut, marker, trace_blob.raw[start:start+length], frozen, genesis_ref)
-    rows = dict(enumerate(archive.index(original_index).values()))
-    need(all(ref["path"] in indexes["g_rows"] and indexes["g_rows"][ref["path"]].sha256 == ref["sha256"] for ref in refs[1:]),
-         "frozen rows do not bind indexed G originals", original_index)
-    checked.update(source_seq=cut.source_seq, record_id=cut.record_id, previous_height=cut.previous_height,
-                   record_original=cut.loc, marker_event=marker["loc"], record_id_is_original_join=True)
-    facts["frozen"] = checked
-    provenance, supplementary = delivery._supplemental(archive, pins)
+    if final_case:
+        tail = prefix.last_replay_at_tick(records, terminal, genesis_height=genesis[1][0], first_source_seq=0)
+        tail_rows = {blob.json()["height"]: blob for blob in indexes["g_rows"].values()}
+        need(len(tail_rows) == len(indexes["g_rows"]) and sorted(tail_rows) == list(range(1, tail.height + 1)),
+             "terminal G index does not match complete authoritative Append extent", end["raw"])
+        prefix.verify_append_rows(tail_rows, tail)
+        terminal_detail = _detail(end)
+        need(terminal_detail["height"] == tail.height and prefix.encode_position(terminal_detail["replay_pc"]) == tail.position,
+             "terminal G head/public position differs from original record", end["raw"])
+    if frozen is None:
+        need(not _selected(events, "FrozenPrefix"), "K4 no-freeze case supplied a frozen marker", end["raw"])
+        cut, rows, checked = tail, tail_rows, {"height": tail.height, "gpos": tail.position.hex(), "frozen": False}
+        facts["frozen"] = None
+        facts["terminal_g"] = checked
+    else:
+        freeze = scenario["end"]["freeze"]
+        if freeze["kind"] == "at_tick":
+            cut = prefix.last_replay_at_tick(records, freeze["tick_us"], genesis_height=genesis[1][0], first_source_seq=0)
+        else:
+            cut = prefix.first_covering(records, freeze["height"], genesis_height=genesis[1][0], first_source_seq=0)
+        marker = delivery._event(events, "FrozenPrefix")
+        start, length = marker["loc"]["byte_offset"], marker["loc"]["byte_length"]
+        checked = prefix.verify_frozen_index(archive, cut, marker, trace_blob.raw[start:start+length], frozen, genesis_ref)
+        rows = dict(enumerate(archive.index(original_index).values()))
+        need(all(ref["path"] in indexes["g_rows"] and indexes["g_rows"][ref["path"]].sha256 == ref["sha256"] for ref in refs[1:]),
+             "frozen rows do not bind indexed G originals", original_index)
+        checked.update(source_seq=cut.source_seq, record_id=cut.record_id, previous_height=cut.previous_height,
+                       record_original=cut.loc, marker_event=marker["loc"], record_id_is_original_join=True)
+        facts["frozen"] = checked
     dep = prefix.WIRE.decode_dep(supplementary["runtime/dep.bin"].raw, "registered runtime DEP")
     dep_input = archive.ref(files["dep"])
     source_dep = dep_input.json()["fixture"]
@@ -554,8 +687,7 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
          and prefix.WIRE.domain_hash("PoC/DepFixture/v1", supplementary["runtime/dep.bin"].raw) == _h(config["dep_fixture_hash"]),
          "original config-bound DEP package and runtime bytes disagree", dep_input)
     credits = {h: [(row["to"], row["amount"]) for row in values] for h, values in dep.items()}
-    source = _frozen_source_ledger(pins["producer_candidate"], pins).json()
-    expected = source["final_build_record"]
+    expected = pins["final_build_record"] if final_case else _frozen_source_ledger(pins["producer_candidate"], pins).json()["final_build_record"]
     specified = final_build or (Path(expected["path"]), expected["sha256"])
     tool = None
     if not archive.overlay and specified[1] == expected["sha256"]:
@@ -571,24 +703,54 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
     assignments = _assignments(records, prefix)
     launch = [e for e in _selected(events, "Create") if _detail(e)["descriptor"]["plan"]["cause"] == "Genesis"]
     need(bool(launch) and all(_detail(e)["descriptor"] == _detail(launch[0])["descriptor"] for e in launch), "inconsistent original genesis duty")
-    g, sources = _frozen_g(archive, indexes, rows, cut, records, assignments, launch[0], public, credits, views, facts["espresso"],
+    execution_cut, execution_rows = (tail, tail_rows) if final_case else (cut, rows)
+    g, sources = _frozen_g(archive, indexes, execution_rows, execution_cut, records, assignments, launch[0], public, credits, views, facts["espresso"],
                            genesis, genesis_blob, prefix, final, tool, tool_inputs, scenario["grace_us"])
-    facts["frozen"].update(g=g, physical_results=sources, supplemental_provenance=provenance,
-                           supplemental_originals=[blob.loc() for blob in supplementary.values()], dep=dep_input.loc())
+    visible_g = {h: row for h, row in g.items() if h <= cut.height}
+    if not final_case:
+        visible_g = {h: {k: value for k, value in row.items() if k not in ("last_physical", "region", "session", "cid")} for h, row in visible_g.items()}
+    checked.update(g=visible_g, physical_results=[source for source in sources if source["append"][1] <= cut.height],
+                   supplemental_provenance=provenance, supplemental_originals=[blob.loc() for blob in supplementary.values()], dep=dep_input.loc())
+    if final_case and frozen is not None:
+        facts["post_freeze_g"] = {"gpos": tail.position.hex(), "height": tail.height, "last_record": tail.loc,
+                                  "rows": [row["original"] for h, row in g.items() if h > cut.height]}
     assertions = report["protocol_assertions"]
     for item in sources:
         assertions.append({"id": "FROZEN_PHYSICAL_FINAL", "subject": item["target"], "verdict": item["crypto"]["verdict"],
                            "original": item["proof"], "detail": "actual canonical physical result Final"})
-    terminal = end["row"]["delivered_us"]
-    applied = _applied(controls, records, assignments, g, terminal, events, prefix, config)
+        if final_case and assertions[-1]["verdict"] == "FAIL" and report["verdict"] != "FAIL":
+            report.update(verdict="FAIL", first_difference=assertions[-1])
+    frontier = next((ref["sha256"] for ref in report["binding"]["producer_codec_sources"] if ref["path"].endswith("viewer-gfr/src/frontier.rs")), None) if final_case else None
+    if final_case and frontier is None:
+        raise Missing("candidate-bound public frontier source for Force recovery deadlines")
+    applied = _applied(controls, records, assignments, g, terminal, events, prefix, config,
+                       initial=launch[0] if final_case else None, recovery_source=frontier, grace=scenario["grace_us"])
+    facts["controls"].update(authorized_inclusions=len(controls), finalized_inclusions=sum(c["observed"]["ForceFinalized"] is not None for c in controls),
+                             applied=len(applied), future_at_stop=sum(c["activation_status"] == "INCLUDED_AND_FINALIZED_FUTURE_ACTIVATION" for c in controls))
+    if final_case:
+        final_case.check_history(report, case_id, archive, supplementary, records, assignments, launch[0], applied, g, cfg=config,
+                                 grace=scenario["grace_us"], prefix=prefix, facts=facts, events=events, logs=logs, controls=controls, bootstrap=boot,
+                                 domains=domains, frontier=frontier, ctrl=ctrl, rules=helpers[-1], terminal=terminal)
+    else:
+        _check_k3(archive, report, facts, events, applied, assignments, headers, receipts, indexes, public, prefix)
+
+    _check_reader_coverage(archive, report, case_id if final_case else "K3", scenario, indexes, events, end, cut, g, credits,
+                           original_headers=headers, raw_batches=transactions["submitBatch"], cfg=cfg, helpers=helpers, views=views,
+                           config=config, genesis=genesis, public=public, pins=pins, prefix=prefix, records=records)
+    if final_case:
+        final_case.finish(report, case_id, cut.height)
+
+
+def _check_k3(archive, report, facts, events, applied, assignments, headers, receipts, indexes, public, prefix):
+    delivery = _local_decoder("delivery")
+    assertions = report["protocol_assertions"]
     first = delivery._one(applied, "applied K3 Force before terminal")
     assignments_after = [event for _, _, event in assignments]
     need(first["predecessor"] in assignments_after, "Force predecessor not bound to actual assignment")
     observed = {"pre_force_physical_heights": first["contributions"], "anchor_height": first["descriptor"]["anchor"]["block"]["height"],
                 "session": first["expected"]["session"], "source_region": first["expected"]["source_region"], "target": first["expected"]["region"],
                 "window": first["expected"]["window"], "actual_h14": g.get(14, {}).get("kind")}
-    facts["controls"].update(authorized_inclusions=len(controls), finalized_inclusions=len(controls), applied=len(applied),
-                             future_at_stop=sum(not c["activation_time_eligible_at_stop"] for c in controls), actual_first_force=observed)
+    facts["controls"]["actual_first_force"] = observed
     assertions += [{"id": "ACTUAL_PREDECESSOR_FORCE_RULE", "verdict": "PASS", "original": first["record"]["loc"],
                     "detail": "actual predecessor contribution determines r; receipt, window and target agree"},
                    {"id": "F1_K3_STIMULUS_COVERAGE", "verdict": "PASS" if 14 in first["contributions"] and observed["anchor_height"] == 14
@@ -602,20 +764,35 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
     assertions.append({"id": "SLOW_READER_ORIGINAL_RESTORE", "verdict": "PASS", "original": facts["slow_reader"]["comparison"],
                        "detail": "WAIT, cached original b8 restore and one matched full-position transition"})
 
+
+def _check_reader_coverage(archive, report, case_id, scenario, indexes, events, end, cut, g, credits, *, original_headers,
+                           raw_batches, cfg, helpers, views, config, genesis, public, pins, prefix, records):
+    facts, assertions = report["checked_prefix"], report["protocol_assertions"]
+    delivery = _local_decoder("delivery")
+    terminal = end["row"]["delivered_us"]
     stages = _stage_rows(archive, events, indexes)
     replay = {prefix.encode_position(_detail(record)["position"]) for record in records}
-    batches = _batches(archive, indexes, events, stages, headers, transactions["submitBatch"], cfg, helpers, prefix, replay)
+    pending_batches = [] if case_id == "long" else None
+    batches = _batches(archive, indexes, events, stages, original_headers, raw_batches, cfg, helpers, prefix, replay, pending_tail=pending_batches)
+    if not batches:
+        raise Missing("no original finalized Inbox batch for independent D coverage")
     inbox = [row for _, row in batches]
     facts["inbox"] = inbox
+    if pending_batches is not None:
+        facts["post_freeze_included_inbox"] = pending_batches
     _, frame, _, _ = delivery._helpers(pins)
     window = scenario["profile"]["sequence_window_blocks"]
-    ds = [_derived_rows(name, batches, stages, views, events, config, genesis, public, credits, helpers, frame, prefix, window)
+    ds = [_derived_rows(name, batches, stages, views, events, config, genesis, public, credits, helpers, frame, prefix, window,
+                        allow_tail=case_id == "long")
           for name in ("d-a", "d-b")]
     expected_d_tip = batches[-1][0]["cursor_wire"][0]
     latest = []
     for reader in ds:
         got = reader["rows"]
-        need(sorted(got) == list(range(1, expected_d_tip + 1)) and expected_d_tip >= cut.height, "reader's independent prefix has missing heights")
+        tip = max(got, default=0)
+        need(sorted(got) == list(range(1, tip + 1)) and (case_id == "long" or tip == expected_d_tip), "reader's independent prefix has missing heights")
+        if tip < cut.height:
+            raise Missing(f"{reader} independent prefix ends at {tip} before required frozen h{cut.height}")
         for h in range(1, cut.height + 1):
             d, row = got[h], g[h]
             need(all(d[key] == row[key] for key in ("virtual_block", "native_block", "native_hash", "state")), "independently executed D does not equal original G prefix", d["original"])
@@ -626,15 +803,24 @@ def check_case(archive, report, pins, files, bundle, scenario, indexes, events, 
     facts["readers"] = {"original_independent_readers": ds, "frozen_g_to_inclusion_max_us": maximum, "service_budget_us": 40 * US,
                         "native_window_blocks": window}
     drain = _detail(end)["end_state"]
-    need(max(latest) == terminal == drain["both_d_covered_at_us"] == drain["stop_tick_us"] and drain["stop_reason"] == "END_CONDITION"
-         and drain["freeze_tick_us"] == cut.tick_us and drain["end"] == scenario["end"] and not drain["unmet"], "terminal END_CONDITION does not match independently replayed full coverage", end["raw"])
+    stop_expected = terminal == max(latest) if case_id == "K3" else terminal == max(max(latest), cut.tick_us) if case_id in ("K1", "K2") else terminal == scenario["end"]["hard_end_us"]
+    need(stop_expected and drain["stop_tick_us"] == terminal and drain["stop_reason"] == "END_CONDITION"
+         and drain["freeze_tick_us"] == (None if case_id == "K4" else cut.tick_us) and drain["end"] == scenario["end"] and not drain["unmet"]
+         and drain["both_d_covered_at_us"] == (None if case_id == "K4" else max(latest)),
+         "terminal END_CONDITION does not match independently replayed full coverage", end["raw"])
     for declared, reader in zip(drain["readers"], ds, strict=True):
         reached = reader["rows"][cut.height]
-        need(declared["reader"] == reader["reader"] and declared["matched_through"] == cut.height and declared["last_observed_height"] == expected_d_tip
-             and declared["matched_at_us"] == reached["executed_us"] and archive.ref(declared["last_matched_ref"]).loc() == reached["original"],
+        coverage = (declared["matched_through"], declared["matched_at_us"], declared["last_matched_ref"])
+        match = coverage == (None, None, None) if case_id == "K4" else coverage[:2] == (cut.height, reached["executed_us"]) and archive.ref(coverage[2]).loc() == reached["original"]
+        need(match and declared["reader"] == reader["reader"] and declared["last_observed_height"] == max(reader["rows"], default=0),
              "terminal reader matched reference differs from independent execution", end["raw"])
-    assertions.append({"id": "FROZEN_INDEPENDENT_D_AND_DRAIN", "verdict": "PASS", "height": cut.height, "stop_us": terminal, "original": end["loc"],
+    deadline = 1_840_500_000 if case_id == "long" else terminal
+    assertions.append({"id": "TERMINAL_INDEPENDENT_D" if case_id == "K4" else "FROZEN_INDEPENDENT_D_AND_DRAIN",
+                       "verdict": "PASS" if max(latest) <= deadline else "FAIL", "height": cut.height, "stop_us": terminal,
+                       **({"covered_at_us": max(latest), "deadline_us": deadline} if case_id != "K3" else {}), "original": end["loc"],
                        "detail": "each independently executed full certified frame and matches G through the frozen height"})
+    if max(latest) > deadline and report["verdict"] != "FAIL":
+        report.update(verdict="FAIL", first_difference=assertions[-1])
     service_ok = all(0 <= reader["rows"][h]["g_to_inclusion_us"] <= 40 * US for reader in ds for h in range(1, cut.height + 1))
     service_assertion = {"id": "FROZEN_G_TO_L1_SERVICE", "verdict": "PASS" if service_ok else "FAIL", "original": end["loc"],
                          "observed_max_us": maximum, "budget_us": 40 * US, "detail": "virtual G acceptance to actual L1 inclusion"}
