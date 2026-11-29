@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Force 仿真回放</title><link rel="stylesheet" href="overview.css"><script src="data.js" defer></script><script src="overview.js" defer></script></head>
+<body><main>
+<header><a href="../index.html">← 实验回放</a><span id="rev"></span></header>
+<h1>Force 仿真回放</h1>
+<nav id="cases" aria-label="选择运行场景"></nav>
+<section class="heading"><div><h2 id="name"></h2><p id="summary"></p></div><div class="actions"><strong id="status"></strong><a id="detail" href="details.html">逐事件回放 →</a></div></section>
+<section class="plot"><div class="top"><h3>链高度</h3><div class="legend"><span>全局链 G</span><span>派生 D-A</span><span>派生 D-B</span></div></div>
+<canvas id="chart" aria-label="全局链与两份派生链随虚拟时间的高度，具体数值见下方读数"></canvas>
+<div class="scrub"><label for="time">虚拟时间</label><input type="range" id="time" min="0" step="1"><input id="clock" type="number" min="0" step="0.000001" aria-label="输入虚拟秒">秒</div>
+<div id="values" aria-live="polite"></div></section>
+<section class="events"><div class="top"><h3>事件记录</h3><label>显示 <select id="filter"><option value="all">全部事件</option><option value="force">Force</option><option value="duty">常规交接</option><option value="fault">故障与恢复</option><option value="halt">HALT</option><option value="freeze">冻结前缀</option></select></label></div><table><thead><tr><th>虚拟秒</th><th>事件</th><th>原始序号</th></tr></thead><tbody id="rows"></tbody></table></section>
+<footer><p id="evidence"></p><p>图中横轴为 SimHub 虚拟秒。G 取公共接纳事件，D-A、D-B 取各读者实际交付事件；线段重合表示这些时刻的高度相同。</p></footer>
+</main></body></html>
