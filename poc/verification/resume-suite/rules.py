@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from archive import decode, l1_position, order, uint
 
@@ -19,6 +20,17 @@ def issue(check_id, stream, rule, expected, actual, evidence, at=None):
                 actual=actual, at=at or {"event_id": "intake"}, evidence=evidence)
 
 
+class GState(NamedTuple):
+    seq: int
+    tick_us: int
+    hashes: list
+    halted_height: int | None
+    row: dict | None
+    position: tuple
+    branch: int
+    source: dict
+
+
 @dataclass
 class Results:
     differences: list = field(default_factory=list)
@@ -34,10 +46,16 @@ class Results:
     g_verified: dict = field(default_factory=dict)
     g_history: dict = field(default_factory=lambda: defaultdict(list))
     releases: dict = field(default_factory=dict)
+    control_releases: dict = field(default_factory=dict)
+    batch_releases: dict = field(default_factory=lambda: defaultdict(list))
     release_frontier: int | None = None
+    control_signatures: dict = field(default_factory=dict)
+    signing_frontier: int | None = None
     l1_send_ticks: dict = field(default_factory=dict)
     l1_finalized: dict = field(default_factory=dict)
+    l1_mined: dict = field(default_factory=dict)
     l1_read: dict = field(default_factory=dict)
+    long_rounds: list = field(default_factory=list)
 
     def add(self, event, status, check_id, stream, rule, expected, actual, original=None):
         evidence = [event.location]
