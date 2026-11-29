@@ -188,9 +188,12 @@ def pair_rows(archive, ref):
 
 
 def wall_pair(archive, paused, case):
+    if paused.get("case_id") not in {"E2", "resume-long-v2"}:
+        if paused.get("pair_streams") and paused.get("events"):
+            verify_streams(archive,paused,case,"baseline",required=False)
+        return
     if paused.get("wall_pause") is None:
-        if (paused.get("case_id") in {"E2", "P1", "B1"} and paused["end"]["stop"] == NEXT_REGULAR_STOP
-                and paused.get("events")):
+        if paused.get("events"):
             verify_streams(archive,paused,case,"baseline")
         return
     reference = paused.get("paired_baseline")

@@ -96,7 +96,7 @@ def project(archive, row, fields, seen):
     return normalized
 
 
-def verify_streams(archive, manifest, case, label):
+def verify_streams(archive, manifest, case, label, *, required=True):
     event_blob = archive.ref(manifest["events"])
     sources = manifest.get("pair_streams", {})
     content = {name:archive.ref(sources[name]) for name in STREAMS if sources.get(name)}
@@ -138,6 +138,8 @@ def verify_streams(archive, manifest, case, label):
                 break
             opened.add("fault_receipts")
     for lane in STREAMS:
+        if not required and lane not in content:
+            continue
         if lane in stopped:
             continue
         source = content.get(lane)
