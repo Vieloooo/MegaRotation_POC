@@ -95,6 +95,8 @@ class SeparatedGraph(Graph):
         """Prove no raw protocol root reaches an OS process diagnostic."""
         queue = deque(self.manifest[key] for key in ("events","fault_receipts"))
         queue.extend(file_refs(self.manifest["derivation_inputs"]))
+        host_families = {DIAGNOSTICS,HOST_OPEN,OPENED}
+        host_hashes = {ref["sha256"] for name,ref in self.inventory.items() if Path(name).parent in host_families}
         seen = set()
         while queue:
             reference = queue.popleft()
@@ -102,7 +104,8 @@ class SeparatedGraph(Graph):
             if path in seen:
                 continue
             seen.add(path)
-            if path.is_relative_to(self.root) and path.relative_to(self.root).parent in {DIAGNOSTICS,HOST_OPEN,OPENED}:
+            if (reference["sha256"] in host_hashes
+                    or path.is_relative_to(self.root) and path.relative_to(self.root).parent in host_families):
                 raise ValueError(f"host diagnostic is reachable from protocol: {reference['path']}")
             if path.suffix == ".jsonl":
                 for _,_,row in read_json_lines(path):
