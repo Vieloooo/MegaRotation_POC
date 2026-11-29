@@ -123,6 +123,51 @@ pub(crate) struct ProbeReport {
     pub replies: Vec<ProbeReply>,
 }
 
+#[cfg(test)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProbeGroupManifest {
+    pub version: u8,
+    pub run_id: Hash32,
+    pub config_hash: Hash32,
+    pub signer: u8,
+    pub recipient: String,
+    pub original_delivery_us: u64,
+    pub round: u64,
+    pub members: [ProbeGroupMemberRef; 3],
+}
+
+#[cfg(test)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProbeGroupMemberRef {
+    pub region: RegionId,
+    pub round: u64,
+    pub source: String,
+    pub source_seq: u64,
+    pub produced_us: u64,
+    pub recipient: String,
+    pub delivered_us: u64,
+    pub raw_ref: FileRef,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct ProbeGroup {
+    config_hash: Hash32,
+    original_delivery_us: u64,
+    members: [CertifiedProbeReport; 3],
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct CertifiedProbeReport {
+    envelope: DeliveredEvent,
+    round: Round,
+    report: Hash32,
+    replies: Vec<probe::ReplyResult>,
+}
+
 fn budget_usable(budget: &SubmissionBudget, now_us: u64, send_in_us: u64) -> bool {
     budget.as_of_tick_us <= now_us
         && now_us < budget.valid_until_us
@@ -404,6 +449,8 @@ pub(crate) enum Input {
         report: Hash32,
         replies: Vec<probe::ReplyResult>,
     },
+    #[cfg(test)]
+    ProbeGroup(ProbeGroup),
     ProbeUnavailable {
         region: RegionId,
         round: Option<u64>,
@@ -457,6 +504,10 @@ impl Event {
         input: Input,
     ) -> Result<Self, &'static str> {
         if matches!(input, Input::Observe { .. } | Input::Round { .. }) {
+            return Err("UNRESOLVED_GOVERNANCE_INPUT");
+        }
+        #[cfg(test)]
+        if matches!(input, Input::ProbeGroup(_)) {
             return Err("UNRESOLVED_GOVERNANCE_INPUT");
         }
         Ok(Self {
@@ -855,6 +906,86 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn probe_group_event(
+        &self,
+        envelope: DeliveredEvent,
+        manifest_bytes: &[u8],
+        reports: [&[u8]; 3],
+        registry: &RegistryRecord,
+    ) -> Result<Event, &'static str> {
+        check_ref(&envelope.raw_ref, manifest_bytes).map_err(|_| "PROBE_GROUP_MANIFEST_REF")?;
+        let manifest: ProbeGroupManifest =
+            serde_json::from_slice(manifest_bytes).map_err(|_| "PROBE_GROUP_MANIFEST_ENCODING")?;
+        if serde_json::to_vec(&manifest).as_deref().ok() != Some(manifest_bytes) {
+            return Err("PROBE_GROUP_MANIFEST_ENCODING");
+        }
+        if manifest.version != 1
+            || manifest.run_id != self.run_id
+            || manifest.config_hash != self.config_hash
+            || envelope.run_id != poc_types::hex(manifest.run_id.as_bytes())
+            || manifest.signer >= 3
+            || manifest.recipient != format!("signer{}", manifest.signer)
+            || envelope.recipient != manifest.recipient
+            || envelope.produced_us > manifest.original_delivery_us
+        {
+            return Err("PROBE_GROUP_SCOPE");
+        }
+        let mut members = Vec::with_capacity(3);
+        for (index, (member, bytes)) in manifest.members.into_iter().zip(reports).enumerate() {
+            if usize::from(member.region.get()) != index
+                || member.round != manifest.round
+                || member.recipient != manifest.recipient
+                || member.delivered_us != manifest.original_delivery_us
+                || member.produced_us > member.delivered_us
+                || member.source.is_empty()
+            {
+                return Err("PROBE_GROUP_MEMBER_SCOPE");
+            }
+            check_ref(&member.raw_ref, bytes).map_err(|_| "PROBE_GROUP_REPORT_REF")?;
+            let child = DeliveredEvent {
+                source: member.source,
+                source_seq: member.source_seq,
+                produced_us: member.produced_us,
+                delivered_us: member.delivered_us,
+                raw_ref: member.raw_ref,
+                ..envelope.clone()
+            };
+            let checked = self.probe_event(
+                child,
+                manifest.signer,
+                0,
+                member.region,
+                member.round,
+                registry,
+                bytes,
+            );
+            let Input::Round {
+                round,
+                report,
+                replies,
+            } = checked.input
+            else {
+                return Err("PROBE_GROUP_REPORT_UNAVAILABLE");
+            };
+            members.push(CertifiedProbeReport {
+                envelope: checked.envelope,
+                round,
+                report,
+                replies,
+            });
+        }
+        Ok(Event {
+            envelope,
+            signer: Some(manifest.signer),
+            input: Input::ProbeGroup(ProbeGroup {
+                config_hash: manifest.config_hash,
+                original_delivery_us: manifest.original_delivery_us,
+                members: members.try_into().map_err(|_| "PROBE_GROUP_MEMBER_SCOPE")?,
+            }),
+        })
+    }
+
     pub fn checkpoint(
         &self,
         through: &EventPoint,
@@ -942,6 +1073,12 @@ impl State {
         {
             return Err("INVALID_DELIVERED_EVENT");
         }
+        #[cfg(test)]
+        if let Input::ProbeGroup(group) = &event.input
+            && group.config_hash != self.config_hash
+        {
+            return Err("PROBE_GROUP_SCOPE");
+        }
         if let Some(seen) = self
             .seen
             .get(&delivered.recipient)
@@ -978,6 +1115,10 @@ impl State {
             actions: Vec::new(),
         };
         if let Err(reason) = self.apply(cfg, crypto, &event, &mut step) {
+            #[cfg(test)]
+            if matches!(event.input, Input::ProbeGroup(_)) {
+                return Err(reason);
+            }
             step.reason = Some(reason.into());
         }
         self.invalidate_unsafe_probes(event.tick(), &mut step);
@@ -1126,6 +1267,8 @@ impl State {
                     });
                 }
             }
+            #[cfg(test)]
+            Input::ProbeGroup(group) => self.apply_probe_group(cfg, crypto, event, group, step)?,
             Input::ProbeUnavailable { region, round } => {
                 let id = event.signer.ok_or("MISSING_SIGNER")?;
                 self.mark_unknown(id, *region, *round, step);
@@ -1258,6 +1401,77 @@ impl State {
             | Input::Poll
             | Input::SignDue { .. } => {}
         }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn apply_probe_group(
+        &mut self,
+        cfg: &Config<'_>,
+        crypto: &impl AuthorityCodec,
+        event: &Event,
+        group: &ProbeGroup,
+        step: &mut Step,
+    ) -> Result<(), &'static str> {
+        let id = event.signer.ok_or("MISSING_SIGNER")?;
+        let signer = usize::from(id);
+        let tick = event.tick();
+        if tick != group.original_delivery_us {
+            return Err("PROBE_GROUP_DELIVERY_TICK");
+        }
+        if !self.signers[signer]
+            .view
+            .as_ref()
+            .and_then(|view| view.clock)
+            .is_some_and(|clock| clock.usable(tick))
+        {
+            return Err("CLOCK_UNSAFE");
+        }
+
+        let mut staged = self.clone();
+        let mut staged_step = step.clone();
+        for member in &group.members {
+            let round = &member.round;
+            if !tick
+                .checked_sub(round.close_us)
+                .is_some_and(|age| age <= probe::FRESH_US)
+            {
+                return Err("PROBE_GROUP_REPORT_OUTSIDE_FRESHNESS");
+            }
+            let region = usize::from(round.region.get());
+            let is_new = staged.signers[signer].regions[region]
+                .last_round
+                .as_ref()
+                .is_none_or(|prior| prior.number < round.number);
+            let log_start = staged_step.probe_log.len();
+            let child = Event {
+                envelope: member.envelope.clone(),
+                signer: Some(id),
+                input: Input::Round {
+                    round: round.clone(),
+                    report: member.report,
+                    replies: member.replies.clone(),
+                },
+            };
+            staged.apply(cfg, crypto, &child, &mut staged_step)?;
+            let applied = &staged.signers[signer].regions[region];
+            let closes = staged_step.probe_log[log_start..].iter().filter(|log| {
+                log.signer == id
+                    && log.region == round.region
+                    && log.round == Some(round.number)
+                    && log.responsive_count == Some(round.count())
+                    && log.close_us == Some(round.close_us)
+            });
+            if !is_new
+                || applied.last_round.as_ref() != Some(round)
+                || applied.last_report != Some(member.report)
+                || closes.count() != 1
+            {
+                return Err("PROBE_GROUP_REPORT_NOT_INSTALLED");
+            }
+        }
+        *self = staged;
+        *step = staged_step;
         Ok(())
     }
 

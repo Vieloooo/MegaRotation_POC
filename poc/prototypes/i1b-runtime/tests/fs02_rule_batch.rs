@@ -30,9 +30,11 @@ use fs02_fixture::{
     FixtureAuthority, PROFILE, RUN, config, envelope, identity_keys, observation_parts, params,
     probe_requests, reference, registry,
 };
-use governance::{Effect, Event, Physical, ProbeReport, State, Step};
+use governance::{
+    Effect, Event, Physical, ProbeGroupManifest, ProbeGroupMemberRef, ProbeReport, State, Step,
+};
 use probe::ReplyResult;
-use types::{FileRef, ProbeReply, SubmissionBudget};
+use types::{DeliveredEvent, FileRef, ProbeReply, SubmissionBudget};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +77,12 @@ enum EventInput {
         round: u64,
         replies: Vec<ReplyInput>,
     },
+    ProbeGroup {
+        signer: u8,
+        tick_us: u64,
+        round: u64,
+        members: [GroupMemberInput; 3],
+    },
     Observation {
         signer: u8,
         tick_us: u64,
@@ -88,6 +96,13 @@ enum EventInput {
         #[serde(deserialize_with = "strict_physical")]
         physical: Vec<Physical>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupMemberInput {
+    region: RegionId,
+    replies: Vec<ReplyInput>,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +189,125 @@ impl ReplyInput {
     }
 }
 
+fn report_json(
+    region: RegionId,
+    round: u64,
+    replies: Vec<ReplyInput>,
+    keys: &[PrivateKey; 15],
+) -> Result<String, Box<dyn Error>> {
+    let requests = probe_requests(region, round).ok_or("invalid challenge round")?;
+    let replies = replies
+        .into_iter()
+        .map(|reply| reply.sign(keys, round))
+        .collect::<Result<_, _>>()?;
+    Ok(serde_json::to_string(&ProbeReport {
+        region,
+        round,
+        requests,
+        replies,
+    })?)
+}
+
+#[derive(Serialize)]
+struct GroupEvidence {
+    manifest_json: String,
+    reports: [ReportEvidence; 3],
+}
+
+#[derive(Serialize)]
+struct ReportEvidence {
+    raw_ref: FileRef,
+    report_json: String,
+}
+
+impl GroupEvidence {
+    fn new(
+        signer: u8,
+        tick_us: u64,
+        round: u64,
+        mut members: [GroupMemberInput; 3],
+        keys: &[PrivateKey; 15],
+    ) -> Result<Self, Box<dyn Error>> {
+        members.sort_by_key(|member| member.region.get());
+        if members.each_ref().map(|member| member.region.get()) != [0, 1, 2] {
+            return Err("probe_group members must contain regions 0, 1 and 2 once each".into());
+        }
+        let (_, close_us) = probe::interval(0, round).ok_or("invalid challenge round")?;
+        let recipient = format!("signer{signer}");
+        let mut references = Vec::with_capacity(3);
+        let mut reports = Vec::with_capacity(3);
+        for GroupMemberInput { region, replies } in members {
+            let report_json = report_json(region, round, replies, keys)?;
+            let raw_ref = reference("probe-round", report_json.as_bytes());
+            references.push(ProbeGroupMemberRef {
+                region,
+                round,
+                source: format!("fixture-probe/{}", region.get()),
+                source_seq: round,
+                produced_us: close_us,
+                recipient: recipient.clone(),
+                delivered_us: tick_us,
+                raw_ref: raw_ref.clone(),
+            });
+            reports.push(ReportEvidence {
+                raw_ref,
+                report_json,
+            });
+        }
+        let manifest = ProbeGroupManifest {
+            version: 1,
+            run_id: RUN,
+            config_hash: PROFILE,
+            signer,
+            recipient,
+            original_delivery_us: tick_us,
+            round,
+            members: references
+                .try_into()
+                .map_err(|_| "invalid probe_group members")?,
+        };
+        Ok(Self {
+            manifest_json: serde_json::to_string(&manifest)?,
+            reports: reports
+                .try_into()
+                .map_err(|_| "invalid probe_group members")?,
+        })
+    }
+
+    fn envelope(&self, seq: u64, tick_us: u64, signer: u8) -> DeliveredEvent {
+        let mut delivered = envelope(
+            seq,
+            tick_us,
+            Some(signer),
+            reference("probe-group-manifest", self.manifest_json.as_bytes()),
+        );
+        delivered.kind = "probe_group".into();
+        delivered
+    }
+
+    fn event(
+        &self,
+        state: &State,
+        delivered: DeliveredEvent,
+        registry: &RegistryRecord,
+    ) -> Result<Event, &'static str> {
+        state.probe_group_event(
+            delivered,
+            self.manifest_json.as_bytes(),
+            self.reports
+                .each_ref()
+                .map(|report| report.report_json.as_bytes()),
+            registry,
+        )
+    }
+}
+
+struct ResolvedEvent {
+    event: Event,
+    round: Option<u64>,
+    group: Option<GroupEvidence>,
+}
+
 impl EventInput {
     fn into_event(
         self,
@@ -183,7 +317,7 @@ impl EventInput {
         registry: &RegistryRecord,
         keys: &[PrivateKey; 15],
         fixture_order: [u8; 3],
-    ) -> Result<(Event, Option<u64>), Box<dyn Error>> {
+    ) -> Result<ResolvedEvent, Box<dyn Error>> {
         match self {
             Self::Probe {
                 signer,
@@ -192,22 +326,30 @@ impl EventInput {
                 round,
                 replies,
             } => {
-                let requests = probe_requests(region, round).ok_or("invalid challenge round")?;
-                let replies = replies
-                    .into_iter()
-                    .map(|reply| reply.sign(keys, round))
-                    .collect::<Result<_, _>>()?;
-                let bytes = serde_json::to_vec(&ProbeReport {
-                    region,
-                    round,
-                    requests,
-                    replies,
-                })?;
+                let report = report_json(region, round, replies, keys)?;
+                let bytes = report.as_bytes();
                 let delivered =
-                    envelope(seq, tick_us, Some(signer), reference("probe-round", &bytes));
-                let event =
-                    state.probe_event(delivered, signer, 0, region, round, registry, &bytes);
-                Ok((event, Some(round)))
+                    envelope(seq, tick_us, Some(signer), reference("probe-round", bytes));
+                let event = state.probe_event(delivered, signer, 0, region, round, registry, bytes);
+                Ok(ResolvedEvent {
+                    event,
+                    round: Some(round),
+                    group: None,
+                })
+            }
+            Self::ProbeGroup {
+                signer,
+                tick_us,
+                round,
+                members,
+            } => {
+                let group = GroupEvidence::new(signer, tick_us, round, members, keys)?;
+                let event = group.event(state, group.envelope(seq, tick_us, signer), registry)?;
+                Ok(ResolvedEvent {
+                    event,
+                    round: Some(round),
+                    group: Some(group),
+                })
             }
             Self::Observation {
                 signer,
@@ -244,7 +386,11 @@ impl EventInput {
                 observation.submission_budget_ref = budget.as_ref().map(|_| raw.clone());
                 resolved.budget = budget.map(|budget| (raw.clone(), budget.resolve(raw)));
                 resolved.physical = physical;
-                Ok((Event::observation(observation, resolved)?, None))
+                Ok(ResolvedEvent {
+                    event: Event::observation(observation, resolved)?,
+                    round: None,
+                    group: None,
+                })
             }
         }
     }
@@ -258,6 +404,8 @@ struct StepRow<'a> {
     round: Option<u64>,
     step: Step,
     state: RequestState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<GroupEvidence>,
 }
 
 #[derive(Serialize)]
@@ -343,7 +491,11 @@ fn run_rule_batch() -> Result<(), Box<dyn Error>> {
             };
             let input: EventInput =
                 serde_json::from_str(raw.get()).map_err(|err| at_event(&err))?;
-            let (event, round) = input
+            let ResolvedEvent {
+                event,
+                round,
+                group,
+            } = input
                 .into_event(
                     raw,
                     step_index,
@@ -371,6 +523,7 @@ fn run_rule_batch() -> Result<(), Box<dyn Error>> {
                         last_request_id: state.requests.last_request_id,
                         last_control_seq: state.requests.last_control_seq,
                     },
+                    group,
                 },
             )
             .map_err(|err| at_event(&err))?;
@@ -379,5 +532,218 @@ fn run_rule_batch() -> Result<(), Box<dyn Error>> {
     }
     write_row(&mut output, &summary)?;
     output.flush()?;
+    Ok(())
+}
+
+#[test]
+fn joint_replay_and_atomic_rejection() -> Result<(), Box<dyn Error>> {
+    use fs02_fixture::{CID, HEAD};
+    use poc_types::domain::{ReplayIndex, ReplayKind, ReplayPosition, ResultKey};
+    use serde_json::json;
+
+    const TICK: u64 = 14_300_000;
+    let public = config();
+    let cfg = params(&public);
+    let keys = identity_keys();
+    let registry = registry(&keys);
+    let members = |round, counts: [u8; 3]| -> [GroupMemberInput; 3] {
+        std::array::from_fn(|index| {
+            let region = index as u8;
+            GroupMemberInput {
+                region: RegionId::new(region).unwrap(),
+                replies: (0..counts[index])
+                    .map(|member| ReplyInput {
+                        pid: Pid::new(5 * region + member).unwrap(),
+                        received_us: round * 1_000_000 + 300_000,
+                        fault: Fault::None,
+                    })
+                    .collect(),
+            }
+        })
+    };
+    let single = |state: &mut State,
+                  seq,
+                  tick,
+                  round,
+                  member: GroupMemberInput|
+     -> Result<Step, Box<dyn Error>> {
+        let report = report_json(member.region, round, member.replies, &keys)?;
+        let delivered = envelope(
+            seq,
+            tick,
+            Some(0),
+            reference("probe-round", report.as_bytes()),
+        );
+        let event = state.probe_event(
+            delivered,
+            0,
+            0,
+            member.region,
+            round,
+            &registry,
+            report.as_bytes(),
+        );
+        Ok(state.step(&cfg, &FixtureAuthority, event)?)
+    };
+    let mut baseline = State::new(RUN, PROFILE);
+    let mut seq = 1;
+    let physical = Physical {
+        branch: 0,
+        result: ResultKey {
+            cid: CID,
+            block_hash: HEAD,
+        },
+        native_hash: HEAD,
+        available: governance::Tip {
+            q: 1,
+            theta_us: 11_200_000,
+        },
+        accepted: ReplayPosition {
+            key_us: 11_200_000,
+            kind: ReplayKind::Espresso,
+            index: ReplayIndex::Espresso(1),
+        },
+        qualified_at_us: 11_200_000,
+    };
+    for round in 12..=14 {
+        let theta = round * 1_000_000 + 200_000;
+        let observation = RawValue::from_string(json!({
+            "kind": "observation", "signer": 0, "tick_us": theta, "q": round - 10,
+            "theta_us": theta, "lease_end_us": 16_000_000, "prefix_complete": true,
+            "incumbent": 0, "physical": if round == 12 { vec![physical.clone()] } else { vec![] },
+            "budget": {"as_of_tick_us": theta, "broadcast_by_us": 15_000_000,
+                "inclusion_min_s": 16, "inclusion_max_s": 16, "valid_until_us": 16_000_000}
+        }).to_string())?;
+        let event = serde_json::from_str::<EventInput>(observation.get())?
+            .into_event(
+                &observation,
+                seq,
+                &baseline,
+                &registry,
+                &keys,
+                default_fixture_order(),
+            )?
+            .event;
+        assert!(
+            baseline
+                .step(&cfg, &FixtureAuthority, event)?
+                .actions
+                .is_empty()
+        );
+        seq += 1;
+        if round < 14 {
+            for member in members(round, [3; 3]) {
+                assert!(
+                    single(&mut baseline, seq, theta + 100_000, round, member)?
+                        .actions
+                        .is_empty()
+                );
+                seq += 1;
+            }
+        }
+    }
+
+    let evidence = GroupEvidence::new(0, TICK, 14, members(14, [3, 4, 5]), &keys)?;
+    let mut replay_state = baseline.clone();
+    let delivered = evidence.envelope(seq, TICK, 0);
+    let original = evidence.event(&replay_state, delivered.clone(), &registry)?;
+
+    let mut other_profile = State::new(RUN, Hash32::new([18; 32]));
+    let poll = envelope(seq, TICK, Some(0), reference("poll", b"poll"));
+    other_profile.step(
+        &cfg,
+        &FixtureAuthority,
+        Event::delivered(poll, Some(0), governance::Input::Poll)?,
+    )?;
+    let other_before = serde_json::to_vec(&other_profile)?;
+    assert_eq!(
+        other_profile.step(&cfg, &FixtureAuthority, original.clone()),
+        Err("PROBE_GROUP_SCOPE")
+    );
+    assert_eq!(serde_json::to_vec(&other_profile)?, other_before);
+
+    let original_step = replay_state.step(&cfg, &FixtureAuthority, original)?;
+    assert_eq!(original_step.log_seq, seq);
+    assert_eq!(original_step.decisions[0].reason, "STALL_ELIGIBLE");
+    assert_eq!(original_step.decisions[0].target, RegionId::new(1).ok());
+    assert_eq!(original_step.reason.as_deref(), Some("NO_QUORUM"));
+    assert!(
+        matches!(original_step.actions.as_slice(), [Effect::Propose { payload, signer: 0, .. }]
+        if payload.request_id == 1 && payload.control_seq == 1 && payload.intent.enabled_mask == 6)
+    );
+    assert_eq!(replay_state.requests.history.len(), 1);
+    assert_eq!(
+        original_step
+            .probe_log
+            .iter()
+            .map(|row| row.responsive_count)
+            .collect::<Vec<_>>(),
+        [Some(3), Some(4), Some(5)]
+    );
+
+    let replay_before = serde_json::to_vec(&replay_state)?;
+    let replay_delivery = DeliveredEvent {
+        seq: seq + 1,
+        delivered_us: 20_000_000,
+        ..delivered
+    };
+    let replay = evidence.event(&replay_state, replay_delivery.clone(), &registry)?;
+    assert_eq!(
+        replay_state.step(&cfg, &FixtureAuthority, replay)?,
+        original_step
+    );
+    let changed = GroupEvidence::new(0, TICK, 14, members(14, [3, 4, 4]), &keys)?;
+    let changed_delivery = DeliveredEvent {
+        raw_ref: reference("probe-group-manifest", changed.manifest_json.as_bytes()),
+        ..replay_delivery
+    };
+    let conflict = changed.event(&replay_state, changed_delivery, &registry)?;
+    assert_eq!(
+        replay_state.step(&cfg, &FixtureAuthority, conflict),
+        Err("CONFLICTING_EVENT")
+    );
+    assert_eq!(serde_json::to_vec(&replay_state)?, replay_before);
+
+    let [_, _, prior_c] = members(14, [3; 3]);
+    assert!(
+        single(&mut baseline, seq, TICK, 14, prior_c)?
+            .actions
+            .is_empty()
+    );
+    seq += 1;
+    let atomic_before = serde_json::to_vec(&baseline)?;
+    let delivered = evidence.envelope(seq, TICK, 0);
+    let bad_group = evidence.event(&baseline, delivered.clone(), &registry)?;
+    assert_eq!(
+        baseline.step(&cfg, &FixtureAuthority, bad_group),
+        Err("CONFLICTING_PROBE_REPORT")
+    );
+    assert_eq!(serde_json::to_vec(&baseline)?, atomic_before);
+
+    let original_reports = evidence
+        .reports
+        .each_ref()
+        .map(|row| row.report_json.as_bytes());
+    let mut wrong_report = original_reports[0].to_vec();
+    wrong_report.push(b'\n');
+    let [_, b, c] = original_reports;
+    assert!(matches!(
+        baseline.probe_group_event(
+            delivered,
+            evidence.manifest_json.as_bytes(),
+            [&wrong_report, b, c],
+            &registry
+        ),
+        Err("PROBE_GROUP_REPORT_REF")
+    ));
+    assert_eq!(serde_json::to_vec(&baseline)?, atomic_before);
+
+    let [_, later_b, _] = members(14, [3, 4, 5]);
+    let next = single(&mut baseline, seq, TICK, 14, later_b)?;
+    assert_eq!(next.log_seq, seq);
+    assert!(
+        matches!(next.actions.as_slice(), [Effect::Propose { payload, .. }]
+        if payload.request_id == 1 && payload.control_seq == 1 && payload.intent.enabled_mask == 2)
+    );
     Ok(())
 }
