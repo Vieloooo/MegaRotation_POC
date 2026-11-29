@@ -188,6 +188,12 @@ def ack_effects(events, archive, manifest, results):
             effects[event.raw.sha256] = (event.row["seq"], [record["kind"] for record in obj["effects"]])
             for record in obj["effects"]:
                 lifecycle = record["kind"].get("Lifecycle")
+                if lifecycle and lifecycle["event"] == "prepared" and obj["status"] == 1:
+                    cid = hex_value(lifecycle["cid"])
+                    results.native_prepared.setdefault((cid,pid), {
+                        "tick_us":at, "seq":event.row["seq"], "logical_step":grant["logical_step_id"],
+                        "durable_hash":hex_value(obj["durable_step_hash"]), "original":event.raw.loc(),
+                    })
                 if lifecycle and lifecycle["event"] == "started":
                     cid = bytes(lifecycle["cid"]).hex()
                     start = step_input.get("Start")

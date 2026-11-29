@@ -6,6 +6,7 @@ from pathlib import Path
 from archive import Archive, REPO, decode, digest, l1_position, order, position, uint
 from p1_evidence import force_window, publisher_path
 from prefixes import hex_value
+from release_entry import installed_anchor
 from rules import DRIVER_READER, SIGNERS, issue, recovery_reason
 
 STREAMS = ("frames", "controls", "batches", "g_rows", "d_rows", "fault_receipts")
@@ -516,6 +517,12 @@ def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
     if name in {"E2", "P1"}:
         resume = receipts[0] if receipts and len(receipts) == 1 else None
         recovered_enter_coverage(case, resume)
+        if resume is not None:
+            try:
+                installed_anchor(archive, manifest, case, resume)
+            except (OSError, KeyError) as error:
+                eq(None, "case/R2-installed-cut", "regional", "original worker Ready, Start and install at the frozen cut",
+                   "five sealed worker proofs", str(error))
         release = facts.release_details.get(resume.tx_hash) if resume is not None else None
         reconcile = release and release["reconciliations"]
         eq(True if reconcile else None, "case/control-release-reconcile", "governance",
