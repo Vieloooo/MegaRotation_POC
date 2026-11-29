@@ -215,6 +215,49 @@ class CaptureTest(unittest.TestCase):
         records["reconcile_same_original_tx"] = (release, original)
         self.assertFalse(bundle.reconcile_complete(records, policy))
 
+    def test_old_batch_drain_binds_original_restore_without_replacing_selector(self):
+        port_plan = run.load_json(run.HERE / "port-plan.json")
+        drains = port_plan["old_batch_drain"]
+        self.assertEqual(len(drains), 17)
+        for case, spec in drains.items():
+            scenario = run.load_json(run.HERE / f"cases/{case}.json")
+            profile = run.load_json(run.HERE / scenario["profile"]["path"])
+            self.assertEqual(run.old_batch_drain_input(spec, scenario, profile, "case"),
+                             {"kind": "first_committed_fifo_range", **spec})
+        for case in ("B1", "B1-certifier-b32", "lost-batch-reply", "B1-x02-included-before-reconcile"):
+            root = self.root / case
+            root.mkdir()
+            archive = force.Archive(root)
+            ref, scenario, profile = bundle.copy_inputs(archive, run.HERE, run.HERE / f"cases/{case}.json")
+            entry = bundle.bind_corpus(archive, scenario, run.HERE)
+            self.assertIn(run.OLD_BATCH_DRAIN_ADAPTER, entry["required_adapters"])
+            manifest = {"case_id": case, "scenario": ref, "run_id": scenario["run_id"],
+                        "attempt_id": case, "materials": profile["materials"], "limits": profile["limits"],
+                        "binary_sha256": {}, "wall_pause": None, "verification_scope": "case"}
+            invocation = run.write_native_invocation(SimpleNamespace(candidate="b"*40), archive, manifest, {})
+            native = bundle.decode(bundle.checked_ref(root, invocation).read_bytes())
+            authorization = bundle.decode(bundle.checked_ref(root, native["boundary_plan_ref"]).read_bytes())
+            self.assertEqual(native["scenario"], ref)
+            self.assertEqual(native["boundary_plan_ref"], manifest["boundary_plan"])
+            self.assertEqual(authorization["scenario_sha256"], ref["sha256"])
+            self.assertEqual(authorization["old_batch_drain"], {"kind": "first_committed_fifo_range", **drains[case]})
+            self.assertEqual(authorization["rule"], port_plan["routing"].get(case, {"kind": "old_batch_drain_only"}))
+        self.assertEqual(drains["lost-batch-reply"]["reopen_batch_id"], 3)
+        self.assertEqual(drains["B1-certifier-b32"]["service"], "certifier")
+        self.assertFalse(set(drains) & {"E2", "E2-E-first", "E2-B-first", "P1", "B1-batcher-b30",
+                                         "B1-batcher-b31", "B1-certifier-b30", "B1-certifier-b31",
+                                         "E2-t11-expire-equality", "resume-long-v2"})
+
+    def test_old_batch_drain_rejects_stop_wrong_role_and_anticipated_target(self):
+        scenario = run.load_json(run.HERE / "cases/lost-batch-reply.json")
+        profile = run.load_json(run.HERE / scenario["profile"]["path"])
+        for malformed in ({"reopen_batch_id": 1, "service": "batcher"},
+                          {"reopen_batch_id": 2, "service": "batcher"},
+                          {"reopen_batch_id": 3, "service": "certifier"},
+                          {"reopen_batch_id": 3, "service": "batcher", "target_height": 70}):
+            with self.assertRaisesRegex(run.InputError, "old-batch drain"):
+                run.old_batch_drain_input(malformed, scenario, profile, "case")
+
     def test_typed_boundary_digest_and_e2_stop_only_change(self):
         for case, expected in (("E2", None), ("B1-recovery-b61", 61)):
             root = self.root / case

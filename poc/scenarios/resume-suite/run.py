@@ -21,7 +21,7 @@ from bundle import (
 from capture import AUTHORITY, native_resume
 from force_tools import runner as force
 from inputs import InputError, HERE, load_json
-from prepare_inputs import POSITIONED_END_TO_END, STATE_MACHINE_CASES
+from prepare_inputs import OLD_BATCH_DRAIN_ADAPTER, POSITIONED_END_TO_END, STATE_MACHINE_CASES
 from schedule import SCHEDULE
 
 LOCK = Path("/tmp/megaroation-poc-heavy.lock")
@@ -223,14 +223,63 @@ def check_directed_originals(root, old):
         raise InputError("checker authorization view differs from named originals")
 
 
-def write_native_invocation(args, archive, manifest, tools):
-    genesis = archive.files["genesis"]
-    checked_ref(archive.root, genesis)
-    case_id = manifest["case_id"]
+def old_batch_drain_input(spec, scenario, profile, verification_scope):
+    if not isinstance(spec, dict) or set(spec) != {"reopen_batch_id", "service"}:
+        raise InputError("old-batch drain requires a named service and reopen fault batch")
+    role = spec["service"]
+    restore = spec["reopen_batch_id"]
+    if (role not in ("batcher", "certifier") or type(restore) is not int or restore <= 0
+            or profile["sequence_window_blocks"] != 28 or verification_scope != "case"
+            or scenario["end"]["freeze"]["kind"] != "none"):
+        raise InputError("old-batch drain requires an N28 Batcher or Certifier outage")
+    edges = [(batch["id"], batch["trigger"]["kind"], op["running"])
+             for batch in scenario["fault_batches"] for op in batch["operations"]
+             if op["op"] == "service" and op["role"] == role]
+    if (len(edges) != 2 or edges[0][0] >= restore or edges[0][1:] != ("tick", False)
+            or edges[1] != (restore, "tick", True)):
+        raise InputError("old-batch drain restore differs from the original Scenario")
+    return {"kind": "first_committed_fifo_range", **spec}
+
+
+def bound_port_plan(archive):
     plan_file = HERE / "port-plan.json"
     plan_key = plan_file.relative_to(force.REPO).as_posix()
     source = archive.files.get(plan_key)
-    plan = load_json(checked_ref(archive.root, source) if source else plan_file)
+    return load_json(checked_ref(archive.root, source) if source else plan_file)
+
+
+def bind_boundary_plan(archive, manifest, plan):
+    case_id = manifest["case_id"]
+    rule = plan["routing"].get(case_id)
+    drain = plan.get("old_batch_drain", {}).get(case_id)
+    directed = manifest.get("directed_resume")
+    if directed is not None:
+        check_directed_originals(archive.root, manifest)
+        rule = {**rule, "directed_authorization": {
+            "raw_tx_sha256": directed["raw_tx_ref"]["sha256"],
+            "request_sha256": directed["request_ref"]["sha256"],
+        }}
+    if rule is None and drain is None:
+        return None
+    if manifest.get("scenario") is None:
+        raise InputError("bound boundary plan requires the original Scenario FileRef")
+    scenario_file = checked_ref(archive.root, manifest["scenario"])
+    document = {"schema_version": 1, "case_id": case_id, "rule": rule or {"kind": "old_batch_drain_only"}}
+    if drain is not None:
+        scenario = load_json(scenario_file)
+        profile = load_json(checked_ref(archive.root, scenario["profile"]))
+        authorization = old_batch_drain_input(drain, scenario, profile, manifest.get("verification_scope", "case"))
+        document.update(scenario_sha256=manifest["scenario"]["sha256"], old_batch_drain=authorization)
+    ref = archive.put("boundary_plan", "inputs/boundary-plan.json", force.json_bytes(document))
+    manifest["boundary_plan"] = ref
+    return ref
+
+
+def write_native_invocation(args, archive, manifest, tools):
+    genesis = archive.files["genesis"]
+    checked_ref(archive.root, genesis)
+    plan = bound_port_plan(archive)
+    case_id = manifest["case_id"]
     invocation = {
         "candidate": args.candidate, "attempt_id": manifest["attempt_id"], "run_id": manifest["run_id"],
         "case_id": case_id, "scenario": manifest.get("scenario"),
@@ -240,22 +289,12 @@ def write_native_invocation(args, archive, manifest, tools):
         "genesis": genesis, "boundary_plan": plan["cases"].get(case_id),
         "limits": manifest["limits"],
     }
-    rule = plan["routing"].get(case_id)
+    ref = bind_boundary_plan(archive, manifest, plan)
+    if ref is not None:
+        invocation["boundary_plan_ref"] = ref
     directed = manifest.get("directed_resume")
     if directed is not None:
-        check_directed_originals(archive.root, manifest)
         invocation["directed_resume"] = directed
-        rule = {**rule, "directed_authorization": {
-            "raw_tx_sha256": directed["raw_tx_ref"]["sha256"],
-            "request_sha256": directed["request_ref"]["sha256"],
-        }}
-    if rule is not None:
-        if manifest.get("scenario") is None:
-            raise InputError("bound boundary plan requires the original Scenario FileRef")
-        checked_ref(archive.root, manifest["scenario"])
-        document = {"schema_version": 1, "case_id": case_id, "rule": rule}
-        plan_ref = archive.put("boundary_plan", "inputs/boundary-plan.json", force.json_bytes(document))
-        manifest["boundary_plan"] = invocation["boundary_plan_ref"] = plan_ref
     projection = archive.files.get("public_config_projection")
     if projection is not None and not getattr(args, "omit_projection", False):
         checked_ref(archive.root, projection)
@@ -627,6 +666,8 @@ def capture(args):
                     directed = companion
             bind_directed_input(directed, archive, manifest)
         bind_sources(archive)
+        if args.command == "prepare" and OLD_BATCH_DRAIN_ADAPTER in manifest["requested_adapters"]:
+            bind_boundary_plan(archive, manifest, bound_port_plan(archive))
         archive.verify()
         if args.command in ("preflight", "native-preflight", "develop", "execute"):
             binary = bind_binary(args, archive, manifest)

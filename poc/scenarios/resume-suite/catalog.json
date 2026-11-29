@@ -101,7 +101,9 @@
       "input_status": "PREPARED",
       "execution": "NOT_RUN",
       "layer": "end_to_end",
-      "required_adapters": [],
+      "required_adapters": [
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
+      ],
       "check": "h1 已收录、h2 已公开但尚未组包。查同目录重开、晚批和真实同高分歧，参考 b33/h70，双 D 验至 h′+11。"
     },
     "B1-batcher-b30": {
@@ -150,7 +152,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "验证 h2 所在批次及实际 b32 收录端点"
+        "验证 h2 所在批次及实际 b32 收录端点",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "核对第一份有效 h2 批次实收录 b32。b30/31 普通 h2 且零控制，b32 观察已确定 D[h2] 与真实分歧。"
     },
@@ -186,7 +189,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "原请求释放后仅扣 governance 原交易，从 b33 改为 b34；参考释放后 65541000 µs"
+        "原请求释放后仅扣 governance 原交易，从 b33 改为 b34；参考释放后 65541000 µs",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "配对控制从 b33 推迟到 b34。两臂绑定同一已签请求，切面和 origin 按实际收录重算。"
     },
@@ -196,7 +200,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "按实际新 cid 和首批对象单独控制 b60 收录，维持 L1 出块"
+        "按实际新 cid 和首批对象单独控制 b60 收录，维持 L1 出块",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "首个恢复普通块 h71 已入 G，只延迟指定恢复首批至 b60；按 b61 等号及晚一块规则检查 D。"
     },
@@ -206,7 +211,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "按实际新 cid 和首批对象单独控制 b61 收录，维持 L1 出块"
+        "按实际新 cid 和首批对象单独控制 b61 收录，维持 L1 出块",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "首个恢复普通块 h71 已入 G，只延迟指定恢复首批至 b61；按 b61 等号及晚一块规则检查 D。"
     },
@@ -216,7 +222,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "按实际新 cid 和首批对象单独控制 b62 收录，维持 L1 出块"
+        "按实际新 cid 和首批对象单独控制 b62 收录，维持 L1 出块",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "首个恢复普通块 h71 已入 G，只延迟指定恢复首批至 b62；按 b61 等号及晚一块规则检查 D。"
     },
@@ -226,7 +233,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS06 具名实际 RESUME cut 等待选择器"
+        "RS06 具名实际 RESUME cut 等待选择器",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "A 先应用，B 在同一个公开位置 WAIT，补真实 cut 后原位原子重放。"
     },
@@ -236,7 +244,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS06 具名实际 RESUME L1 等待选择器"
+        "RS06 具名实际 RESUME L1 等待选择器",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "B 缺 finalized L1 前缀；补齐后才承担同一职责。"
     },
@@ -246,7 +255,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS06 具名实际 RESUME 水位等待选择器"
+        "RS06 具名实际 RESUME 水位等待选择器",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "B 缺持续公开水位，不能越过原 act 键。"
     },
@@ -289,7 +299,9 @@
       "input_status": "PREPARED",
       "execution": "NOT_RUN",
       "layer": "end_to_end",
-      "required_adapters": [],
+      "required_adapters": [
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
+      ],
       "check": "下一次真实已释放广播丢回复，对账同一原交易、nonce 和回执，不重复应用。"
     },
     "E2-l1_mining-wait": {
@@ -344,7 +356,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查"
+        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "D B 在生成真实历史切面前，按同一持久状态和已证 L1/DA 重开。核对 checkpoint、CID、原位重放与从 genesis 逐高复算。",
       "verification_scope": "case"
@@ -355,7 +368,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查"
+        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "GFR B 在持久应用真实 RESUME 后重开。核对 checkpoint、CID、原位重放与从 genesis 逐高复算。",
       "verification_scope": "case"
@@ -366,7 +380,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查"
+        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "D B 在首个恢复批次真实收录后重开并重放该原始前缀。核对 checkpoint、CID、原位重放与从 genesis 逐高复算。",
       "verification_scope": "case"
@@ -399,7 +414,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS01 具名逐高切面输入及 RS05 T14 整步 WAIT 检查"
+        "RS01 具名逐高切面输入及 RS05 T14 整步 WAIT 检查",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "只扣 GFR B 的真实历史切面 h′ 必需依赖。A 可继续，B 在原位 WAIT，补齐后原子应用一次。",
       "verification_scope": "case"
@@ -410,7 +426,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS01 具名逐高首子块输入及 RS05 T14 首子块 WAIT 检查"
+        "RS01 具名逐高首子块输入及 RS05 T14 首子块 WAIT 检查",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "GFR B 已应用 h′ 后，只扣自身验证 h′+1 的真实依赖。原 h′ 分配依然提交，B 在首子块等待。",
       "verification_scope": "case"
@@ -421,7 +438,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS03 原始 DA 未发布边界及 RS01 具名 Batcher 重开"
+        "RS03 原始 DA 未发布边界及 RS01 具名 Batcher 重开",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "在 B1 实际重开后匹配原 h2 job 已持久正文、DA 回执尚未发布的边界，观察真实退出和重开。"
     },
@@ -431,7 +449,8 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "RS03 原始收录未记账边界及 RS01 具名 Batcher 重开"
+        "RS03 原始收录未记账边界及 RS01 具名 Batcher 重开",
+        "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
       ],
       "check": "在 B1 实际重开后匹配原 h2 job 成功收录但未本地记账，退出重开后按原 raw 交易对账。"
     },

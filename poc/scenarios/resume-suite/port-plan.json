@@ -1,6 +1,25 @@
 {
   "version": 1,
   "status": "RS06_TYPED_ROUTING_V1",
+  "old_batch_drain": {
+    "B1": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-certifier-b32": {"reopen_batch_id": 2, "service": "certifier"},
+    "B1-late-control": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-recovery-b60": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-recovery-b61": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-recovery-b62": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-cut-reader-delay": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-l1-reader-delay": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-espresso-reader-delay": {"reopen_batch_id": 2, "service": "batcher"},
+    "lost-batch-reply": {"reopen_batch_id": 3, "service": "batcher"},
+    "B1-x05-before-cut": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-x05-after-apply": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-x05-after-first-batch": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-t14-fill-wait": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-t14-first-child-wait": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-x02-da-bytes-without-receipt": {"reopen_batch_id": 2, "service": "batcher"},
+    "B1-x02-included-before-reconcile": {"reopen_batch_id": 2, "service": "batcher"}
+  },
   "cases": {
     "E3b": {
       "preconditions": [

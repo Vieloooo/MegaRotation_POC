@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{
     PortResult,
     api::{Delivery, FileRef, Hash32, L1Lane, L1Position, ReaderId, ResumePair, TxIntent, VERSION},
-    config::{BoundInput, EspressoMode, FaultOperation, Trigger},
+    config::{BoundInput, EspressoMode, FaultOperation, Freeze, ServiceRole, Trigger},
 };
 use crate::m1_smoke::{
     check,
@@ -243,6 +243,7 @@ enum ResumeStream {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Rule {
+    OldBatchDrainOnly,
     DeferResumeOneBlock {
         reference_first_block: u64,
     },
@@ -344,6 +345,47 @@ struct Plan {
     schema_version: u16,
     case_id: String,
     rule: Rule,
+    scenario_sha256: Option<String>,
+    old_batch_drain: Option<OldBatchDrain>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum OldBatchDrain {
+    FirstCommittedFifoRange {
+        reopen_batch_id: u64,
+        service: ServiceRole,
+    },
+}
+
+impl OldBatchDrain {
+    fn validate(self, input: &BoundInput) -> PortResult<()> {
+        let Self::FirstCommittedFifoRange {
+            reopen_batch_id,
+            service,
+        } = self;
+        check(
+            matches!(service, ServiceRole::Batcher | ServiceRole::Certifier)
+                && input.profile.sequence_window_blocks == 28
+                && matches!(input.scenario.end.freeze, Freeze::None {}),
+            "old-batch drain requires an N28 Batcher or Certifier outage",
+        )?;
+        let mut edges = input.scenario.fault_batches.iter().flat_map(|batch| {
+            batch.operations.iter().filter_map(move |op| match op {
+                FaultOperation::Service { role, running } if *role == service => {
+                    Some((batch.id, matches!(batch.trigger, Trigger::Tick { .. }), *running))
+                }
+                _ => None,
+            })
+        });
+        check(
+            matches!(edges.next(), Some((stop, true, false)) if stop < reopen_batch_id)
+                && edges.next() == Some((reopen_batch_id, true, true))
+                && edges.next().is_none(),
+            "old-batch drain restore differs from the original Scenario",
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(PartialEq)]
@@ -412,6 +454,7 @@ struct Enabled {
     case_id: String,
     plan_ref: FileRef,
     rule: Rule,
+    old_batch_drain: Option<OldBatchDrain>,
     last_tick: u64,
     hard_end: u64,
     finished: bool,
@@ -493,6 +536,18 @@ impl Boundary {
             plan.schema_version == VERSION && plan.case_id == input.scenario.case_id,
             "boundary plan version or case differs",
         )?;
+        check(
+            plan.old_batch_drain.is_some() == plan.scenario_sha256.is_some()
+                && (!matches!(&plan.rule, Rule::OldBatchDrainOnly) || plan.old_batch_drain.is_some()),
+            "old-batch drain requires its paired Scenario digest and authorization",
+        )?;
+        if let Some(drain) = plan.old_batch_drain {
+            check(
+                plan.scenario_sha256.as_deref() == Some(input.scenario_sha256.as_str()),
+                "old-batch drain Scenario digest differs from the original",
+            )?;
+            drain.validate(input)?;
+        }
         let (ordering_stopped_from, windows) = plan.rule.validate(input)?;
         let hard_end = input.scenario.end.hard_end_us;
         Ok(Self(Some(Enabled {
@@ -500,6 +555,7 @@ impl Boundary {
             case_id: plan.case_id,
             plan_ref,
             rule: plan.rule,
+            old_batch_drain: plan.old_batch_drain,
             last_tick: 0,
             hard_end,
             finished: false,
@@ -519,6 +575,21 @@ impl Boundary {
             x02_armed_tick: None,
             x02_result: None,
         })))
+    }
+
+    /// The Hub calls this with the actual successful service restore and archives its own effects.
+    pub(crate) fn old_batch_drain_authorization(
+        &self,
+        reopen_batch_id: u64,
+        service: ServiceRole,
+    ) -> Option<&FileRef> {
+        let state = self.0.as_ref()?;
+        let OldBatchDrain::FirstCommittedFifoRange {
+            reopen_batch_id: approved_id,
+            service: approved_service,
+        } = state.old_batch_drain?;
+        (reopen_batch_id == approved_id && service == approved_service && !state.finished)
+            .then_some(&state.plan_ref)
     }
 
     pub(crate) fn observe(&mut self, at: Delivery, input: Observation<'_>) -> PortResult<Decision> {
@@ -634,6 +705,7 @@ impl Rule {
         let hard = input.scenario.end.hard_end_us;
         let last_block = input.profile.limits.l1_through_block;
         match self {
+            Self::OldBatchDrainOnly => {}
             Self::DeferResumeOneBlock {
                 reference_first_block,
             } => {
@@ -1817,6 +1889,7 @@ impl Enabled {
 
     fn unreleased(&self, notes: &mut Vec<Note>) {
         match &self.rule {
+            Rule::OldBatchDrainOnly => {}
             Rule::BatcherRestartBoundary { .. } if self.x02_result.is_none() =>
                 notes.push(Note::miss("x02_actual_restart_not_observed", None)),
             Rule::BatcherRestartBoundary { .. } => {}
@@ -1947,12 +2020,29 @@ mod tests {
             let bound = BoundInput::load(&root.join(name), &root).unwrap();
             let port: Value =
                 serde_json::from_slice(&fs::read(source.join("port-plan.json")).unwrap()).unwrap();
-            let plan =
-                (!port["routing"][case].is_null()).then(|| {
-                    write(&root, "inputs/boundary-plan.json", &serde_json::to_vec(
-                    &json!({"schema_version":1, "case_id":case, "rule":port["routing"][case]})
-                ).unwrap())
-                });
+            let rule = &port["routing"][case];
+            let drain = &port["old_batch_drain"][case];
+            let plan = (!rule.is_null() || !drain.is_null()).then(|| {
+                let rule = if rule.is_null() {
+                    json!({"kind": "old_batch_drain_only"})
+                } else {
+                    rule.clone()
+                };
+                let mut plan = json!({"schema_version": 1, "case_id": case, "rule": rule});
+                if !drain.is_null() {
+                    plan["scenario_sha256"] = json!(scenario_ref.sha256);
+                    plan["old_batch_drain"] = json!({
+                        "kind": "first_committed_fifo_range",
+                        "reopen_batch_id": drain["reopen_batch_id"],
+                        "service": drain["service"],
+                    });
+                }
+                write(
+                    &root,
+                    "inputs/boundary-plan.json",
+                    &serde_json::to_vec(&plan).unwrap(),
+                )
+            });
             let invocation = write(
                 &root,
                 "inputs/runtime-invocation.json",
@@ -1974,6 +2064,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn rs06_boundary_old_batch_drain_requires_the_actual_restore() {
+        let input = Input::new("lost-batch-reply");
+        let mut selector = input.selector();
+        assert!(selector.old_batch_drain_authorization(2, ServiceRole::Batcher).is_none());
+        assert!(selector.old_batch_drain_authorization(3, ServiceRole::Certifier).is_none());
+        let received = selector.old_batch_drain_authorization(3, ServiceRole::Batcher).unwrap();
+        assert_eq!(received.path, "inputs/boundary-plan.json");
+        selector.finish(input.1.scenario.end.hard_end_us).unwrap();
+        assert!(selector.old_batch_drain_authorization(3, ServiceRole::Batcher).is_none());
+        assert!(Input::new("B1-batcher-b31").selector()
+            .old_batch_drain_authorization(2, ServiceRole::Batcher).is_none());
     }
 
     fn delivery(id: u64, tick_us: u64) -> Delivery {

@@ -8,6 +8,7 @@ from force_tools import runner as force
 from schedule import END_US, FREEZE_US, SCHEDULE, SEEDS, espresso, long_schedule, numbered, service, tick
 
 HERE = Path(__file__).resolve().parent
+OLD_BATCH_DRAIN_ADAPTER = "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
 NEXT_REGULAR_SUCCESS_CASES = {
     "B1-x02-da-bytes-without-receipt",
     "B1-x02-included-before-reconcile",
@@ -62,6 +63,7 @@ def json_bytes(value):
 
 def generate():
     output, catalog = {}, {}
+    drains = json.loads((HERE / "port-plan.json").read_bytes()).get("old_batch_drain", {})
     config = (HERE / "materials/config.bin").read_bytes()
     domain = b"PoC/PublicConfig/v1"
     config_ref = force.digest(len(domain).to_bytes(8, "big") + domain + len(config).to_bytes(8, "big") + config)
@@ -97,8 +99,11 @@ def generate():
             },
         })
         layer = "component" if name in STATE_MACHINE_CASES else "end_to_end"
+        required = list(adapters or ())
+        if name in drains:
+            required.append(OLD_BATCH_DRAIN_ADAPTER)
         catalog[name] = {"scenario": path, "input_status": "PREPARED", "execution": "NOT_RUN",
-                         "layer": layer, "required_adapters": adapters or [], "check": check}
+                         "layer": layer, "required_adapters": required, "check": check}
         if name in STATE_MACHINE_CASES:
             catalog[name]["verification_scope"] = "state_machine"
         elif name in POSITIONED_END_TO_END:
@@ -237,6 +242,8 @@ def generate():
     case(SCHEDULE, long_schedule(), "六轮真实 seed 日程；1800 秒冻结 p*，1860 秒检查双 D 与命中覆盖。",
          profile="n64-long", stop=END_US, schedule=SCHEDULE)
 
+    if unknown := set(drains) - catalog.keys():
+        raise ValueError(f"old-batch drain references unknown cases: {', '.join(sorted(unknown))}")
     output["catalog.json"] = json_bytes({
         "version": 1, "genesis": reference("materials/genesis.bin"),
         "public_config_projection": reference("materials/public-config.projection.json"),
