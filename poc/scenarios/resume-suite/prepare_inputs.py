@@ -122,18 +122,18 @@ def generate():
              f"首个恢复普通块 h71 已入 G，只延迟指定恢复首批至 b{block}；按 b61 等号及晚一块规则检查 D。",
              profile="n28-batches",
              adapters=[f"按实际新 cid 和首批对象单独控制 b{block} 收录，维持 L1 出块"])
-    case("B1-cut-reader-delay", [*b1, *held("gfr_b", "cut", "resume/b33/tx1/log1", 67_000_000, 77_200_000)],
+    case("B1-cut-reader-delay", b1,
          "A 先应用，B 在同一个公开位置 WAIT，补真实 cut 后原位原子重放。",
-         profile="n28-batches", adapters=["匹配 b33 实际交易内配对位置，报告引用未命中"])
-    case("B1-l1-reader-delay", [*b1, *held("gfr_b", "l1", "b33", 67_000_000, 77_200_000)],
-         "B 缺 finalized L1 前缀；补齐后才承担同一职责。", profile="n28-batches")
-    case("B1-espresso-reader-delay", [*b1, *held("gfr_b", "espresso", "theta/76000000", 75_999_000, 77_200_000)],
+         profile="n28-batches", adapters=["RS06 具名实际 RESUME cut 等待选择器"])
+    case("B1-l1-reader-delay", b1,
+         "B 缺 finalized L1 前缀；补齐后才承担同一职责。", profile="n28-batches",
+         adapters=["RS06 具名实际 RESUME L1 等待选择器"])
+    case("B1-espresso-reader-delay", b1,
          "B 缺持续公开水位，不能越过原 act 键。", profile="n28-batches",
-         adapters=["通过实际 θ 定位首个覆盖 act 的 PELG，再按具名读者扣留"])
-    case("DA-reader-wait", [*(item for reader in ("d_a", "d_b", "signer0", "signer1", "signer2")
-                              for item in held(reader, "da", "batch/b7/h2", 13_900_000, 64_000_000))],
+         adapters=["RS06 具名实际 RESUME 水位等待选择器"])
+    case("DA-reader-wait", [],
          "已接纳 h2 的 DA 过 b31 仍缺。读者原位 WAIT，匹配承诺的 DA 补齐后正常执行，零控制。",
-         adapters=["按真实 b7/h2 收据解析 DA commitment"])
+         adapters=["RS06 具名已接纳批次 DA 等待选择器"])
     case("E2-one-signer", [*e2, *(tick(time, *({"op": "signer", "signer": i, "running": running}
                                               for i in (1, 2))) for time, running in (
                                                   (63_490_000, False), (67_000_000, True)))],
