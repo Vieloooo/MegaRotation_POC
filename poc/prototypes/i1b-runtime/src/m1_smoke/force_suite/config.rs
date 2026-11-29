@@ -1,6 +1,9 @@
 //! Original Force suite role bytes and the inputs consumed by the native profile.
 
-use super::types::{BackendKind, FileRef, Limits, ScenarioInput, ScenarioProvenance, SuiteProfile};
+use super::types::{
+    BackendKind, FileRef, Freeze, Limits, ScenarioInput, ScenarioProvenance, StopCondition,
+    SuiteProfile,
+};
 use crate::{
     Id, hash_parts,
     m1_smoke::{
@@ -14,6 +17,7 @@ use poc_types::domain::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use sim_espresso::LogCapacity;
 use std::{
     fs,
     io::Write,
@@ -119,6 +123,7 @@ pub(crate) struct RunInput {
     pub inputs: PublicInputs,
     pub policy: InitialPolicy,
     pub clocks: ClockAndLinks,
+    ordering_capacity: LogCapacity,
 }
 
 impl RunInput {
@@ -147,6 +152,11 @@ impl RunInput {
         )?;
 
         let root = input_root.canonicalize()?;
+        let ordering_capacity = if verified_long_schedule(&scenario, &root)?.is_some() {
+            LogCapacity::LONG
+        } else {
+            LogCapacity::STANDARD
+        };
         let registry: RegistryMaterial = read_ref(&root, &profile.registry, "registry")?;
         let public: PublicMaterial = read_ref(&root, &profile.public_config, "public_config")?;
         let policy: InitialPolicy = read_ref(&root, &profile.policy_history, "policy_history")?;
@@ -193,8 +203,64 @@ impl RunInput {
             inputs,
             policy,
             clocks,
+            ordering_capacity,
         })
     }
+
+    pub fn ordering_capacity(&self) -> LogCapacity {
+        self.ordering_capacity
+    }
+}
+
+pub(super) fn verified_long_schedule(
+    scenario: &ScenarioInput,
+    package: &Path,
+) -> M1Result<Option<String>> {
+    let Some(schedule) = &scenario.schedule else {
+        return Ok(None);
+    };
+    check(
+        schedule.format == "force-long-v1"
+            && schedule.file.sha256
+                == "952aef95d287132936cba7c02bfbe1cc099f1afe722d43eae6f143a985a4d7c2",
+        "unrecognized Force long schedule binding",
+    )?;
+    let text = String::from_utf8(reference_bytes(package, &schedule.file)?)?;
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(rename = "type")]
+        kind: String,
+        format: String,
+        fault_seed: u64,
+        active_until_us: u64,
+        drain_until_us: u64,
+    }
+    let first = text
+        .lines()
+        .next()
+        .ok_or_else(|| problem("missing Force schedule header"))?;
+    let header: Header = serde_json::from_str(first)?;
+    check(
+        header.kind == "header"
+            && header.format == schedule.format
+            && header.fault_seed == scenario.seeds.fault
+            && scenario.end.freeze
+                == (Freeze::AtTick {
+                    tick_us: header.active_until_us,
+                })
+            && scenario.end.stop == StopCondition::AtHardEnd
+            && scenario.end.hard_end_us == header.drain_until_us,
+        "Force long schedule header disagrees with scenario seed or endpoint",
+    )?;
+    Ok(Some(text))
+}
+
+pub(crate) fn ordering_resources(capacity: LogCapacity) -> serde_json::Value {
+    serde_json::json!({
+        "profile": if capacity == LogCapacity::LONG { "force-long-v1" } else { "standard" },
+        "block_limit": capacity.block_limit(),
+        "encoded_byte_limit": capacity.byte_limit(),
+    })
 }
 
 pub(crate) fn export(template_path: &Path, output: &Path) -> M1Result<()> {
@@ -247,6 +313,7 @@ pub(crate) fn check_receipt(bound: &RunInput, output: &Path) -> M1Result<()> {
             "status": "MATERIAL_VERIFIED", "execution": "NOT_RUN", "run_id": poc_types::hex(&bound.run_id),
             "config_hash": poc_types::hex(&bound.profile_hash), "config_ref": bound.inputs.config.reference()?,
             "limits": bound.scenario.profile.limits, "policy": bound.policy, "clock_and_links": bound.clocks,
+            "ordering_capacity": ordering_resources(bound.ordering_capacity()),
             "roles": ["registry", "public_config", "policy_history", "dep", "workload", "clock_and_links"],
         }),
     )?;
@@ -424,4 +491,37 @@ pub(crate) fn decode_sha(text: &str) -> M1Result<Id> {
         *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16)?;
     }
     Ok(raw)
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn long_capacity_requires_the_real_bound_schedule() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .unwrap();
+        let suite = repo.join("poc/scenarios/force-suite");
+        let mut input: serde_json::Value = read_json(&suite.join("cases/long.json")).unwrap();
+        input["profile"] = read_json(&suite.join("profiles/force-f1-n64-v1.json")).unwrap();
+        let mut scenario: ScenarioInput = serde_json::from_value(input).unwrap();
+
+        scenario.case_id = "any-archive-id".into();
+        assert!(verified_long_schedule(&scenario, &repo).unwrap().is_some());
+
+        let mut wrong_end = scenario.clone();
+        wrong_end.end.hard_end_us += 1;
+        assert!(verified_long_schedule(&wrong_end, &repo).is_err());
+
+        let mut wrong_bytes = scenario.clone();
+        wrong_bytes.schedule.as_mut().unwrap().file.path =
+            "poc/scenarios/force-suite/cases/long.json".into();
+        assert!(verified_long_schedule(&wrong_bytes, &repo).is_err());
+
+        scenario.case_id = "long".into();
+        scenario.schedule = None;
+        assert!(verified_long_schedule(&scenario, &repo).unwrap().is_none());
+    }
 }

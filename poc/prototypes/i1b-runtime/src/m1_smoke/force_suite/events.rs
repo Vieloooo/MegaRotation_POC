@@ -18,7 +18,7 @@ use crate::{
         l1::{Port, Reader, SuiteL1},
         problem,
         profile::{PublicInputs, SECOND, SOURCE},
-        public::Public,
+        public::{Public, receive_ordering},
         worker::durable_file,
     },
 };
@@ -33,7 +33,7 @@ use poc_viewer_gfr::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use sim_espresso::{FinalizedBlock, FinalizedLogReader, ReaderState, TickUs};
+use sim_espresso::{FinalizedBlock, FinalizedLogReader, ReaderState};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -225,9 +225,10 @@ impl Governance {
         let mut readers = Vec::new();
         for id in 0..3 {
             readers.push(Officer {
-                stream: checked(ReaderState::new(
+                stream: checked(ReaderState::with_capacity(
                     SOURCE.to_vec(),
                     format!("signer-{id}").into_bytes(),
+                    public.ordering_capacity(),
                 ))?,
                 l1: Reader::suite(),
                 replay: public.replay.clone(),
@@ -439,8 +440,10 @@ impl Governance {
         let officer = &mut self.readers[usize::from(signer)];
         let tip = (row.proposal.q, row.proposal.theta_us.0);
         let raw = checked(sim_espresso::encode_finalized(SOURCE, &row))?;
+        let finalized_at = row.finalized_at_us.0;
+        receive_ordering(&mut officer.stream, row, tick)?;
         let delivered = evidence.record_at(
-            row.finalized_at_us.0,
+            finalized_at,
             tick,
             "finalized-ordering",
             &format!("signer-{signer}"),
@@ -448,7 +451,6 @@ impl Governance {
             &json!({"raw":raw,"q":tip.0,"theta_us":tip.1}),
             TraceOutcome::Committed,
         )?;
-        checked(officer.stream.receive_block(SOURCE, row, TickUs(tick)))?;
         officer.ordering_tip = Some(EspressoTip {
             q: tip.0,
             theta_us: tip.1,

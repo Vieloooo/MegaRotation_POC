@@ -30,7 +30,7 @@ use tokio::{
 use super::{
     M1Result, check, checked, governance::{self as gov, Scenario}, l1, problem,
     profile::*,
-    public::{Public, Submitted, initial_descriptor},
+    public::{EspressoCapacityExceeded, Public, Submitted, initial_descriptor},
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
@@ -655,7 +655,8 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         drop(governance);
         let finished = l1.finish();
         let stopped = if result.is_ok() && finished.is_ok() { end.stopped.map_or("REJECT", |stop|stop.reason) }
-            else if result.as_ref().err().is_some_and(|error| error.to_string().contains("scheduler bound")) { "RESOURCE_LIMIT" }
+            else if result.as_ref().err().is_some_and(|error| error.is::<EspressoCapacityExceeded>()
+                || error.to_string().contains("scheduler bound")) { "RESOURCE_LIMIT" }
             else { "REJECT" };
         let sealed = evidence.seal(stopped);
         return result.and(finished).and(sealed);
@@ -3261,9 +3262,9 @@ impl Hub {
             return Ok(());
         }
         let raw=checked(sim_espresso::encode_finalized(SOURCE,&row))?;
+        suite.delivery_inputs.sources[role].receive_espresso((*row).clone(),self.now.tick)?;
         suite.evidence.record_at(row.finalized_at_us.0,self.now.tick,"ordering",name,"DeliveryOrderingVisible",
             &json!({"q":q,"raw":raw}),TraceOutcome::Committed)?;
-        suite.delivery_inputs.sources[role].receive_espresso((*row).clone(),self.now.tick)?;
         self.suite_capture_delivery_source(role)
     }
 

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    FinalizedBlock, LogMessage, MAX_BLOCK_BYTES, MAX_BLOCKS, MAX_LOG_BYTES, MAX_MESSAGES,
-    MAX_SOURCE_BYTES, ProposedBlock, PublicTimeUs, TickUs, WireError,
+    FinalizedBlock, LogCapacity, LogMessage, MAX_BLOCK_BYTES, MAX_MESSAGES, MAX_SOURCE_BYTES,
+    ProposedBlock, PublicTimeUs, TickUs, WireError,
     wire::{self, Decoder},
 };
 
@@ -84,6 +84,9 @@ pub enum ReadError {
 
 /// Reader-neutral interface for both modeled and source-verified delivery.
 pub trait FinalizedLogReader {
+    fn capacity(&self) -> LogCapacity {
+        LogCapacity::STANDARD
+    }
     fn source_id(&self) -> &[u8];
     fn reader_id(&self) -> &[u8];
     fn tip(&self) -> Option<(u64, PublicTimeUs)>;
@@ -182,10 +185,19 @@ pub struct ReaderState {
     receipts: Vec<ReceiptTimes>,
     pending: BTreeMap<u64, Fragments>,
     retained_bytes: usize,
+    capacity: LogCapacity,
 }
 
 impl ReaderState {
     pub fn new(source_id: Vec<u8>, reader_id: Vec<u8>) -> Result<Self, DeliveryError> {
+        Self::with_capacity(source_id, reader_id, LogCapacity::STANDARD)
+    }
+
+    pub fn with_capacity(
+        source_id: Vec<u8>,
+        reader_id: Vec<u8>,
+        capacity: LogCapacity,
+    ) -> Result<Self, DeliveryError> {
         wire::validate_source(&source_id)?;
         wire::validate_source(&reader_id)?;
         Ok(Self {
@@ -195,6 +207,7 @@ impl ReaderState {
             receipts: Vec::new(),
             pending: BTreeMap::new(),
             retained_bytes: 0,
+            capacity,
         })
     }
 
@@ -374,7 +387,7 @@ impl ReaderState {
         q: u64,
         change: impl FnOnce(&mut Fragments) -> Result<(), DeliveryError>,
     ) -> Result<(), DeliveryError> {
-        if q >= MAX_BLOCKS as u64 {
+        if q >= self.capacity.block_limit as u64 {
             return Err(DeliveryError::Capacity);
         }
         let old = self.pending.get(&q);
@@ -382,8 +395,12 @@ impl ReaderState {
         let mut row = old.cloned().unwrap_or_default();
         change(&mut row)?;
         let new_len = row.validate(q, &self.source_id)?;
-        let retained_bytes = self.retained_bytes - old_len + new_len;
-        if retained_bytes > MAX_LOG_BYTES {
+        let retained_bytes = self
+            .retained_bytes
+            .checked_sub(old_len)
+            .and_then(|retained| retained.checked_add(new_len))
+            .ok_or(DeliveryError::Capacity)?;
+        if retained_bytes > self.capacity.byte_limit {
             return Err(DeliveryError::Capacity);
         }
         if let Some((header, _)) = row.header {
@@ -523,7 +540,23 @@ impl ReaderState {
         expected_reader: &[u8],
         bytes: &[u8],
     ) -> Result<Self, DeliveryError> {
-        if bytes.len() > 2 * MAX_LOG_BYTES {
+        Self::decode_snapshot_with_capacity(
+            expected_source,
+            expected_reader,
+            bytes,
+            LogCapacity::STANDARD,
+        )
+    }
+
+    /// The caller must supply the trusted capacity. The checkpoint cannot
+    /// request a different budget and uses the original PERS encoding.
+    pub fn decode_snapshot_with_capacity(
+        expected_source: &[u8],
+        expected_reader: &[u8],
+        bytes: &[u8],
+        capacity: LogCapacity,
+    ) -> Result<Self, DeliveryError> {
+        if bytes.len() > capacity.snapshot_limit {
             return Err(DeliveryError::Capacity);
         }
         let mut decoder = Decoder(bytes);
@@ -541,18 +574,21 @@ impl ReaderState {
         if reader_id != expected_reader {
             return Err(SourceError::ReaderMismatch.into());
         }
-        let mut restored = Self::new(source_id.to_vec(), reader_id.to_vec())?;
+        let mut restored = Self::with_capacity(source_id.to_vec(), reader_id.to_vec(), capacity)?;
         let visible = decoder.u32()? as usize;
         let pending = decoder.u32()? as usize;
         let rows = visible
             .checked_add(pending)
             .ok_or(DeliveryError::Capacity)?;
-        if rows > MAX_BLOCKS {
+        if rows > capacity.block_limit {
             return Err(DeliveryError::Capacity);
         }
         let mut previous_q = None;
         for row_number in 0..rows {
             let q = decoder.u64()?;
+            if q >= capacity.block_limit as u64 {
+                return Err(DeliveryError::Capacity);
+            }
             if previous_q.is_some_and(|previous| q <= previous)
                 || (row_number < visible && q != row_number as u64)
             {
@@ -632,6 +668,10 @@ fn put_row<'a>(
 }
 
 impl FinalizedLogReader for ReaderState {
+    fn capacity(&self) -> LogCapacity {
+        self.capacity
+    }
+
     fn source_id(&self) -> &[u8] {
         &self.source_id
     }
@@ -663,5 +703,203 @@ impl FinalizedLogReader for ReaderState {
         } else {
             Err(self.wait())
         }
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    use crate::{LogError, SimEspresso, TimestampPolicy, encode_finalized};
+
+    const SOURCE: &[u8] = b"capacity-test";
+    const READER: &[u8] = b"receiver";
+
+    fn block(q: u64, messages: Vec<LogMessage>) -> FinalizedBlock {
+        FinalizedBlock {
+            proposal: ProposedBlock {
+                q,
+                theta_us: PublicTimeUs(q),
+                proposed_at_us: TickUs(q),
+                live_at_proposal: true,
+                messages,
+            },
+            finalized_at_us: TickUs(q),
+        }
+    }
+
+    #[test]
+    fn long_capacity_reader_preserves_high_pending_q_and_prefix_across_checkpoint() {
+        let mut old = ReaderState::new(SOURCE.to_vec(), READER.to_vec()).unwrap();
+        let mut long =
+            ReaderState::with_capacity(SOURCE.to_vec(), READER.to_vec(), LogCapacity::LONG)
+                .unwrap();
+        let boundary = long.capacity().block_limit() as u64;
+        for q in [4_096, 9_250, boundary - 1] {
+            long.receive_block(SOURCE, block(q, vec![]), TickUs(q))
+                .unwrap();
+        }
+        assert_eq!(
+            old.receive_block(SOURCE, block(4_096, vec![]), TickUs(4_096)),
+            Err(DeliveryError::Capacity)
+        );
+        assert_eq!(
+            long.receive_header(SOURCE, (&block(boundary, vec![])).into(), TickUs(boundary)),
+            Err(DeliveryError::Capacity)
+        );
+        assert_eq!(
+            long.receive_message(
+                SOURCE,
+                boundary,
+                0,
+                LogMessage {
+                    codec: 1,
+                    bytes: vec![]
+                },
+                TickUs(boundary)
+            ),
+            Err(DeliveryError::Capacity)
+        );
+        let hidden = long.encode_snapshot();
+        assert!(matches!(
+            ReaderState::decode_snapshot(SOURCE, READER, &hidden),
+            Err(DeliveryError::Capacity)
+        ));
+        let mut long =
+            ReaderState::decode_snapshot_with_capacity(SOURCE, READER, &hidden, LogCapacity::LONG)
+                .unwrap();
+        assert_eq!(long.encode_snapshot(), hidden);
+        assert_eq!(long.tip(), None);
+        for q in 0..4095 {
+            old.receive_block(SOURCE, block(q, vec![]), TickUs(q))
+                .unwrap();
+            long.receive_block(SOURCE, block(q, vec![]), TickUs(q))
+                .unwrap();
+        }
+        assert_eq!(
+            long.read(4096),
+            Err(ReadError::Wait {
+                next_q: 4095,
+                missing: MissingLog::Header
+            })
+        );
+        long.receive_block(SOURCE, block(4095, vec![]), TickUs(10_000))
+            .unwrap();
+        old.receive_block(SOURCE, block(4095, vec![]), TickUs(10_000))
+            .unwrap();
+        assert_eq!(old.tip().unwrap().0, 4095);
+        assert_eq!(
+            long.require_prefix_through(4096).unwrap().blocks().len(),
+            4097
+        );
+        assert_eq!(
+            long.receipt(4096).unwrap().reader_received_at_us,
+            TickUs(4096)
+        );
+        let checkpoint = long.encode_snapshot();
+        let restored = ReaderState::decode_snapshot_with_capacity(
+            SOURCE,
+            READER,
+            &checkpoint,
+            LogCapacity::LONG,
+        )
+        .unwrap();
+        assert_eq!(restored.encode_snapshot(), checkpoint);
+        assert_eq!(restored.tip(), long.tip());
+    }
+
+    #[test]
+    fn long_capacity_exact_bytes_are_atomic_for_writer_and_fragments() {
+        let one = LogMessage {
+            codec: 1,
+            bytes: vec![1],
+        };
+        let two = LogMessage {
+            codec: 1,
+            bytes: vec![1, 2],
+        };
+        let first = block(0, vec![]);
+        let last = block(1, vec![one.clone(), one.clone()]);
+        let first_len = encode_finalized(SOURCE, &first).unwrap().len();
+        let last_len = encode_finalized(SOURCE, &last).unwrap().len();
+        let byte_limit = first_len + last_len;
+        let budget = LogCapacity {
+            block_limit: 4,
+            byte_limit,
+            snapshot_limit: 3 * byte_limit,
+        };
+        let mut writer = SimEspresso::with_capacity(
+            SOURCE.to_vec(),
+            TimestampPolicy::Fixed { theta_us: 2 },
+            budget,
+        )
+        .unwrap();
+        writer.propose(TickUs(0), true, vec![]).unwrap();
+        let oversized = vec![one.clone(), two.clone()];
+        assert_eq!(
+            writer.check_proposal(TickUs(1), &oversized),
+            Err(LogError::Capacity)
+        );
+        assert_eq!(
+            writer.propose(TickUs(10), true, oversized),
+            Err(LogError::Capacity)
+        );
+        let exact = last.proposal.messages.clone();
+        assert_eq!(writer.check_proposal(TickUs(1), &exact), Ok(1));
+        assert_eq!(writer.propose(TickUs(1), true, exact).unwrap().q, 1);
+        assert_eq!(writer.finalize(0, TickUs(2)).unwrap().proposal.q, 0);
+        assert_eq!(writer.finalize(1, TickUs(3)).unwrap().proposal.q, 1);
+        assert_eq!(
+            writer.check_proposal(TickUs(3), &[]),
+            Err(LogError::Capacity)
+        );
+
+        let mut reader =
+            ReaderState::with_capacity(SOURCE.to_vec(), READER.to_vec(), budget).unwrap();
+        reader
+            .receive_message(SOURCE, 1, 0, one.clone(), TickUs(4))
+            .unwrap();
+        reader
+            .receive_header(SOURCE, (&last).into(), TickUs(5))
+            .unwrap();
+        assert_eq!(reader.retained_bytes, last_len - one.bytes.len());
+        reader.receive_block(SOURCE, first, TickUs(6)).unwrap();
+        reader
+            .receive_message(SOURCE, 1, 0, one.clone(), TickUs(7))
+            .unwrap();
+        let checkpoint = reader.encode_snapshot();
+        assert_eq!(
+            reader.receive_message(SOURCE, 1, 1, two.clone(), TickUs(8)),
+            Err(DeliveryError::Capacity)
+        );
+        assert!(matches!(
+            reader.receive_message(SOURCE, 1, 0, two, TickUs(8)),
+            Err(DeliveryError::InvalidSource(
+                SourceError::ConflictingMessage { .. }
+            ))
+        ));
+        assert_eq!(reader.encode_snapshot(), checkpoint);
+        let mut reader =
+            ReaderState::decode_snapshot_with_capacity(SOURCE, READER, &checkpoint, budget)
+                .unwrap();
+        reader
+            .receive_message(SOURCE, 1, 1, one, TickUs(8))
+            .unwrap();
+        assert_eq!(reader.retained_bytes, byte_limit);
+        assert_eq!(reader.read(1), Ok(&last));
+        assert_eq!(reader.message_received_at(1, 0), Some(TickUs(4)));
+        assert_eq!(reader.receipt(1).unwrap().reader_received_at_us, TickUs(8));
+        let too_small = LogCapacity {
+            byte_limit: byte_limit - 1,
+            ..budget
+        };
+        assert!(matches!(
+            ReaderState::decode_snapshot_with_capacity(
+                SOURCE,
+                READER,
+                &reader.encode_snapshot(),
+                too_small
+            ),
+            Err(DeliveryError::Capacity)
+        ));
     }
 }

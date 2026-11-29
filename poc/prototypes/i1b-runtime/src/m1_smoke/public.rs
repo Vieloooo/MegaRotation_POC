@@ -12,7 +12,10 @@ use poc_viewer_gfr::{
     GfrParameters, ReplayResult, ReplayState, ReplayStatus, Tail, VerificationProfile, VerifierBinding,
 };
 use serde_json::{Value, json};
-use sim_espresso::{FinalizedBlock, FinalizedLogReader, ReaderState, SimEspresso, TickUs, TimestampPolicy};
+use sim_espresso::{
+    DeliveryError, FinalizedBlock, FinalizedLogReader, LogCapacity, LogError, LogMessage, ReaderState,
+    SimEspresso, TickUs, TimestampPolicy,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -21,6 +24,40 @@ use std::{
 const READER: &[u8] = b"M1/gfr-independent-reader";
 const OWNER: &[u8] = b"M1/durable-public-service";
 const PUBLISHER: &[u8] = b"M1/healthy/publisher";
+
+#[derive(Debug)]
+pub(super) struct EspressoCapacityExceeded {
+    capacity: LogCapacity,
+    owner: String,
+}
+
+impl std::fmt::Display for EspressoCapacityExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Espresso log Capacity in {}: {}",
+            self.owner,
+            super::force_suite::config::ordering_resources(self.capacity)
+        )
+    }
+}
+
+impl std::error::Error for EspressoCapacityExceeded {}
+
+pub(super) fn receive_ordering(
+    reader: &mut ReaderState,
+    block: FinalizedBlock,
+    tick: u64,
+) -> M1Result<()> {
+    let delivered = reader.receive_block(SOURCE, block, TickUs(tick));
+    if delivered == Err(DeliveryError::Capacity) && reader.capacity() == LogCapacity::LONG {
+        return Err(Box::new(EspressoCapacityExceeded {
+            capacity: reader.capacity(),
+            owner: String::from_utf8_lossy(reader.reader_id()).into_owned(),
+        }));
+    }
+    checked(delivered)
+}
 
 pub(crate) struct Public {
     root: PathBuf,
@@ -65,11 +102,16 @@ pub(super) struct DeliveryPublicCommit {
 }
 
 impl DeliveryPublicReader {
+    #[cfg(test)]
     pub fn new(name: &str, genesis: &ReplayState) -> M1Result<Self> {
+        Self::with_capacity(name, genesis, LogCapacity::STANDARD)
+    }
+
+    pub fn with_capacity(name: &str, genesis: &ReplayState, capacity: LogCapacity) -> M1Result<Self> {
         Ok(Self {
             name: name.into(),
             l1: super::l1::Reader::suite(),
-            espresso: checked(ReaderState::new(SOURCE.to_vec(), name.as_bytes().to_vec()))?,
+            espresso: checked(ReaderState::with_capacity(SOURCE.to_vec(), name.as_bytes().to_vec(), capacity))?,
             replay: genesis.clone(),
             // Genesis is the initial complete prefix, before any L1 receipt.
             coverage: L1Position {
@@ -128,8 +170,7 @@ impl DeliveryPublicReader {
     }
 
     pub fn receive_espresso(&mut self, row: FinalizedBlock, tick_us: u64) -> M1Result<()> {
-        checked(self.espresso.receive_block(SOURCE, row, TickUs(tick_us)))?;
-        Ok(())
+        receive_ordering(&mut self.espresso, row, tick_us)
     }
 
     pub fn advance(&mut self, public: &Public) -> M1Result<Vec<DeliveryPublicCommit>> {
@@ -307,10 +348,10 @@ impl Public {
 
     pub fn new_suite(root: &Path, bound: &super::force_suite::config::RunInput) -> M1Result<Self> {
         Self::with_inputs(root, bound.inputs.clone(), true, true, false, false,
-            Some((bound.run_id, bound.scenario.grace_us)))
+            Some((bound.run_id, bound.scenario.grace_us, bound.ordering_capacity())))
     }
 
-    fn with_inputs(root: &Path, mut inputs: PublicInputs, force: bool, auto: bool, resume: bool, m5: bool, suite: Option<(crate::Id, u64)>) -> M1Result<Self> {
+    fn with_inputs(root: &Path, mut inputs: PublicInputs, force: bool, auto: bool, resume: bool, m5: bool, suite: Option<(crate::Id, u64, LogCapacity)>) -> M1Result<Self> {
         if resume {inputs.config.chain_id=31337;}
         if m5 {
             inputs.dep.rows.extend((41..=50).map(|amount| vec![Credit { to: 2, amount }]));
@@ -324,13 +365,15 @@ impl Public {
             setup.l1().reader(),
         ))?;
         inputs.deliver_l1(&setup, &mut l1, START_US)?;
-        let reader = checked(ReaderState::new(SOURCE.to_vec(), READER.to_vec()))?;
-        let espresso = checked(SimEspresso::new(
+        let capacity = suite.map_or(LogCapacity::STANDARD, |(_, _, capacity)| capacity);
+        let reader = checked(ReaderState::with_capacity(SOURCE.to_vec(), READER.to_vec(), capacity))?;
+        let espresso = checked(SimEspresso::with_capacity(
             SOURCE.to_vec(),
             TimestampPolicy::Offset {
                 offset_us: 0,
                 quantum_us: 1,
             },
+            capacity,
         ))?;
         let verification = VerificationProfile::Native {
             protocol_version: 1,
@@ -343,7 +386,7 @@ impl Public {
             parameters.expiry_us = 30 * SECOND;
         }
         if m5 { parameters.expiry_us = super::m5::EXPIRY_US; }
-        if let Some((_, grace_us)) = suite { parameters.grace_us = grace_us; }
+        if let Some((_, grace_us, _)) = suite { parameters.grace_us = grace_us; }
         let anvil_l1 = force.then(|| if suite.is_some() { super::l1::Reader::suite() } else if resume {super::l1::Reader::resumable()} else if auto { super::l1::Reader::regional() } else { super::l1::Reader::default() });
         let reader_l1: &dyn L1ControlReader = match &anvil_l1 {
             Some(reader) => reader,
@@ -397,7 +440,7 @@ impl Public {
             BridgeStateCodec,
         ))?;
         let custody = checked(AttemptCustody::new(CustodyBinding {
-            run: suite.map_or(native.run_id, |(run_id, _)| run_id),
+            run: suite.map_or(native.run_id, |(run_id, _, _)| run_id),
             config: native.config_hash,
             source_id: SOURCE.to_vec(),
             owner_reference: OWNER.to_vec(),
@@ -547,6 +590,28 @@ impl Public {
         Ok(DurableReceipt(path, bytes))
     }
 
+    pub fn ordering_capacity(&self) -> LogCapacity {
+        self.espresso.capacity()
+    }
+
+    fn next_proposal(&self, tick: u64, messages: &[LogMessage]) -> M1Result<u64> {
+        let q = self
+            .espresso
+            .check_proposal(TickUs(tick), messages)
+            .map_err(|error| -> Box<dyn std::error::Error> {
+                if error == LogError::Capacity && self.ordering_capacity() == LogCapacity::LONG {
+                    Box::new(EspressoCapacityExceeded {
+                        capacity: self.ordering_capacity(),
+                        owner: "writer".into(),
+                    })
+                } else {
+                    super::problem(format!("{error:?}"))
+                }
+            })?;
+        check(q == self.next_q, "Espresso proposal sequence mismatch")?;
+        Ok(q)
+    }
+
     pub fn propose(&mut self, result: BridgeResult, tick: u64) -> M1Result<Submitted> {
         check(
             checked(self.stops.permit_dispatch(&result))?,
@@ -583,6 +648,7 @@ impl Public {
         };
         checked(publisher.offer(result.clone(), &inputs))?;
         let submission = checked(publisher.prepare_attempt(&key, TickUs(tick)))?;
+        let q = self.next_proposal(tick, submission.exact_payload.as_ref())?;
         let plan = checked(
             self.custody
                 .plan_admit(submission.clone(), &ExactSubmission(&submission)),
@@ -598,8 +664,6 @@ impl Public {
         checked(self.custody.confirm(plan, hash.as_bytes(), &receipt))?;
         let dispatch_ref = hash.as_bytes().to_vec();
         checked(publisher.mark_dispatched(&submission.stable_id, dispatch_ref.clone()))?;
-        let q = self.next_q;
-        self.next_q += 1;
         let intent = Hash32::new(crate::hash_parts(
             b"PoC/M1/public-propose/v1",
             &[&q.to_be_bytes(), &dispatch_ref],
@@ -631,6 +695,7 @@ impl Public {
         checked(self.custody.confirm(plan, hash.as_bytes(), &receipt))?;
         let proposal = checked(self.espresso.propose(TickUs(tick), true, messages))?;
         check(proposal.q == q, "Espresso proposal sequence mismatch")?;
+        self.next_q += 1;
         Ok(Submitted {
             q,
             result,
@@ -656,22 +721,25 @@ impl Public {
     }
 
     pub fn heartbeat_live(&mut self, tick: u64, theta: Option<u64>, live: bool) -> M1Result<u64> {
-        let q = self.next_q;
-        self.next_q += 1;
-        let intent = Hash32::new(crate::hash_parts(b"PoC/M3/Espresso heartbeat/v1", &[&q.to_be_bytes()]));
-        let plan = checked(self.custody.plan_propose(intent, q, &[]))?;
-        let hash = plan.candidate_hash();
-        let receipt = Self::persist(&self.root, &mut self.next_commit, "propose", hash, plan.candidate_bytes())?;
-        checked(self.custody.confirm(plan, hash.as_bytes(), &receipt))?;
         if let Some(theta) = theta {
             self.espresso.set_policy(TimestampPolicy::Fixed { theta_us: theta });
         }
-        let proposal = self.espresso.propose(TickUs(tick), live, Vec::new()).map(|block| block.q);
+        let result = (|| {
+            let q = self.next_proposal(tick, &[])?;
+            let intent = Hash32::new(crate::hash_parts(b"PoC/M3/Espresso heartbeat/v1", &[&q.to_be_bytes()]));
+            let plan = checked(self.custody.plan_propose(intent, q, &[]))?;
+            let hash = plan.candidate_hash();
+            let receipt = Self::persist(&self.root, &mut self.next_commit, "propose", hash, plan.candidate_bytes())?;
+            checked(self.custody.confirm(plan, hash.as_bytes(), &receipt))?;
+            let proposal = checked(self.espresso.propose(TickUs(tick), live, Vec::new()))?;
+            check(proposal.q == q, "Espresso heartbeat q mismatch")?;
+            self.next_q += 1;
+            Ok(q)
+        })();
         if theta.is_some() {
             self.espresso.set_policy(TimestampPolicy::Offset { offset_us: 0, quantum_us: 1 });
         }
-        check(checked(proposal)? == q, "Espresso heartbeat q mismatch")?;
-        Ok(q)
+        result
     }
 
     pub fn finalize_heartbeat(&mut self, q: u64, tick: u64) -> M1Result<FinalizedBlock> {
@@ -686,7 +754,7 @@ impl Public {
         checked(self.custody.confirm(plan, hash.as_bytes(), &receipt))?;
         let bytes = checked(sim_espresso::encode_finalized(SOURCE, &block))?;
         durable_file(&self.root.join("espresso").join(format!("{q:04}.bin")), &bytes)?;
-        checked(self.reader.receive_block(SOURCE, block.clone(), TickUs(tick)))?;
+        receive_ordering(&mut self.reader, block.clone(), tick)?;
         Ok((block, hash))
     }
 
@@ -925,7 +993,7 @@ mod g3_tests {
             true,
             false,
             false,
-            Some(([1; 32], 3 * SECOND)),
+            Some(([1; 32], 3 * SECOND, LogCapacity::STANDARD)),
         )
         .unwrap();
         let mut healthy = DeliveryPublicReader::new("batcher", &public.replay).unwrap();

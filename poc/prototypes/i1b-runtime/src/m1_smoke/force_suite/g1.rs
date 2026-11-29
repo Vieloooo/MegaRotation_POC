@@ -3,7 +3,7 @@
 use super::delivery_source::RowAcceptance;
 use super::events::Governance;
 use super::{
-    config::{ClockAndLinks, RunInput, reference_bytes},
+    config::{ClockAndLinks, RunInput, ordering_resources, verified_long_schedule},
     evidence::Evidence,
     probe,
     types::{
@@ -21,6 +21,7 @@ use poc_viewer_gfr::{
     ChainView, PublicReplayState, ReplayEffect, ReplayRecord, Tail, encode_position,
 };
 use serde::{Deserialize, Serialize};
+use sim_espresso::LogCapacity;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -181,11 +182,12 @@ struct PositionObservation {
 }
 
 impl SlowPublic {
-    fn new(genesis: &poc_viewer_gfr::ReplayState) -> M1Result<Self> {
+    fn new(genesis: &poc_viewer_gfr::ReplayState, capacity: LogCapacity) -> M1Result<Self> {
         Ok(Self {
-            reader: crate::m1_smoke::public::DeliveryPublicReader::new(
+            reader: crate::m1_smoke::public::DeliveryPublicReader::with_capacity(
                 SLOW_PUBLIC_READER,
                 genesis,
+                capacity,
             )?,
             advertised_l1: None,
             delivered_l1: None,
@@ -561,15 +563,15 @@ pub(crate) struct DeliveryInputs {
 }
 
 impl DeliveryInputs {
-    fn new(root: &Path, replay: &poc_viewer_gfr::ReplayState) -> M1Result<Self> {
+    fn new(root: &Path, replay: &poc_viewer_gfr::ReplayState, capacity: LogCapacity) -> M1Result<Self> {
         fs::create_dir(root.join("g-accepted"))?;
         fs::create_dir(root.join("g-commits"))?;
         fs::create_dir(root.join("delivery-grants"))?;
         fs::create_dir(root.join("inbox-accepted"))?;
         Ok(Self {
             sources: [
-                crate::m1_smoke::public::DeliveryPublicReader::new(DELIVERY_READERS[0], replay)?,
-                crate::m1_smoke::public::DeliveryPublicReader::new(DELIVERY_READERS[1], replay)?,
+                crate::m1_smoke::public::DeliveryPublicReader::with_capacity(DELIVERY_READERS[0], replay, capacity)?,
+                crate::m1_smoke::public::DeliveryPublicReader::with_capacity(DELIVERY_READERS[1], replay, capacity)?,
             ],
             leaf: None,
             visible_l1: [None; 4],
@@ -718,6 +720,9 @@ impl Runtime {
         package: &Path,
         public: &crate::m1_smoke::public::Public,
     ) -> M1Result<Self> {
+        let capacity = public.ordering_capacity();
+        check(capacity == input.ordering_capacity(), "Force ordering capacity binding changed")?;
+        let fault_input = batches(input, package)?;
         fs::create_dir(root.join("fault-receipts"))?;
         fs::create_dir(root.join("probe-rounds"))?;
         fs::create_dir(root.join("probe-identities"))?;
@@ -746,20 +751,27 @@ impl Runtime {
             input.scenario.grace_us,
             input.policy.clone(),
         )?;
+        let mut evidence = Evidence::new(root, input)?;
+        if capacity == LogCapacity::LONG {
+            evidence.record(
+                0, "resource-profile", "hub", "EspressoLogCapacity",
+                &ordering_resources(capacity), TraceOutcome::Committed,
+            )?;
+        }
         Ok(Self {
             run_id: input.run_id,
             profile_hash: input.profile_hash,
             clocks: input.clocks.clone(),
-            fault_input: batches(input, package)?,
+            fault_input,
             faults: Faults::default(),
             l1,
             governance,
             included: BTreeMap::new(),
             end: RunEnd::new(input.scenario.end),
             max_events: input.scenario.profile.limits.max_events,
-            evidence: Evidence::new(root, input)?,
-            delivery_inputs: DeliveryInputs::new(root, &public.replay)?,
-            slow_public: SlowPublic::new(&public.replay)?,
+            evidence,
+            delivery_inputs: DeliveryInputs::new(root, &public.replay, capacity)?,
+            slow_public: SlowPublic::new(&public.replay, capacity)?,
             probes: BTreeMap::new(),
             probe_responders,
             fault_steps: BTreeMap::new(),
@@ -956,21 +968,9 @@ fn batches(input: &RunInput, package: &Path) -> M1Result<Vec<FaultInput>> {
             source_data_lines: Vec::new(),
         })
         .collect::<Vec<_>>();
-    if let Some(schedule) = &input.scenario.schedule {
-        check(
-            schedule.format == "force-long-v1"
-                && schedule.file.sha256
-                    == "952aef95d287132936cba7c02bfbe1cc099f1afe722d43eae6f143a985a4d7c2",
-            "unrecognized Force long schedule binding",
-        )?;
-        let schedule = reference_bytes(&package.canonicalize()?, &schedule.file)?;
-        let mut rows = std::str::from_utf8(&schedule)?.lines();
-        let _: serde_json::Value = serde_json::from_str(
-            rows.next()
-                .ok_or_else(|| problem("missing Force schedule header"))?,
-        )?;
+    if let Some(schedule) = verified_long_schedule(&input.scenario, &package.canonicalize()?)? {
         let mut groups = BTreeMap::new();
-        for (line, raw) in rows.enumerate() {
+        for (line, raw) in schedule.lines().skip(1).enumerate() {
             #[derive(Deserialize)]
             struct Row {
                 tick_us: u64,
