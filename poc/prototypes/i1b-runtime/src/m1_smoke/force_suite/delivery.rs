@@ -252,6 +252,18 @@ pub(crate) struct Delivery {
     certifier_reader: String,
     run: PathBuf,
     plan: Option<Plan>,
+    batcher_incarnation: u64,
+    batcher_open_receipt: Option<Value>,
+}
+
+pub(crate) struct RecoveryServiceProbe {
+    pub canonical: Value,
+    pub batcher_diagnostics: BatcherProbeDiagnostics,
+}
+
+pub(crate) struct BatcherProbeDiagnostics {
+    pub child_pid: u32,
+    pub open_receipt: Value,
 }
 
 impl Delivery {
@@ -294,6 +306,8 @@ impl Delivery {
             plan,
             batcher_reader: batcher_reader.into(),
             certifier_reader: certifier_reader.into(),
+            batcher_incarnation: 0,
+            batcher_open_receipt: None,
         })
     }
 
@@ -304,7 +318,15 @@ impl Delivery {
     }
 
     pub(crate) fn set_batcher_running(&mut self, running: bool) -> Result<Value, ReadError> {
-        self.batcher.set_available(running)
+        let receipt = self.batcher.set_available(running)?;
+        if receipt["event"] == "opened" {
+            self.batcher_incarnation = self.batcher_incarnation.checked_add(1)
+                .ok_or_else(|| invalid("Batcher incarnation overflow"))?;
+            self.batcher_open_receipt = Some(receipt.clone());
+        } else if !running {
+            self.batcher_open_receipt = None;
+        }
+        Ok(receipt)
     }
 
     pub(crate) fn enable_batcher_process(
@@ -357,7 +379,7 @@ impl Delivery {
         batch_prefix: &[FinalizedBlock],
         accepted: &AcceptedRecord,
         cert_accepted: &AcceptedRecord,
-    ) -> Result<Value, ReadError> {
+    ) -> Result<RecoveryServiceProbe, ReadError> {
         self.check_reader(batch_cursor, &self.batcher_reader)?;
         self.check_reader(cert_cursor, &self.certifier_reader)?;
         let hash = &accepted.evidence().transaction["hash"];
@@ -461,14 +483,21 @@ impl Delivery {
         let child_pid = match &self.batcher {
             BatcherRole::Local(_) => None,
             BatcherRole::Child(child) => child.running_pid(),
-        };
+        }.filter(|pid| *pid != 0 && *pid != std::process::id())
+            .ok_or_else(|| pending("batcher_child_pid_receipt_missing"))?;
+        let open_receipt = self.batcher_open_receipt.as_ref()
+            .filter(|receipt| receipt["pid"] == child_pid && receipt["identity"] == self.batcher_reader)
+            .ok_or_else(|| pending("batcher_child_pid_receipt_missing"))?;
         let journal_sha256 = poc_types::hex(&Sha256::digest(&journal));
         let original_hash = hash.clone();
-        Ok(json!({
+        let canonical = json!({
             "batcher":{"kind":"batcher_reconciled_probe","command_id":batch_command,
                 "reader":self.batcher_reader,"cursor":batch_cursor,
                 "position":accepted.position(),"request_id":job_id,"tx_hash":original_hash,
-                "nonce":nonce,"terminal":terminal,"journal_sha256":journal_sha256,"child_pid":child_pid},
+                "nonce":nonce,"terminal":terminal,"journal_sha256":journal_sha256,
+                "service_identity":{"reader":self.batcher_reader,"inbox":self.config.inbox,
+                    "submitter":self.config.submitter,"source_fixture":self.config.source_fixture},
+                "incarnation":self.batcher_incarnation},
             "certifier":certificate,
             "da":{"kind":"da_verified_fresh_write","read_command":read_command,
                 "write_command":write_command,"position":accepted.position(),"commitment":written,
@@ -477,7 +506,11 @@ impl Delivery {
                 "retained_read_command":retained_read_command,"retained_commitment":retained.commitment()},
             "pending":{"plan":persisted,"all_accounted":all_accounted,"jobs":rows,
                 "journal_sha256":journal_sha256}
-        }))
+        });
+        Ok(RecoveryServiceProbe {
+            canonical,
+            batcher_diagnostics: BatcherProbeDiagnostics {child_pid,open_receipt:open_receipt.clone()},
+        })
     }
 
     /// Terms held by the durable active FIFO selection, including while it waits.
