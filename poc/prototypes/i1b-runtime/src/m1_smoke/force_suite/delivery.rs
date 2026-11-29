@@ -8,7 +8,7 @@ use batch_services::{
     certifier::Certifier,
     crypto::{BatchWire, SigningKey, hex},
     da::DaStore,
-    frame::commitment,
+    frame::{commitment, verify_payload},
     source::SourceQuery,
     transaction::{LegacyTerms, PreparedTransaction},
 };
@@ -303,6 +303,140 @@ impl Delivery {
         hash: Hash32,
     ) -> Result<VerifiedDaObject, ReadError> {
         self.da.retrieve(command_id(event_seq, 8)?, hash)
+    }
+
+    /// Exercise the real Batcher, Certifier and DA endpoints on prior verified
+    /// work, then snapshot the scheduler's durable plan and Batcher journal.
+    /// Neither this probe nor the snapshot authorizes a new transaction.
+    pub(crate) fn probe_recovery_services(
+        &mut self,
+        event_seq: u64,
+        batch_cursor: &CurrentCursor,
+        cert_cursor: &CurrentCursor,
+        batch_prefix: &[FinalizedBlock],
+        accepted: &AcceptedRecord,
+        cert_accepted: &AcceptedRecord,
+    ) -> Result<Value, ReadError> {
+        self.check_reader(batch_cursor, &self.batcher_reader)?;
+        self.check_reader(cert_cursor, &self.certifier_reader)?;
+        let hash = &accepted.evidence().transaction["hash"];
+        if accepted.position() > batch_cursor.written_at()
+            || accepted.evidence().reader != self.batcher_reader
+            || cert_accepted.position() != accepted.position()
+            || cert_accepted.submission() != accepted.submission()
+            || cert_accepted.evidence().transaction["hash"] != *hash
+        {
+            return Err(invalid("recovery probe uses mismatched named acceptance"));
+        }
+        let job_id = accepted.request_id();
+        let job = self.batcher.job(job_id)
+            .ok_or_else(|| pending("accepted job missing from Batcher journal"))?;
+        let tx = job.transaction()
+            .filter(|tx| hex(tx.hash().as_bytes()) == *hash)
+            .ok_or_else(|| invalid("accepted job differs from Batcher raw transaction"))?;
+        let nonce = tx.nonce();
+        if !matches!(job.terminal(), Some(JobTerminal::Accepted { .. })) {
+            return Err(pending("capability sample still awaits reconciliation"));
+        }
+        let batch_command = command_id(event_seq, 1)?;
+        let terminal = self.batcher.reconcile(batch_command, job_id, batch_prefix)?;
+        let JobTerminal::Accepted { evidence } = &terminal else {
+            return Err(invalid("Batcher capability replay lost accepted terminal state"));
+        };
+        let original = json!(accepted);
+        if evidence["position"] != original["position"]
+            || evidence["request_id"] != original["request_id"]
+            || evidence["identity"] != original["identity"]
+        {
+            return Err(invalid("Batcher capability replay returned different acceptance"));
+        }
+
+        if !self.da_writable {
+            return Err(pending("DA writes paused"));
+        }
+        let retained_read_command = command_id(event_seq, 2)?;
+        let write_command = command_id(event_seq, 3)?;
+        let read_command = command_id(event_seq, 5)?;
+        let retained = self.da.retrieve(retained_read_command, accepted.commitment())?;
+        if retained.receipt() != accepted.load_payload(Some(retained.payload()))?.da_object().receipt()
+        {
+            return Err(invalid("DA read differs from verified retained acceptance"));
+        }
+        let mut probe_bytes = b"PoC/RESUME/DA-fresh-probe/v1\0".to_vec();
+        probe_bytes.extend(serde_json::to_vec(&json!({
+            "event_id": event_seq,
+            "batcher_cursor": batch_cursor,
+            "certifier_cursor": cert_cursor,
+            "accepted_position": accepted.position(),
+            "accepted_commitment": accepted.commitment(),
+        })).map_err(infrastructure)?);
+        let expected = commitment(&probe_bytes);
+        if expected == retained.commitment() {
+            return Err(invalid("fresh DA probe has the retained commitment"));
+        }
+        let (written, receipt) = self.da.disperse(write_command, &probe_bytes)?;
+        let readback = self.da.retrieve(read_command, written)?;
+        if written != expected || readback.commitment() != written
+            || readback.payload() != probe_bytes || readback.receipt() != &receipt
+        {
+            return Err(invalid("DA capability readback differs from the durable probe"));
+        }
+        let certificate = self.certifier.confirm_recovery_capability(
+            command_id(event_seq, 4)?, cert_cursor, cert_accepted, &retained,
+        )?;
+        let role = self.run.join("delivery");
+        let persisted = read_json::<Option<Plan>>(&role.join("active.json"))?
+            .ok_or_else(|| pending("no durable FIFO plan record"))?;
+        if json!(persisted) != json!(self.plan) {
+            return Err(invalid("scheduler plan differs from durable FIFO record"));
+        }
+        let journal = fs::read(role.join("batcher/state.json")).map_err(infrastructure)?;
+        let disk: Value = serde_json::from_slice(&journal).map_err(infrastructure)?;
+        let jobs: BTreeMap<String, BatchJob> = serde_json::from_value(disk["jobs"].clone())
+            .map_err(infrastructure)?;
+        let mut rows = Vec::with_capacity(jobs.len());
+        let mut all_accounted = true;
+        for (label, job) in &jobs {
+            if hex(job.id().as_bytes()) != *label {
+                return Err(invalid("durable Batcher job key differs from its job"));
+            }
+            let known = self.batcher.job(job.id())
+                .is_some_and(|known| json!(known) == json!(job));
+            let actual = verify_payload(job.commitment(), job.payload()).ok();
+            let first = actual.as_ref().and_then(|frame| frame.records.first()).map(|row| row.block_number);
+            let last = actual.as_ref().and_then(|frame| frame.records.last()).map(|row| row.block_number);
+            let gpos = serde_json::from_value::<Vec<u8>>(json!(job)["gpos"].clone()).ok()
+                .filter(|position| poc_viewer_gfr::decode_position(position).is_ok());
+            let active = persisted.as_ref().is_some_and(|plan| plan.job == Some(job.id()));
+            let active_matches = persisted.as_ref().is_some_and(|plan|
+                active && first == Some(plan.first) && last == Some(plan.last) && gpos.as_ref() == Some(&plan.gpos));
+            all_accounted &= known && (job.terminal().is_some() || active_matches);
+            rows.push(json!({"id":job.id(),"phase":job.phase(),"terminal":job.terminal(),
+                "tx_hash":job.transaction().map(|tx|tx.hash()), "nonce":job.transaction().map(|tx|tx.nonce()),
+                "first_height":first, "last_height":last, "gpos":gpos,
+                "commitment":actual.as_ref().map(|_|job.commitment()),
+                "journal_mirror_matches":known, "active_plan":active}));
+        }
+        let child_pid = match &self.batcher {
+            BatcherRole::Local(_) => None,
+            BatcherRole::Child(child) => child.running_pid(),
+        };
+        let journal_sha256 = poc_types::hex(&Sha256::digest(&journal));
+        let original_hash = hash.clone();
+        Ok(json!({
+            "batcher":{"kind":"batcher_reconciled_probe","command_id":batch_command,
+                "reader":self.batcher_reader,"cursor":batch_cursor,
+                "position":accepted.position(),"request_id":job_id,"tx_hash":original_hash,
+                "nonce":nonce,"terminal":terminal,"journal_sha256":journal_sha256,"child_pid":child_pid},
+            "certifier":certificate,
+            "da":{"kind":"da_verified_fresh_write","read_command":read_command,
+                "write_command":write_command,"position":accepted.position(),"commitment":written,
+                "probe_bytes":probe_bytes,"receipt":hex(&receipt),
+                "payload_sha256":poc_types::hex(&Sha256::digest(&probe_bytes)),
+                "retained_read_command":retained_read_command,"retained_commitment":retained.commitment()},
+            "pending":{"plan":persisted,"all_accounted":all_accounted,"jobs":rows,
+                "journal_sha256":journal_sha256}
+        }))
     }
 
     /// Terms held by the durable active FIFO selection, including while it waits.

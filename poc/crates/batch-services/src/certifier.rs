@@ -89,6 +89,47 @@ impl Certifier {
         self.available = available;
     }
 
+    /// Revalidate the Certifier's own durable attestation for verified accepted work at
+    /// the current named cursor. No new batch is certified by this probe.
+    pub fn confirm_recovery_capability(
+        &mut self,
+        id: u64,
+        cursor: &CurrentCursor,
+        accepted: &crate::accepted_view::AcceptedRecord,
+        data: &VerifiedDaObject,
+    ) -> Result<Value, ReadError> {
+        if !self.available {
+            return Err(wait("Certifier unavailable"));
+        }
+        check_current(cursor, &self.config, &self.reader, self.journal.state.observed)?;
+        if accepted.domain() != self.config.inbox
+            || accepted.evidence().reader != self.reader
+            || accepted.position() > cursor.written_at()
+            || accepted.submission().last_height > cursor.cursor().height
+        {
+            return Err(reject("capability sample is outside Certifier cursor coverage"));
+        }
+        let verified = accepted.load_payload(Some(data.payload()))?;
+        if verified.da_object().commitment() != data.commitment()
+            || verified.da_object().receipt() != data.receipt()
+        {
+            return Err(reject("capability DA proof differs from the accepted sample"));
+        }
+        let result = json!(accepted.submission());
+        let signed = self.journal.state.signatures.values()
+            .find(|signed| signed.result == result)
+            .ok_or_else(|| wait("original Certifier attestation unavailable"))?;
+        verify_batch(accepted.submission(), &self.config.inbox, self.config.signers.certifier)?;
+        let probe = json!({"kind":"certifier_revalidated","command_id":id,"reader":self.reader,
+            "cursor":cursor,"position":accepted.position(),"request_id":accepted.request_id(),
+            "commitment":data.commitment(),"source":signed.source,"attestation":result});
+        let mut next = self.journal.state.clone();
+        next.commands.register(id, probe.clone())?;
+        next.observed = cursor.as_of();
+        self.journal.commit(next)?;
+        Ok(probe)
+    }
+
     pub fn certify(
         &mut self,
         id: u64,

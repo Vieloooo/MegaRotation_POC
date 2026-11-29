@@ -82,6 +82,10 @@ impl Client {
         self.running.is_some()
     }
 
+    pub fn running_pid(&self) -> Option<u32> {
+        self.running.as_ref().map(|pipes| pipes.child.id())
+    }
+
     pub fn start(&mut self) -> Result<Value, ReadError> {
         if let Some(pipes) = &self.running {
             return Ok(json!({"event":"already_running","pid":pipes.child.id()}));
