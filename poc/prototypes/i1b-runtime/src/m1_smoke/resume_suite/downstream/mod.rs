@@ -25,6 +25,7 @@ use crate::m1_smoke::{
 use batch_services::{
     ServiceConfig,
     accepted_view::{CurrentCursor, ReadError, VerifiedDaObject},
+    batcher::JobTerminal,
     crypto::{SigningKey, hex},
     transaction::LegacyTerms,
 };
@@ -427,6 +428,13 @@ struct BatchPort {
     enqueue: Option<L1EnqueueReceipt>,
     boundary: Option<BatchBoundaryGate>,
     old_batch_drain: Option<OldBatchDrain>,
+    pending_terminal: Option<PendingBatchTerminal>,
+}
+
+struct PendingBatchTerminal {
+    at: Delivery,
+    terminal: JobTerminal,
+    tx: Option<Hash32>,
 }
 
 struct BatchBoundaryGate {
@@ -499,6 +507,7 @@ impl BatchPort {
             enqueue: None,
             boundary: None,
             old_batch_drain: None,
+            pending_terminal: None,
         })
     }
 
@@ -764,26 +773,40 @@ impl BatchPort {
         if self.held_boundary().is_some() {
             return Ok(None);
         }
-        match self.delivery.reconcile(at.event_id, &self.batcher.prefix) {
-            Ok(Some(terminal)) => {
-                let tx = self.outbox.as_ref().map(|outbox| outbox.tx_hash);
-                let reference = store.record(
-                    "batch-terminal",
-                    &json!({
-                        "delivery":at,"terminal":terminal,"tx_hash":tx,
-                    }),
-                )?;
-                if let Some(drain) = &mut self.old_batch_drain {
-                    drain.note_terminal(tx, terminal, reference.clone());
+        if self.pending_terminal.is_none() {
+            match self.delivery.reconcile(at.event_id, &self.batcher.prefix) {
+                Ok(Some(terminal)) => {
+                    self.pending_terminal = Some(PendingBatchTerminal {
+                        at,
+                        terminal,
+                        tx: self.outbox.as_ref().map(|outbox| outbox.tx_hash),
+                    })
                 }
-                self.outbox = None;
-                self.enqueue = None;
-                self.terms = None;
-                Ok(Some(DownstreamOutput::Evidence(reference)))
+                Ok(None) | Err(ReadError::Wait(_)) => return Ok(None),
+                Err(error) => return Err(error.into()),
             }
-            Ok(None) | Err(ReadError::Wait(_)) => Ok(None),
-            Err(error) => Err(error.into()),
         }
+        let pending = self
+            .pending_terminal
+            .as_ref()
+            .expect("observed Batcher terminal");
+        let reference = store.record(
+            "batch-terminal",
+            &json!({
+                "delivery":pending.at,"terminal":pending.terminal,"tx_hash":pending.tx,
+            }),
+        )?;
+        let pending = self
+            .pending_terminal
+            .take()
+            .expect("archived Batcher terminal");
+        if let Some(drain) = &mut self.old_batch_drain {
+            drain.note_terminal(pending.tx, pending.terminal, reference.clone());
+        }
+        self.outbox = None;
+        self.enqueue = None;
+        self.terms = None;
+        Ok(Some(DownstreamOutput::Evidence(reference)))
     }
 
     fn poll(
