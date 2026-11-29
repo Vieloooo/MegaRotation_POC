@@ -1,0 +1,101 @@
+{
+  "status": "FINAL_CRYPTO_TESTS_PASS_G_F1_INCONCLUSIVE",
+  "checker_revision": "95989f224fb02d807ef23bfa77b048508110e61b",
+  "producer_candidate": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+  "companion_report": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-tester-95989f2/009-report.json",
+    "sha256": "b0f9eb5b75d9d216d87366e54a1e71edd8763a7f3c558b8ace709754651d10a8",
+    "bytes": 34269801
+  },
+  "tester_checkpoint": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-tester-95989f2/checkpoint.json",
+    "sha256": "3cef6e65c45e48a8d4ea4bc09eae38a1f4d6fefc04e69a32eb01bbd3977a17dc",
+    "bytes": 68899
+  },
+  "source_ledger": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-tester-95989f2/source-959-SHA256SUMS",
+    "sha256": "6785dc939e6a62499ac1efbf0cc4209cc2fb96682fff880f10f631963a133184",
+    "bytes": 2059
+  },
+  "source_and_input_ledger": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-tester-95989f2/source-and-input-pins.json",
+    "sha256": "e19e5f0e872953ecef77ce136454e4f3a617af7343c569b78eb57377226190e7",
+    "bytes": 15750
+  },
+  "artifact_ledger": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-tester-95989f2/SHA256SUMS",
+    "sha256": "7d2e3d93b403622ea881858fbe33c3fb2e94574360499122cf4974a0e00be237",
+    "bytes": 1122
+  },
+  "build_record": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-builder-01/build-record.json",
+    "sha256": "1097ed17facc4737ad00030961ced4eb00d71eeb3d76d2fa631b31f64ada747c",
+    "bytes": 7655
+  },
+  "verdict": "INCONCLUSIVE",
+  "evidence_integrity": "CHECKED_AVAILABLE_PREFIX",
+  "whole_f1_verdict": "INCONCLUSIVE",
+  "closed_assertion": {
+    "id": "009_H1_FINAL_CRYPTO",
+    "verdict": "PASS",
+    "proof_original_offset": 1094,
+    "proof_bytes": 92,
+    "computed_subject": "f87eab95f079068c63621d66383b2f17326504ecf57c14c1af1935bba0287dcb",
+    "computed_namespace": "cec98c7ed6f26bb62cc8163e642220f27f6c2a681e0e8bef196dc63b3ea351fb",
+    "signer_indices": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "signer_pids": [
+      4,
+      3,
+      1,
+      0
+    ]
+  },
+  "final_tests": {
+    "cli_exit": 0,
+    "stage_vectors": 8,
+    "positive_vectors": 1,
+    "negative_vectors": 7,
+    "stage_test_exit": 0,
+    "integrated_intake_exit": 2,
+    "artifact_hash_checks": 13,
+    "same_sha_clean_pre_post": true,
+    "rebuild_or_new_protocol_sut_process": false
+  },
+  "thin_checkpoint": {
+    "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/force-suite/independent/actual-g1-009/thin-checkpoint.json",
+    "sha256": "317839dcea14e4dd7fda1ea6bc51d060ff4041c1f4aac6823cc53b8aad2ad0fb",
+    "bytes": 2861
+  },
+  "thin_checker_revision": "3aa5a6f51ba242a67de71d28f78f5ab66fd1edd5",
+  "input_bundle_sha256": "996602404c7f16ec7ff9ab3ce36ce4f3ddfe463358126f275c4b10c87c4519ce",
+  "outer_manifest_sha256": "c3574699510fd45d0346bc4830bebc10a436b725a1954d7a631938e984d466d8",
+  "runtime_endpoint": {
+    "seq": 32351,
+    "tick_us": 46000000
+  },
+  "remaining_scope": [
+    "G choice/admission over the full public replay has not been independently recomputed; checked publication/Final/execution correspondence is separate",
+    "Governance checks bind11 release-State byte envelopes plus final State and predecessor declarations; not full intermediate State replay",
+    "Independent D execution and correspondence checked h0 throughh1 only; no complete F1 case/matrix claim",
+    "Some native Hub release semantics and other identity material remain unverified",
+    "snapshot/frozen_prefix/check_report null remain archive facts; no all-system online snapshot prerequisite"
+  ],
+  "api": {
+    "report_version": "fs04-actual-g1-prefix-v1",
+    "python": "check_prefix(root, final_build=(Path(record_path), externally_trusted_sha256))",
+    "cli_options": [
+      "--final-build-record RECORD",
+      "--final-build-record-sha256 SHA256"
+    ],
+    "default_without_tool": "Final crypto stays explicitly INCONCLUSIVE; do not infer PASS from supplied bytes",
+    "assertion": "protocol_assertions[id=009_H1_FINAL_CRYPTO]",
+    "status": "checked_prefix.controls.delivery.h1_publication.final.status"
+  },
+  "preservation": "Old8b630 reports/pins, old native-engine-fresh helper, shared Cargo/locks and submodule unchanged. Original009 and thin3aa data reports remain immutable.",
+  "build_provenance": "Build record truthfully identifies abaa397 dirty/precommit build; exact four compiled helper source hashes independently match clean959. Tool revision self-claims do not authorize trust."
+}

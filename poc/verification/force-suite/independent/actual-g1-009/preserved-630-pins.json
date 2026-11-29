@@ -1,0 +1,20 @@
+{
+  "scope": "Existing8b630 report/pins pre-change immutable checks; not applied to009 input",
+  "files": [
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-630/tester-8b308e6/630-report.json",
+      "sha256": "67c1cc8e4af6aabc05d1c8970f4f8562344ba2bb2f8cc0f04a686aeb4f42d831",
+      "bytes": 33659713
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-630/tester-8b308e6/fs06-pins.json",
+      "sha256": "52ff3647c2e659e7a9338bcd9ab9443b0c5b47dc71f77399b3d0ba5dfa560904",
+      "bytes": 2772
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-630/tester-8b308e6/checkpoint.json",
+      "sha256": "15ac5ebb0acea9fb9251b4fc264a10f6b37ecc0733a9055f830beaa6d41e3600",
+      "bytes": 21568
+    }
+  ]
+}

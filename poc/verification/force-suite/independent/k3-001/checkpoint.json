@@ -1,0 +1,198 @@
+{
+  "status": "BOUNDED_K3_INTAKE_ACCEPTED_WITH_REQUIRED_COVERAGE_FAIL_F1_INCONCLUSIVE",
+  "checker_revision": "b353fe7faba2648e075abb076892b12bf4d530b6",
+  "producer_candidate": "b431a1e815967582a464a2898a055995e93c708a",
+  "report": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/tester-b353fe7/official/k3-report.json",
+    "sha256": "4ab1e95ab4e21db57253e512316caba971674792bdda9ff13b7a973911b6a79b",
+    "bytes": 62814836
+  },
+  "tester_checkpoint": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/tester-b353fe7/official/completion/checkpoint.json",
+    "sha256": "c1cc52b0eedee009556dc21fb64e29ae4300cf6664d0eeafa28b274b4f8c5e3b",
+    "bytes": 136433
+  },
+  "tester_commands": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/tester-b353fe7/official/completion/commands.json",
+    "sha256": "e9928596c238f3310904fa14664deaa4a01c3afee2c7b328f349909d7a9fd0ee",
+    "bytes": 2796
+  },
+  "tester_source_tool_input_ledger": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/tester-b353fe7/official/completion/source-tool-and-input-pins.json",
+    "sha256": "9336a129fa5ca0fe9985edb5549f249774e58201a5db8d00e01bcfda42ec6696",
+    "bytes": 24796
+  },
+  "tester_artifact_ledger": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/tester-b353fe7/official/completion/SHA256SUMS",
+    "sha256": "8a21aa50869f036d86e1ba5ddaa7f457eccb186128ef4de91515d63507f95a28",
+    "bytes": 817
+  },
+  "independent_audit": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/verifier-b353fe7/tester-report-SHA256SUMS",
+    "sha256": "c47da019c449ed798bf9715d83d0cbc9671ad280a9db4e20f2c549615a8e24f7",
+    "bytes": 822
+  },
+  "independent_audit_log": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/verifier-b353fe7/tester-report-review.log",
+    "sha256": "df4cae92e5f5f5db28d63ea120456f2561fa06a43ab83f3047a850c0f979abf2",
+    "bytes": 1154
+  },
+  "light_readiness": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/tester-b353fe7/readiness.json",
+    "sha256": "eaa0277099d616cff59aeb943601643412ed054c0c35a6da853bd0c573f282b4",
+    "bytes": 1976
+  },
+  "final_build_record": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-builder-01/build-record.json",
+    "sha256": "1097ed17facc4737ad00030961ced4eb00d71eeb3d76d2fa631b31f64ada747c",
+    "bytes": 7655
+  },
+  "final_executable": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-builder-01/target/debug/fs04-actual-g1-final",
+    "sha256": "aa55dbe100af6d9d3ffc864ff6c39a1616d383cac787128b4088645835cb8e06",
+    "bytes": 46664432
+  },
+  "input": {
+    "root": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-b431a1e/k3-001",
+    "bundle_sha256": "8585802f2e424a43d0be0ce0071b5856d205fdb2fd037267e208d0da72addc15",
+    "outer_sha256": "28fa6e090e99fa4c2cbf0b7b9d087f90a549047a83f7661b5d8344fe9b7e2d4c",
+    "runtime_exit_code": 0,
+    "runtime_last_seq": 54447,
+    "runtime_last_tick_us": 51510250
+  },
+  "verdict": "FAIL",
+  "evidence_integrity": "CHECKED_AVAILABLE_PREFIX",
+  "whole_f1_verdict": "INCONCLUSIVE",
+  "sole_failed_assertion": "F1_K3_STIMULUS_COVERAGE",
+  "required_vs_actual": {
+    "required": {
+      "B_physical_height": 14,
+      "force_anchor_height": 14,
+      "force_session": {
+        "beta": 1,
+        "r": 2
+      }
+    },
+    "actual": {
+      "pre_force_B_physical_heights": [],
+      "source_region": "B",
+      "target_region": "C",
+      "force_anchor_height": 1,
+      "force_session": {
+        "beta": 1,
+        "r": 1
+      },
+      "h14_in_frozen_prefix": "later C padding"
+    },
+    "actual_zero_contribution_force_guard": "PASS; separate from positive K3 coverage miss"
+  },
+  "counts": {
+    "authorized_authority_records": 2,
+    "finalized_authority_records": 2,
+    "applied_authority_records": 1,
+    "future_inflight_at_stop": 1,
+    "future_activation_key_us": 54000000,
+    "frozen_height": 20,
+    "physical_Final_results": 2,
+    "G_execution_rows": 20,
+    "D_execution_rows_compared_to_frozen_G": 40,
+    "D_executed_rows_including_full_certified_frames": 42,
+    "certified_cursor_height": 21,
+    "signed_Inbox_batches": 11,
+    "native_Ack_root_joins": 13395
+  },
+  "measured": {
+    "max_G_to_actual_L1_inclusion_us": 19959000,
+    "D_a_covers_h20_us": 51500250,
+    "D_b_covers_h20_us": 51510250,
+    "slow_b8_restore_us": 27200000,
+    "slow_ordering_q": 69,
+    "slow_ordering_theta_us": 27000000,
+    "authority_act_us": 26000000,
+    "actual_application_us": 26001000
+  },
+  "compatibility": {
+    "009": {
+      "report": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/tester-b353fe7/official/completion/009-report.json",
+        "sha256": "b2cc0784b1ecffd3716448058a3584d34b8e2244e02d431e417e75f2b671df1b",
+        "bytes": 34279611
+      },
+      "exit": 2,
+      "Final_crypto": "PASS"
+    },
+    "630": {
+      "report": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/tester-b353fe7/official/completion/630-report.json",
+        "sha256": "95eb1055defe446c72a6118038e11f537e7cccf00642f8699b8383fbc69998f8",
+        "bytes": 33670247
+      },
+      "exit": 1,
+      "preserved_deadline_expected_us": 42000000,
+      "preserved_deadline_observed_us": 32750000
+    }
+  },
+  "executions": {
+    "heavy_official_invocations": 3,
+    "heavy_exits": [
+      1,
+      2,
+      1
+    ],
+    "heavy_wall_seconds": [
+      32.805,
+      17.201,
+      14.517
+    ],
+    "local_unit_groups": 10,
+    "independent_targeted_cases": 9,
+    "new_SUT": 0,
+    "new_Rust_builds": 0,
+    "official_K3_retries": 0
+  },
+  "api": {
+    "format": "fs04-actual-g1-prefix-v1",
+    "python": "actual_g1/intake.py:check_prefix(root, final_build=(Path(record_path), externally_trusted_sha256))",
+    "cli": "python3 -B poc/verification/force-suite/actual_g1/intake.py --root ROOT --output NEW_REPORT --final-build-record RECORD --final-build-record-sha256 SHA256",
+    "important_arrays": [
+      "checked_prefix.frozen.original_rows (21 locators)",
+      "checked_prefix.frozen.physical_results (2 result records)",
+      "checked_prefix.controls.authority (2 records)"
+    ],
+    "facts": [
+      "checked_prefix.frozen",
+      "checked_prefix.readers",
+      "checked_prefix.slow_reader",
+      "checked_prefix.inbox",
+      "protocol_assertions",
+      "missing_facts"
+    ]
+  },
+  "remaining": [
+    "independent complete H3 delivery-record digest from canonical projection",
+    "scheduler causal wave independently derived",
+    "complete general G authorization and full governance State transition replay",
+    "some native Hub validated-release and other identity-material semantics",
+    "whole F1 same-version required scenarios and other unrun obligations"
+  ],
+  "source_lease": {
+    "status": "RELEASED",
+    "scope": "FS04-owned actual_g1; code bytes remain exact testedb353",
+    "held": {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/source-lease-b353.json",
+      "sha256": "1b5413d51c9397f188caa74e38b3bfda0e593ceb3aa3750c70e5fff7d1c589b0",
+      "bytes": 2899
+    },
+    "release": {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/k3-001/source-lease-release-b353.json",
+      "sha256": "bc89eb00305c97f2288a07888a10cb469b517946c6a29adb683bd5e0a2bb43ea",
+      "bytes": 1595
+    }
+  },
+  "preservation": "Original sealed input, previous6e fact report,959/688/3aa/8b reports, original Final helper and four build-source pins, shared rootCargo/schema/submodule unchanged.",
+  "initial_source_checkpoint": {
+    "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/force-suite/independent/k3-001/source-checkpoint.json",
+    "sha256": "2bfcfe0735e38e1ccaf298bb821e884c7cee82c683604ce73d6b5e5f4d85e703",
+    "bytes": 2365
+  }
+}

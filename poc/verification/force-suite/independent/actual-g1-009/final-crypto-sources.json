@@ -1,0 +1,101 @@
+{
+  "version": "fs04-actual009-final-crypto-sources-v1",
+  "sources": [
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/prototypes/i1b-runtime/src/lib.rs",
+      "sha256": "e1e89681afd9b5434242b4989819442008a375e8ac619d6e8f7926d47e70e2e4"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/profile.rs",
+      "sha256": "ed8857335f98bbd15ed567c7d7869ed91a203ca56a63d969e2e4dbe7c137e505"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/crates/authorization/src/registry.rs",
+      "sha256": "b7bb6f5cd911294abe8a5a49544c046295667ec37c27703cd9184b58da40d847"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/crates/authorization/src/schedule.rs",
+      "sha256": "6015fe9060c7f30dd331a1b1b6595aabe1fe0f06a004fe3b1472ab785d253d86"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/crates/types/src/domain/objects.rs",
+      "sha256": "1aab045217229074132d9fcd7c0e0aa8342e8b68206586747c105aef9abddd58"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/vendor/commonware-consensus/src/simplex/scheme/mod.rs",
+      "sha256": "0a2931c4ea62d52127821c415a4c024f5a3a6fa6c52abba41b30afd6a45cbb77"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/vendor/commonware-consensus/src/simplex/scheme/bls12381_multisig.rs",
+      "sha256": "65a1df7c9a6064be2ab11dfd070e1397beb1c616332469fe4bc8ea6299dec20a"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/vendor/commonware-consensus/src/simplex/types.rs",
+      "sha256": "887fb8434a0850238ca6b05f79887a5733a9b98ccf80262f20bf89b08e54ad04"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/verification/native-engine-fresh/crypto.rs",
+      "sha256": "48000a41d42af5273725e05c436a93924d54fb6946b4aa87283b7e66fadcaff1"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/verification/mock-plan-execution/implementation-v1/registry_fixture_recipe.rs",
+      "sha256": "14372a82bc6bed69de9b782213297150d50b9d994710a7a4c852c3c250b5a277"
+    },
+    {
+      "revision": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+      "path": "poc/prototypes/i1b-runtime/Cargo.lock",
+      "sha256": "4414c12aecfa44ca38f7fb1fab2fcc01cb2f117340beb6375f6d272921137e7e"
+    },
+    {
+      "package_version": "2026.10.0",
+      "path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-cryptography-2026.10.0/src/bls12381/primitives/group.rs",
+      "sha256": "5527a111af2a0c64b66b743ef1cbb4d04938fa02d594412e2aa8afca61b20840"
+    },
+    {
+      "package_version": "2026.10.0",
+      "path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-cryptography-2026.10.0/src/bls12381/primitives/ops/mod.rs",
+      "sha256": "483238f713f0f9491cddfeb6f8726b6fc5742b6929bc04924e3a4d735d31a1ed"
+    },
+    {
+      "package_version": "2026.10.0",
+      "path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-cryptography-2026.10.0/src/bls12381/certificate/multisig/mod.rs",
+      "sha256": "398e64f215273c35fcca32f5dac3bea1244a322ceb396a92ece07a6d4d3ed7a6"
+    },
+    {
+      "package_version": "2026.10.0",
+      "path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-cryptography-2026.10.0/src/certificate.rs",
+      "sha256": "2b0f8039e62cd2537c2b9987ac5daa9baf32dfc28f896af2394d9fb602457fcb"
+    },
+    {
+      "package_version": "2026.10.0",
+      "path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-codec-2026.10.0/src/codec.rs",
+      "sha256": "c96325600179765fc1d315bf8394ea717ea93fc7e9e6fdde115b089ec52a900e"
+    },
+    {
+      "package_version": "2026.10.0",
+      "path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-utils-2026.10.0/src/ordered.rs",
+      "sha256": "27f2ce0f9e985467df5b334c7eeb4165c7c9526cea99026bfdee32f8bdcbd5ff"
+    },
+    {
+      "package_version": "2026.10.0",
+      "path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-utils-2026.10.0/src/lib.rs",
+      "sha256": "e453a579e9b79e7e018888d2a4671e4e94d2d57b919a4ec27cba8b85034d1064"
+    },
+    {
+      "package_version": "2026.10.0",
+      "path": "/mnt/reth/jy/regional_BFT_sim/.tooling/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-utils-2026.10.0/src/faults.rs",
+      "sha256": "f443c640e027d71263cb908fbb8bfd32ccf09d26bad80585f10495179fc2c1f9"
+    }
+  ],
+  "source_only": "No signatures executed by this preparation; production files supply codec/domain facts only"
+}

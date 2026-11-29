@@ -1,0 +1,123 @@
+{
+  "version": "fs04-k3-001-sealed-v1",
+  "producer_candidate": "b431a1e815967582a464a2898a055995e93c708a",
+  "case_id": "K3",
+  "prefix_adapter": "bounded-frozen-prefix-v1",
+  "input_files": [
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-b431a1e/k3-001/evidence-bundle.json",
+      "sha256": "8585802f2e424a43d0be0ce0071b5856d205fdb2fd037267e208d0da72addc15",
+      "bytes": 5125
+    },
+    {
+      "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-b431a1e/k3-001/manifest.json",
+      "sha256": "28fa6e090e99fa4c2cbf0b7b9d087f90a549047a83f7661b5d8344fe9b7e2d4c",
+      "bytes": 16732
+    }
+  ],
+  "runtime_execution": "COMPLETED",
+  "runtime_exit_code": 0,
+  "last_seq": 54447,
+  "stop_tick_us": 51510250,
+  "hard_end_us": 100000000,
+  "shared_crypto_codec": [
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/independent_codec.py",
+      "sha256": "fe230c5a95a8ba726e36af795e672c326cadaf8e1f8d4d9b12ca6a830e0bab4d"
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/receipt_checker.py",
+      "sha256": "d0c74823fa55a766a77c15a2e9b1a999d4388c7357704fad36412ab58f8afacf"
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/anvil-l1/golden_vectors.py",
+      "sha256": "aff8b4fd74b324e4109e7a7162fef08c126553b9a7d9c788b7416bf1954e9ce8"
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/m3-auto-force/authority.py",
+      "sha256": "cf75835315e1c5cf84051afbf80f41071c609ae7056f258c8f262f2d9fb36ef3"
+    }
+  ],
+  "shared_delivery_helpers": [
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/m1-gfr-replay/wire.py",
+      "sha256": "fce7673b3171ef6462f0c4b044dd5cdc1804d4e4f237ca97afbda0c61beb6607"
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/batch-services/frame_vectors.py",
+      "sha256": "c9b38bae676cf253aa1891a2aa6206daca12d3f5b7e3aecd1a09f0f55df9b0b3"
+    },
+    {
+      "path": "/home/jy/.codex/worktrees/fce4/megaroation_poc/poc/verification/derivation/independent_reference.py",
+      "sha256": "c2d6dbfb9932e516b26680f16e7af7fd5329d5800b31a0f93fe41f13c3f8441d"
+    }
+  ],
+  "supplemental_originals": {
+    "provenance": "Supplemental exact original runtime codec files, not producer-index completeness claims; crosscheck package JSON and original role inputs",
+    "files": [
+      {
+        "path": "runtime/registry.bin",
+        "sha256": "b134bd8cb0ae8fa8bbe70a1794103ce449a03d11bb6c35786baa4f441c280c89",
+        "bytes": 2661
+      },
+      {
+        "path": "runtime/config.bin",
+        "sha256": "d578789d1661506f94d57cb3faf5f774e0d7d4592814791ba05c788f906d8703",
+        "bytes": 282
+      },
+      {
+        "path": "runtime/dep.bin",
+        "sha256": "432f3161df20e07ce6ad090e999489a9cc123aebfde9e24cc2b186af4a6bc245",
+        "bytes": 28686
+      }
+    ]
+  },
+  "whole_f1_verdict": "INCONCLUSIVE",
+  "producer_codec_sources": [
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/proto/native.proto",
+      "sha256": "981ed3b55639aa7ead414bf7bb5059804323eecfd8f8f9541f2d7caf891d0cd2"
+    },
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/evidence.rs",
+      "sha256": "1ac3f0ffe5526061d0b45696441a72330ed10a70d802d99f6221bf1d980f5037"
+    },
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/probe.rs",
+      "sha256": "7643ca5912032b28d19f4bca525a46d527607bc7903471dda9ab4f28b6f6f0fa"
+    },
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/hub.rs",
+      "sha256": "6c08ae64fe09b1206d8b03092c0b61fe6938eb8697cc54df14255f8ecc0223e4"
+    },
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/crates/sim-espresso/src/wire.rs",
+      "sha256": "a6c82e2004810bec14bc728043221aa4750382a283725b62f2d930536e80d2fe"
+    },
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/crates/viewer-gfr/src/frontier.rs",
+      "sha256": "135163e3c21996ad91418c3514f4336bb88f576dd5698bc6b12f66d5d1292c8d"
+    },
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/crates/viewer-gfr/src/codec.rs",
+      "sha256": "993c8bbe224372d34e9eb3c05f37365a492909444960ef47f828eddf3284baf1"
+    },
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/force_suite/g1.rs",
+      "sha256": "12dfc603c0e6fbd093eb003d971a4d23061a0cc7a29b9fa73b455ddf73a1ad18"
+    },
+    {
+      "revision": "b431a1e815967582a464a2898a055995e93c708a",
+      "path": "poc/prototypes/i1b-runtime/src/m1_smoke/public.rs",
+      "sha256": "23daf0f374888dbd3fd751225f1f4ef867fe9e88ce34ac5c1900dc5caeeb3e8f"
+    }
+  ]
+}

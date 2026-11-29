@@ -1,0 +1,70 @@
+{
+  "phase": "thin-accepted; next explicitly authorized Final crypto supplement pending",
+  "checker_revision": "3aa5a6f51ba242a67de71d28f78f5ab66fd1edd5",
+  "producer_candidate": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+  "companion_report": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/tester-3aa5a6f/009-report.json",
+    "sha256": "6b4e575d1e5fea50b6ac4f210658c85fd5dcd434730da7a10b86da5590fc8788"
+  },
+  "tester_checkpoint": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/tester-3aa5a6f/checkpoint.json",
+    "sha256": "a81ce9b380cd33789929d3e26030c5719e320f959ccb2882ae327336ee7b0218"
+  },
+  "source_ledger": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/tester-3aa5a6f/source-3aa-SHA256SUMS",
+    "sha256": "eda636d8567ce9b83c63f11f1d7544a5796b6fb9ee18a9a279cc9a31e4c5b884"
+  },
+  "artifact_ledger": {
+    "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/tester-3aa5a6f/SHA256SUMS",
+    "sha256": "5ecdb09c187a0a88f906dcff91fa6d6f5873f62ed77c03f3ef8ba7c577a66015"
+  },
+  "verdict": "INCONCLUSIVE",
+  "evidence_integrity": "CHECKED_AVAILABLE_PREFIX",
+  "whole_f1_verdict": "INCONCLUSIVE",
+  "final_crypto": "TODO; raw bytes present, no pairing verification claimed",
+  "thin_tests": {
+    "official009_exit": 2,
+    "official496_exit": 2,
+    "official630_exit": 1,
+    "targeted_negatives_rejected": 6,
+    "source_clean_pre_post": true,
+    "originals_and_old8b_pins_unchanged": true
+  },
+  "runtime_endpoint": {
+    "seq": 32351,
+    "tick_us": 46000000
+  },
+  "actual_facts": {
+    "inbox_batches": 1,
+    "authorized_authority_records": 1,
+    "individual_sign_effects": 3,
+    "included_signatures": 2,
+    "same_raw_releases": 7,
+    "release_state_byte_joins": 11,
+    "independent_d_readers": [
+      "d-a",
+      "d-b"
+    ],
+    "independent_execution_through_height": 1,
+    "earliest_missing_expire_us": 42000000,
+    "public_session_end_us": 48000000,
+    "recovery_deadline_us": 42000000
+  },
+  "api": {
+    "report_version": "fs04-actual-g1-prefix-v1",
+    "python": "actual_g1/intake.py:check_prefix(root)",
+    "cli": "python3 -B poc/verification/force-suite/actual_g1/intake.py --root ROOT --output NEW_COMPANION",
+    "proof_gap_fields": [
+      "missing_facts",
+      "checked_prefix.controls.delivery.h1_publication.final.status",
+      "protocol_assertions",
+      "f1_suite_verdict"
+    ]
+  },
+  "limits": [
+    "No new SUT run, worker, or F1 case",
+    "Native Final BLS TODO; subsequent helper must pass positive+7 negatives before closing",
+    "No full governance State replay or complete G/F1 admissibility claim",
+    "Old496/630 official compatibility finite; no legacy matrix rerun"
+  ]
+}

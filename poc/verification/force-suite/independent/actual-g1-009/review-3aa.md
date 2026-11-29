@@ -1,0 +1,9 @@
+# Thin009 accepted at3aa5a6f
+
+Source-first independent verifier accepted clean `3aa5a6f51ba242a67de71d28f78f5ab66fd1edd5`; Tester ran exactly that revision with unchanged pre/post code and original pins. The first45d1 implementation omitted explicit physical timestamp/origin→independent D metadata equality. Revision3aa adds the two-line guard at the original H3RS locator. No other bounded thin blocker remains.
+
+Official009: exit2, CHECKED_AVAILABLE_PREFIX, scoped INCONCLUSIVE and whole F1 INCONCLUSIVE; COMPLETED0/seq32351/t46. One actual Inbox batch and one authorized Authority record; three individually recovered member Sign effects, two included signatures; nonce/queue2 derived from new raw originals. Both readers independently execute h0→h1 using their own DA/prefix and shared independently pinned execution reference, then match G. Eleven release-State original byte envelopes plus final current State and predecessor declarations match. Public RecoveryKeys42/48/42 pass, full recorded HALT tail is checked.
+
+Six source-derived targeted negatives reject: DA byte, D postroot, foreign reader visibility, actual H3RS physical origin-byte mutation, rehashed release-State bytes and valid-looking wrong predecessor head. The old496/630 official CLI compatibility runs return INC/exit2 and scoped FAIL/exit1 respectively. Their original reports/pins are not overwritten. No unrelated matrix, protocol process, build or new F1 case ran.
+
+The original Final bytes are present, but cryptographic pairing validation is not part of this checkpoint. `final-crypto-contract.md` separately freezes the authorized next supplement; it does not retroactively authenticate this thin report. No full governance replay, complete G-admissibility or whole F1 PASS is claimed. The exact report, source ledger and data-disk Tester checkpoint hashes are recorded in `checkpoint.json`.

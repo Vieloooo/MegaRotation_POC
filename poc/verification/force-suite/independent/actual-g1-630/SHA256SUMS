@@ -1,0 +1,13 @@
+f224a180d2326d245e2bf7a919e816392ecd35bdf941c1b2d58e671c3bd698d2  poc/verification/force-suite/actual_g1/controls.py
+91156f1b22f211d070fd5775a43e7d2767dfb1e51a1e3e83dda3481cdb7b0186  poc/verification/force-suite/actual_g1/intake.py
+6c59cac2ed2f0e08ee31494042bd798c0e699079538f43ed8490fdfcf6fb60ee  poc/verification/force-suite/actual_g1/native.py
+d16fef7eceb012d8c530c362968e3fc0797168f571c7909fd542811352cac309  poc/verification/force-suite/actual_g1/probes.py
+2baf2da1be8a27f66a1cf52c64d609907745d493bc8c89900de28de068792066  poc/verification/force-suite/actual_g1/test_intake.py
+f987ccd38de8e1b3ad164b8e0061a126070ed0d77ee3a63249dd9be083050c54  poc/verification/force-suite/independent/actual-g1-630/README.md
+ef13da8b70f95ec6ff8c28d2662b14b786ec948aec00aa2f85d91e70aeebf089  poc/verification/force-suite/independent/actual-g1-630/checkpoint.json
+b0c8e05015edc1df421c7c509f8d572f8de3839602b2aff1f124697865a97da3  poc/verification/force-suite/independent/actual-g1-630/fs06-handoff.md
+0e61446e69b4b68d9a21eb1ed7b6b26fc2d04cd9439d234a8c17b51e387c337b  poc/verification/force-suite/independent/actual-g1-630/input-bindings.json
+31645b3ee442129d300363b19bd7b7d3db05c499536a4737da06288428cfdbf5  poc/verification/force-suite/independent/actual-g1-630/review-8fd.md
+543e51d29a6a69325362f62619fa1b0bf78706cbccdef939bbe92147932f7805  poc/verification/force-suite/independent/actual-g1-630/review-90b.md
+69a9c4f54bb41ef2edec5c6368def4fbef403d90682d7129a0054435d30cb5e8  poc/verification/force-suite/independent/actual-g1-630/source-90b-SHA256SUMS
+bc118791e8f0c18a2680438f14d4ebfcd56fef776933a5471a1fa6eb19e889b7  poc/verification/force-suite/independent/actual-g1-630/task-contract.md

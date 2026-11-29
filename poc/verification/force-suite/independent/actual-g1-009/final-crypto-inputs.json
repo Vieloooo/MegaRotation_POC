@@ -1,0 +1,24 @@
+{
+  "version": "fs04-actual009-final-crypto-v1",
+  "producer_candidate": "009dc2ff8c07ba3442190c181402690b7f7d1517",
+  "existing_binding_sha256": "60a83c906741cc348f89e7d8de5bdbcdafc8f0bf898c36e67e1110b5e3c52425",
+  "additional_supplemental_originals": [
+    {
+      "path": "runtime/registry.bin",
+      "sha256": "b134bd8cb0ae8fa8bbe70a1794103ce449a03d11bb6c35786baa4f441c280c89",
+      "bytes": 2661,
+      "provenance": "independently pinned original, crosscheck complete registry/config to already-bound profile inputs"
+    },
+    {
+      "path": "runtime/config.bin",
+      "sha256": "d578789d1661506f94d57cb3faf5f774e0d7d4592814791ba05c788f906d8703",
+      "bytes": 282,
+      "provenance": "independently pinned original, crosscheck complete registry/config to already-bound profile inputs"
+    }
+  ],
+  "handoff": {
+    "path": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs04-actual009-handoff.md",
+    "sha256": "365ab8133b1059d9bcd5ba835bbd4e994d94815cbee575ce8cb9416f9cd41b1e",
+    "scope": "appendix as read; future coordinator edits do not silently alter this contract"
+  }
+}
