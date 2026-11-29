@@ -7,6 +7,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from archive import decode, uint
+from live_evidence import original_observation
 from native_probe import load_old_oracles
 from prefixes import hex_value, projection
 from replay import WIRE, NATIVE
@@ -238,6 +239,10 @@ def reader_inputs(archive, decision, signer, seq, at, evidence, publications, re
     dh = [d.by_height[h]["native_hash"] for h in sorted(d.by_height)]
     if [hex_value(row["native_hash"]) for row in claimed] != dh:
         raise ValueError("signer D prefix differs from independently re-executed original")
+    if observation["delivered_event"].get("source") == "live-signer":
+        original_g = decode(archive.ref(observation["g_head_ref"]).raw)
+        if [hex_value(h) for h in original_g["hashes"]] != g.hashes:
+            raise ValueError("signer G projection differs from independently re-executed original")
     reason = recovery_reason(g[2], [g[2][0], *dh], g[3])
     if reason is None or reason[0] != decision["reason"]["kind"]:
         raise ValueError("claimed RESUME reason differs from same-reader G/D")
@@ -263,11 +268,10 @@ def reader_inputs(archive, decision, signer, seq, at, evidence, publications, re
         deliver = delivered_at(evidence, original, reader, seq)
         block = publications.get(original["sha256"])
         sample = decode(archive.ref(clock_ref).raw)["sample"]
-        tick = deliver.tick
+        tick = record["delivery"]["delivered_tick_us"]
         if block is None:
             raise FileNotFoundError(f"{reader} sortable original PELG bytes")
-        if (block["q"], block["key_us"], tick) != (
-                pos["q"], pos["theta_us"], record["delivery"]["delivered_tick_us"]):
+        if (block["q"], block["key_us"]) != (pos["q"], pos["theta_us"]) or not deliver.tick <= tick <= at:
             raise ValueError("governance sorting view differs from original PELG receipt")
         if poll.tick > tick or tick >= sample["lease_end_tick_us"]:
             raise ValueError("sorting sample was not available to signer at observation")
@@ -293,7 +297,7 @@ def reader_inputs(archive, decision, signer, seq, at, evidence, publications, re
     detail = proof.get("detail", {})
     probe = detail.get("probe")
     if not (detail.get("ready") and probe and detail.get("endpoint_ref")
-            and endpoint.tick == path["received_tick_us"] and probe["region"] == path["region"]):
+            and endpoint.tick <= path["received_tick_us"] <= at and probe["region"] == path["region"]):
         raise FileNotFoundError("original successful Publisher endpoint round trip")
     response = decode(archive.ref(detail["endpoint_ref"]).raw)
     if (response["basis"] != probe or response["publisher_id"] != path["publisher_id"]
@@ -346,6 +350,7 @@ def verify_releases(events, results, archive, publications, profile, materials):
     owners = {}
     keys = None
     prior_slot = None
+    observed = set()
     for event in events:
         if event.row["outcome"] != "COMMITTED" or event.raw is None:
             continue
@@ -370,6 +375,15 @@ def verify_releases(events, results, archive, publications, profile, materials):
         if kind in {"governance_signature", "governance_evidence"}:
             try:
                 record = decode(event.raw.raw)
+                observation = (record.get("decision") or {}).get("observation")
+                if observation is not None:
+                    original = observation["delivered_event"]
+                    identity = original["raw_ref"]["sha256"]
+                    if original.get("source") == "live-signer" and identity not in observed:
+                        (reader, _), material = original_observation(archive, observation, event)
+                        for _, receipt in material:
+                            delivered[reader].setdefault(receipt.raw.sha256, receipt)
+                        observed.add(identity)
                 if record.get("kind") == "signature":
                     birth = record["delivery"]["delivered_tick_us"]
                     if not uint(birth) or birth != event.row["delivery"]["produced_tick_us"]:

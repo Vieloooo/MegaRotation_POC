@@ -52,6 +52,7 @@ class Results:
     control_signatures: dict = field(default_factory=dict)
     signing_frontier: int | None = None
     l1_send_ticks: dict = field(default_factory=dict)
+    l1_raw_tx: dict = field(default_factory=dict)
     l1_finalized: dict = field(default_factory=dict)
     l1_mined: dict = field(default_factory=dict)
     l1_read: dict = field(default_factory=dict)
