@@ -162,6 +162,25 @@ def generate():
                                               (65_000_000, True), (80_001_000, False))]],
          "恢复锚材料晚至首槽整槽错过。核对旧身份终态、本地有效槽和原生 padding。",
          adapters=["匹配实际 RESUME 锚，验证首槽确实错过"])
+    for label, supplied in (
+        ("before-cut", "D B 在生成真实历史切面前，按同一持久状态和已证 L1/DA 重开"),
+        ("after-apply", "GFR B 在持久应用真实 RESUME 后重开"),
+        ("after-first-batch", "D B 在首个恢复批次真实收录后重开并重放该原始前缀"),
+    ):
+        case(f"B1-x05-{label}", b1, supplied + "。核对 checkpoint、CID、原位重放与从 genesis 逐高复算。",
+             profile="n28-batches", adapters=["RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查"])
+    case("E2-t11-late-expired", e2,
+         "只延迟实际已授权的 h68 原交易至 b41。若成功，act=92 秒大于 Expire(h69)=91 秒，对齐后 HALT 且无可运行分配。",
+         adapters=["真实 h68 已授权释放及 RS05 T11 过期终点"])
+    case("E2-t11-expire-equality", e2,
+         "只消费独立授权的原始 h67，实际 b40 收录时 act=Expire(h68)=90 秒。比较同键先分配、再处理 Expire。缺实际原请求则未命中。",
+         adapters=["独立授权原始 h67 与 RS05 T11 同键阶段判定"])
+    case("B1-t14-fill-wait", b1,
+         "只扣 GFR B 的真实历史切面 h′ 必需依赖。A 可继续，B 在原位 WAIT，补齐后原子应用一次。",
+         profile="n28-batches", adapters=["RS01 具名逐高切面输入及 RS05 T14 整步 WAIT 检查"])
+    case("B1-t14-first-child-wait", b1,
+         "GFR B 已应用 h′ 后，只扣自身验证 h′+1 的真实依赖。原 h′ 分配依然提交，B 在首子块等待。",
+         profile="n28-batches", adapters=["RS01 具名逐高首子块输入及 RS05 T14 首子块 WAIT 检查"])
     case(SCHEDULE, long_schedule(), "六轮真实 seed 日程；1800 秒冻结 p*，1860 秒检查双 D 与命中覆盖。",
          profile="n64-long", stop=END_US, schedule=SCHEDULE)
 

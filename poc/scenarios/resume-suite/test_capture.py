@@ -63,6 +63,20 @@ class CaptureTest(unittest.TestCase):
             run.verify_runtime_tools(manifest)
 
 
+    def test_positioned_followup_cases_preserve_original_inputs(self):
+        matrix = run.load_json(run.HERE / "boundary-matrix-serial.json")
+        plan = run.load_json(run.HERE / "port-plan.json")
+        directed = matrix["directed_proof_required"]
+        self.assertEqual(directed, ["E2-t11-expire-equality"])
+        self.assertFalse(set(matrix["cases"]) & set(directed))
+        for case in matrix["after_hub_wiring_and_rs05_registration"] + directed:
+            original = plan["cases"][case]["compare_to"]
+            baseline = run.load_json(run.HERE / f"cases/{original}.json")
+            candidate = run.load_json(run.HERE / f"cases/{case}.json")
+            for key in ("profile", "seeds", "fault_batches", "end"):
+                self.assertEqual(candidate[key], baseline[key], (case, key))
+            self.assertNotEqual(candidate["run_id"], baseline["run_id"])
+
     def test_pair_exports_only_committed_objects_and_original_frame_tape(self):
         archive = force.Archive(self.root)
         def put(name, value):

@@ -36,6 +36,7 @@ REVIEW_FILES = (
     force.REPO / "poc/prototypes/i1b-runtime/src/m1_smoke/resume_suite/boundary.rs",
     force.REPO / "poc/docs/resume-suite/rs06/boundary-api.md",
     force.REPO / "poc/docs/resume-suite/rs06/pair-api.md",
+    force.REPO / "poc/docs/resume-suite/rs06/positioned-followup.md",
     force.REPO / "poc/docs/resume-suite/rs06/capture-api.md",
     CHECKER.parent / "checker.md", CHECKER.parent / "report.schema.json",
     CHECKER.parent / "expectations.md", CHECKER.parent / "check.py",
@@ -245,6 +246,7 @@ def bind_boundary_receipts(root, manifest):
     held, released, missed = Counter(), Counter(), Counter()
     readers, windows = set(), set()
     reconcile = {}
+    restart = {}
     for lineno, raw, row in event_rows(journal, allow_open_tail=True):
         if (type(row.get("schema_version")) is not int or row["schema_version"] != 1
                 or row.get("run_id") != manifest["run_id"] or row.get("case_id") != manifest["case_id"]
@@ -272,6 +274,20 @@ def bind_boundary_receipts(root, manifest):
             if reason != "reconcile_original_resume_released":
                 checked_ref(root, record["raw_ref"])
             reconcile[reason] = (row["delivery"], context)
+        elif reason in ("named_restart_checkpoint", "named_restart_reopened"):
+            if reason in restart or status != ("hit" if reason == "named_restart_checkpoint" else "release"):
+                raise InputError(f"duplicate or inconsistent named restart receipt at line {lineno}")
+            item = row["object"]
+            request = item if reason == "named_restart_checkpoint" else item["request"]
+            time = row["delivery"]
+            for field in ("checkpoint", "control_receipt", "recovered_batch", "application_ref"):
+                if request.get(field) is not None:
+                    checked_ref(root, request[field])
+            if reason == "named_restart_reopened":
+                checked_ref(root, item["raw_ref"])
+                if item["loaded_checkpoint"] != request["checkpoint"]:
+                    raise InputError("named restart did not load original checkpoint")
+            restart[reason] = (time, request)
         elif status == "release" and reason == "same_object_reoffered":
             released[boundary_identity(row)] += 1
         else:
@@ -284,7 +300,7 @@ def bind_boundary_receipts(root, manifest):
     manifest["boundary_receipt_misses"] = dict(missed)
     kind = rule["kind"]
     complete_rule = bool(held)
-    if kind == "hold_resume_reader":
+    if kind in ("hold_resume_reader", "hold_resume_material"):
         complete_rule = rule["reader"] in readers
     if kind == "hold_accepted_da":
         complete_rule = set(rule["readers"]) == readers
@@ -295,6 +311,14 @@ def bind_boundary_receipts(root, manifest):
                  and batch["trigger"]["tick_us"] <= rule["sustained_from_us"]
                  and any(item["op"] == "espresso" for item in batch["operations"])]
         complete_rule = windows == set(zip(edges[1:-1:2], edges[2:-1:2], strict=True))
+    if kind == "restart_reader":
+        expected = restart.get("named_restart_checkpoint")
+        reopened = restart.get("named_restart_reopened")
+        complete_rule = bool(expected and reopened and expected[1] == reopened[1]
+                             and expected[0] == expected[1]["point"]
+                             and expected[1]["reader"] == rule["reader"]
+                             and expected[1]["phase"] == rule["phase"]
+                             and delivery_position(expected[0]) < delivery_position(reopened[0]))
     if rule.get("reconcile") is not None:
         complete_rule = complete_rule and reconcile_complete(reconcile, rule["reconcile"])
     manifest["boundary_receipts_complete"] = (
@@ -302,6 +326,10 @@ def bind_boundary_receipts(root, manifest):
     )
     if not manifest["boundary_receipts_complete"]:
         manifest["pending"].append("boundary selection missed, did not release all original objects, or lacks coverage")
+
+
+def delivery_position(delivery):
+    return delivery["delivered_tick_us"], delivery["causal_wave"]
 
 
 def reconcile_complete(records, spec):
@@ -312,19 +340,17 @@ def reconcile_complete(records, spec):
     (released, original), (stopped, at_stop), (restored, at_restore), (rechecked, at_recheck) = (
         records[name] for name in names
     )
-    def position(delivery):
-        return delivery["delivered_tick_us"], delivery["causal_wave"]
     stop_tick = max(released["delivered_tick_us"], spec["not_before_us"])
     return (released == original["cause"] and original == at_stop == at_restore == at_recheck
             and original["stop_tick_us"] == stopped["delivered_tick_us"] == stop_tick
             and restored["delivered_tick_us"] == spec["restore_us"]
-            and position(released) < position(stopped) < position(restored)
-            and position(stopped) < position(rechecked))
+            and delivery_position(released) < delivery_position(stopped) < delivery_position(restored)
+            and delivery_position(stopped) < delivery_position(rechecked))
 
 
 def boundary_identity(row):
     return force.json_bytes({key: value for key, value in row["object"].items()
-                             if key not in ("reference_first_block", "actual_next_block", "actual_resume_anchor")})
+                             if key not in ("reference_first_block", "actual_next_block", "actual_resume_anchor", "directed_authorization")})
 
 
 
