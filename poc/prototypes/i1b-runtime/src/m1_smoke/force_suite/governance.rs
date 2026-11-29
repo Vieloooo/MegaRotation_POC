@@ -154,6 +154,7 @@ pub(crate) struct ProbeGroupMemberRef {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct ProbeGroup {
+    config_hash: Hash32,
     original_delivery_us: u64,
     members: [CertifiedProbeReport; 3],
 }
@@ -978,6 +979,7 @@ impl State {
             envelope,
             signer: Some(manifest.signer),
             input: Input::ProbeGroup(ProbeGroup {
+                config_hash: manifest.config_hash,
                 original_delivery_us: manifest.original_delivery_us,
                 members: members.try_into().map_err(|_| "PROBE_GROUP_MEMBER_SCOPE")?,
             }),
@@ -1070,6 +1072,12 @@ impl State {
             || delivered.produced_us > delivered.delivered_us
         {
             return Err("INVALID_DELIVERED_EVENT");
+        }
+        #[cfg(test)]
+        if let Input::ProbeGroup(group) = &event.input
+            && group.config_hash != self.config_hash
+        {
+            return Err("PROBE_GROUP_SCOPE");
         }
         if let Some(seen) = self
             .seen

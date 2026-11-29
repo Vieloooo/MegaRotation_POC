@@ -647,6 +647,21 @@ fn joint_replay_and_atomic_rejection() -> Result<(), Box<dyn Error>> {
     let mut replay_state = baseline.clone();
     let delivered = evidence.envelope(seq, TICK, 0);
     let original = evidence.event(&replay_state, delivered.clone(), &registry)?;
+
+    let mut other_profile = State::new(RUN, Hash32::new([18; 32]));
+    let poll = envelope(seq, TICK, Some(0), reference("poll", b"poll"));
+    other_profile.step(
+        &cfg,
+        &FixtureAuthority,
+        Event::delivered(poll, Some(0), governance::Input::Poll)?,
+    )?;
+    let other_before = serde_json::to_vec(&other_profile)?;
+    assert_eq!(
+        other_profile.step(&cfg, &FixtureAuthority, original.clone()),
+        Err("PROBE_GROUP_SCOPE")
+    );
+    assert_eq!(serde_json::to_vec(&other_profile)?, other_before);
+
     let original_step = replay_state.step(&cfg, &FixtureAuthority, original)?;
     assert_eq!(original_step.log_seq, seq);
     assert_eq!(original_step.decisions[0].reason, "STALL_ELIGIBLE");
