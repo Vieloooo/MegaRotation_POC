@@ -1,3 +1,4 @@
+use commonware_cryptography::Signer;
 use poc_publication_bridge::{BridgeResult, RecordDelivery};
 use poc_session_manager::{
     ActionId, ActionIntent, ActionKind, ActionReceipt, CommitRef, Manager, ManagerBinding,
@@ -464,21 +465,38 @@ struct RouteAttempts {
 }
 
 use super::resume_suite::{
-    api::{Delivery as ResumeDelivery, DeliveryInput as ResumeDeliveryInput, DownstreamOutput, FileRef as ResumeFileRef, PublisherStage, ReaderId as ResumeReader, RegionalResult as ResumeRegional, UpstreamInput, UpstreamOutput},
+    api::{Delivery as ResumeDelivery, DeliveryInput as ResumeDeliveryInput, DownstreamOutput, EventRecord, FaultReceipt, FaultStatus, FileRef as ResumeFileRef, GChange, GCommit, GovernanceOutput, L1Enqueue, L1Stage, L1Transaction, PublisherStage, ReaderId as ResumeReader, RegionalResult as ResumeRegional, UpstreamInput, UpstreamOutput},
+    capture::Termination as CaptureTermination,
     config::{FaultBatch as ResumeFaultBatch, FaultOperation as ResumeFaultOperation, ServiceRole as ResumeService, Trigger as ResumeTrigger},
+    downstream::live::{BatchFeedback, BatchService, DaRequest},
+    live_governance::{DriverReceipt, LiveConfig, LiveGovernance, SignerInput},
     runtime::{BATCHER_L1_READER, DELIVERY_READERS, UpstreamRun, UpstreamRuntime, l1_reader_name},
+    runtime_capture::RuntimeCapture,
 };
 
 enum Event {
     ResumeUpstream(UpstreamInput),
     ResumeFault(ResumeFaultBatch, Option<super::resume_suite::api::FileRef>),
-    ResumeOrder(FinalizedBlock),
+    ResumeOrder(FinalizedBlock, ResumeFileRef),
     ResumeMine(u64),
     ResumeFinalize(u64),
     ResumeL1(u64),
+    ResumeSecondaryL1(u64),
     ResumeBatcherL1(u64),
     ResumeDerivationL1(ResumeReader, u64),
-    ResumeDa(ResumeReader, Hash32, ResumeFileRef),
+    ResumeDa(DaRequest),
+    ResumeReaderOrdering(ResumeReader, FinalizedBlock, ResumeFileRef),
+    ResumeSignerInput(ResumeReader, u64, SignerInput),
+    ResumeSignerClock(u64),
+    ResumeProbeRound(u64),
+    ResumeProbeReply(super::force_suite::types::ProbeRequest),
+    ResumeProbeClose(u64, RegionId),
+    ResumeGovPoll,
+    ResumeCapability(ResumeReader,u64,Arc<super::resume_suite::downstream::live::capability::CapabilitySample>),
+    ResumeAnchorWork(ResumeReader, RegionId, u64, Pid, super::resume_suite::live_governance::anchor_path::Request),
+    ResumeAnchorCommit(ResumeReader, RegionId, u64,
+        super::resume_suite::live_governance::anchor_path::Request,
+        super::resume_suite::live_governance::anchor_path::Work, ResumeFileRef),
     ResumeBatchPoll,
     ResumeCertifierOrder(FinalizedBlock),
     Actions(u32),
@@ -536,7 +554,54 @@ enum Event {
 
 }
 
-struct Hub {
+const RESUME_SIGNERS: [ResumeReader; 3] = [ResumeReader::Signer0, ResumeReader::Signer1, ResumeReader::Signer2];
+
+fn resume_capture_reader(reader: ResumeReader) -> &'static str {
+    match reader {
+        ResumeReader::GfrA => "gfr_a",
+        ResumeReader::GfrB => "gfr_b",
+        ResumeReader::DA => "d_a",
+        ResumeReader::DB => "d_b",
+        ResumeReader::Signer0 => "signer0",
+        ResumeReader::Signer1 => "signer1",
+        ResumeReader::Signer2 => "signer2",
+        ResumeReader::Certifier => "certifier",
+    }
+}
+
+struct SignerReplay {
+    public: super::public::DeliveryPublicReader,
+    latest_record: Option<ResumeFileRef>,
+    wait: Option<super::resume_suite::api::Wait>,
+}
+
+struct AnchorServiceBytes<'a> {
+    root: &'a Path,
+    files: Vec<&'a ResumeFileRef>,
+}
+
+impl super::resume_suite::api::DeliveredBytes for AnchorServiceBytes<'_> {
+    fn read(&self, reference: &ResumeFileRef) -> M1Result<Vec<u8>> {
+        check(self.files.iter().any(|allowed| *allowed == reference), "reference was not delivered to this regional service")?;
+        super::force_suite::config::reference_bytes(self.root,reference)
+    }
+}
+
+struct LiveResume<'a> {
+    governance: LiveGovernance<'a>,
+    readers: BTreeMap<ResumeReader, SignerReplay>,
+    probes: BTreeMap<(u64, RegionId), super::force_suite::governance::ProbeReport>,
+    polls: BTreeSet<u64>,
+    anchor_members: BTreeMap<RegionId, (u64, Pid)>,
+    anchor_requests: BTreeMap<(ResumeReader, RegionId), (u64, u64, Hash32, u64)>,
+    transaction: Option<(Hash32, u64)>,
+    applied_target: Option<u64>,
+    completed_recovery: Option<u64>,
+    capability_sample: Option<(u64,u64)>,
+    pending_cuts: Vec<super::resume_suite::api::HistoricalCut>,
+}
+
+struct Hub<'a> {
     root: PathBuf,
     trace: File,
     frames: File,
@@ -579,6 +644,8 @@ struct Hub {
     m5_solution: Option<m5::Solution>,
     suite: Option<g1::Runtime>,
     upstream: Option<UpstreamRuntime>,
+    live: Option<LiveResume<'a>>,
+    capture: Option<RuntimeCapture>,
     upstream_polls: BTreeSet<u64>,
 
 }
@@ -626,6 +693,26 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
     } else {
         None
     };
+    let governance_inputs = upstream.as_ref().filter(|run| run.formal).map(|_| public.inputs.clone());
+    let mut capture = None;
+    let live = if let (Some(inputs), Some(run)) = (&governance_inputs, &upstream) {
+        let attempt = root.parent().ok_or_else(|| problem("attempt directory missing"))?;
+        let governs = LiveGovernance::open(attempt, LiveConfig {
+            public: &inputs.config, registry: &inputs.registry, run_id: Hash32::new(run.run_id),
+            probe_origin_us: 0, sequence_window_blocks: run.input.profile.sequence_window_blocks,
+            expiry_us: run.input.profile.expire_us, grace_us: run.input.profile.session_end_grace_us,
+            espresso_source: SOURCE.to_vec(), capacity: public.ordering_capacity(),
+            policy_history_ref: run.input.profile.materials.policy_history.clone(),
+        }, &run.l1)?;
+        let readers = [ResumeReader::GfrB, ResumeReader::Signer0, ResumeReader::Signer1, ResumeReader::Signer2]
+            .into_iter().map(|reader| Ok((reader, SignerReplay {
+                public: super::public::DeliveryPublicReader::for_resume(l1_reader_name(reader), &public.replay, public.ordering_capacity())?,
+                latest_record: None, wait: None,
+            }))).collect::<M1Result<_>>()?;
+        capture = Some(RuntimeCapture::open(attempt, &run.input.scenario.run_id, &run.input.profile, &run.genesis_ref)?);
+        Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, pending_cuts: Vec::new() })
+    } else { None };
     let mut hub = Hub {
         trace: File::options()
             .write(true)
@@ -669,7 +756,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         contrast_complete: false,
         resume, resume_probe, derived_head:None, conflict_seen:false, included_cursor:0,
         m5, m5_held:None, m5_eligibility:None, m5_solution:None,
-        suite, upstream, upstream_polls: BTreeSet::new(),
+        suite, upstream, live, capture, upstream_polls: BTreeSet::new(),
     };
     let execution = hub.run_inner().await;
     let exits = hub.reap(execution.is_ok()).await;
@@ -692,13 +779,16 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         let sealed = evidence.seal(stopped);
         return result.and(finished).and(sealed);
     }
-    if let Some(upstream) = hub.upstream.take() {
-        return result.and(upstream.l1.finish());
+    if hub.upstream.is_some() {
+        let sealed = hub.seal_resume_capture(result.is_ok());
+        drop(hub.live.take());
+        let finished = hub.upstream.take().expect("RESUME runtime").l1.finish();
+        return result.and(sealed).and(finished);
     }
     result
 }
 
-impl Hub {
+impl Hub<'_> {
     fn log(&mut self, kind: &str, node: Option<u32>, detail: Value) -> M1Result<()> {
         self.trace_seq += 1;
         serde_json::to_writer(
@@ -975,7 +1065,7 @@ fn action_id(id: ActionId) -> Value {
         "revision": id.origin_revision, "ordinal": id.ordinal})
 }
 
-impl Hub {
+impl Hub<'_> {
     fn commit_manager(&mut self, node: u32, input: ManagerInput) -> M1Result<()> {
         let worker = &mut self.workers[node as usize];
         let now = worker.last_manager_time_us;
@@ -1366,6 +1456,12 @@ impl Hub {
         }
         let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
+        if self.capture.is_some() {
+            let raw = self.upstream.as_mut().expect("RESUME runtime").bytes(&bytes)?;
+            let at = ResumeDelivery { event_id: grant.event_id, producer_seq: grant.logical_step_id,
+                produced_tick_us: grant.tick_us, delivered_tick_us: grant.tick_us, causal_wave: grant.causal_wave };
+            self.capture_resume_event(at, "hub", &format!("worker-{node}"), "native_grant", raw, None, None)?;
+        }
         let mut detail = json!({
             "logical_step_id":grant.logical_step_id, "grant_hash": grant.grant_hash, "input": kind,
         });
@@ -1484,6 +1580,12 @@ impl Hub {
                 "record":ack.durable_step_sequence,"head":poc_types::hex(&ack.durable_step_hash),"witness":ack.witness_receipt});
         }
         self.log("AckCommitted", Some(node), detail)?;
+        if self.capture.is_some() {
+            let raw = self.upstream.as_mut().expect("RESUME runtime").bytes(bytes)?;
+            let at = ResumeDelivery { event_id: ack.event_id, producer_seq: ack.logical_step_id,
+                produced_tick_us: grant.tick_us, delivered_tick_us: grant.tick_us, causal_wave: grant.causal_wave };
+            self.capture_resume_event(at, &format!("worker-{node}"), "hub", "native_ack", raw, None, None)?;
+        }
         for effect in &ack.effects {
             if let Some(effect) = &effect.kind {
                 self.effect(node, &cfg, &ack, effect)?;
@@ -2361,6 +2463,568 @@ impl Hub {
         Ok(())
     }
 
+    fn resume_signer_input(&mut self, reader: ResumeReader, produced: u64, input: SignerInput) -> M1Result<()> {
+        let mut at = self.resume_delivery()?;
+        at.produced_tick_us = produced;
+        self.live.as_mut().expect("live committee").governance.receive(at, reader, input)?;
+        self.resume_schedule_gov_poll(self.now.tick + 1)
+    }
+
+    fn resume_schedule_gov_poll(&mut self, tick: u64) -> M1Result<()> {
+        if let Some(live) = &mut self.live && live.polls.insert(tick) {
+            self.schedule(tick, Event::ResumeGovPoll)?;
+        }
+        Ok(())
+    }
+
+    fn resume_signer_clock(&mut self, round: u64) -> M1Result<()> {
+        use super::governance::resume::policy::ClockMaterial;
+        let run = self.upstream.as_ref().expect("RESUME runtime");
+        let lag = run.clock.rpc_one_way_us;
+        let period = run.clock.replica_refresh_us;
+        let lease = run.clock.replica_lease_us;
+        let sample_at = self.now.tick.checked_sub(lag).ok_or_else(|| problem("signer clock reply before request"))?;
+        let run_id = run.run_id;
+        let cfg = self.public.inputs.config.reference()?;
+        let received = self.now.tick;
+        for (id, reader) in RESUME_SIGNERS.into_iter().enumerate() {
+            let node = 100 + id as u32;
+            let clock = ClockMaterial { received_us: received, sample: crate::ClockSample {
+                run_id, node, incarnation: 1, request_id: round + 1, sequence: round + 1,
+                clock_domain: hash_parts(b"I1/clock-domain/v1", &[&run_id, cfg.as_bytes(), &node.to_be_bytes()]),
+                rate_profile: Profile::rate_profile(), as_of_tick_us: sample_at,
+                node_time_at_as_of_us: i64::try_from(sample_at)?, uncertainty_us: 0,
+                lease_end_tick_us: sample_at.checked_add(lease).ok_or_else(|| problem("signer lease overflow"))?,
+            }};
+            let reference = self.resume_raw(&clock)?;
+            self.resume_signer_input(reader, sample_at, SignerInput::Clock(reference))?;
+        }
+        self.schedule(received + period, Event::ResumeSignerClock(round + 1))
+    }
+
+    fn resume_probe_round(&mut self, round: u64) -> M1Result<()> {
+        use super::force_suite::{governance::ProbeReport, probe};
+        let run = self.upstream.as_ref().expect("RESUME runtime");
+        let id = Hash32::new(run.run_id);
+        let config = Hash32::new(*self.public.inputs.config.reference()?.as_bytes());
+        let half = run.clock.probe_response_us / 2;
+        let close = run.clock.probe_close_us;
+        let period = run.clock.probe_round_us;
+        check(self.now.tick == round.checked_mul(period).ok_or_else(|| problem("probe tick overflow"))?,
+            "probe scheduler differs from registered round")?;
+        let mut requests = Vec::new();
+        for region in 0..3 {
+            let region = RegionId::new(region)?;
+            let mut incomplete = ProbeReport { region, round, requests: Vec::new(), replies: Vec::new() };
+            for member in 0..5 {
+                let pid = Pid::new(region.get() * 5 + member)?;
+                let request = probe::challenge(id, config, pid, round, 0)
+                    .ok_or_else(|| problem("probe interval overflow"))?;
+                incomplete.requests.push(request.clone());
+                requests.push(request);
+            }
+            self.live.as_mut().expect("governance").probes.insert((round, region), incomplete);
+            self.schedule(self.now.tick + close, Event::ResumeProbeClose(round, region))?;
+        }
+        for request in requests {
+            self.schedule(self.now.tick + 2 * half, Event::ResumeProbeReply(request))?;
+        }
+        self.schedule(self.now.tick + period, Event::ResumeProbeRound(round + 1))
+    }
+
+    fn resume_probe_reply(&mut self, request: ProbeRequest) -> M1Result<()> {
+        use super::force_suite::{probe, types::ProbeReply};
+        let worker = &mut self.workers[usize::from(request.pid.get())];
+        if worker.offline || worker.child.try_wait()?.is_some() { return Ok(()); }
+        let key = commonware_cryptography::ed25519::PrivateKey::from_seed(303_000 + u64::from(request.pid.get()));
+        let reply = ProbeReply { challenge_bytes: request.challenge_bytes.clone(), pid: request.pid,
+            signature: probe::sign(&key, &request), received_us: self.now.tick };
+        self.resume_raw(&json!({"kind":"authenticated_probe_reply","request":request,"reply":reply}))?;
+        self.live.as_mut().expect("live").probes.get_mut(&(request.round, request.region))
+            .ok_or_else(|| problem("reply outside closed round"))?.replies.push(reply);
+        Ok(())
+    }
+
+    fn resume_probe_close(&mut self, round: u64, region: RegionId) -> M1Result<()> {
+        let report = self.live.as_mut().expect("live").probes.remove(&(round, region))
+            .ok_or_else(|| problem("missing open region probe round"))?;
+        let reference = self.resume_raw(&report)?;
+        let tick = self.now.tick;
+        let delays = self.upstream.as_ref().expect("RESUME runtime").input.profile.reader_delays_us.signer;
+        let live = self.live.as_mut().expect("live");
+        if report.replies.len() >= 4 {
+            live.anchor_members.insert(region, (tick, report.replies[0].pid));
+        } else {
+            live.anchor_members.remove(&region);
+        }
+        for (i, reader) in RESUME_SIGNERS.into_iter().enumerate() {
+            self.schedule(tick + delays[i], Event::ResumeSignerInput(reader, tick, SignerInput::ClosedProbe {
+                region, round, report_ref: reference.clone(), available: true,
+            }))?;
+        }
+        Ok(())
+    }
+
+    fn resume_raw(&mut self, value: &impl serde::Serialize) -> M1Result<ResumeFileRef> {
+        self.upstream.as_mut().expect("RESUME runtime").bytes(&serde_json::to_vec(value)?)
+    }
+
+    fn resume_native_record(&mut self, reader: ResumeReader, record: &RecordDelivery,
+        before_branch: u64, state: &PublicReplayState,
+    ) -> M1Result<ResumeFileRef> {
+        let row = record.record();
+        let input = match &row.input_ref {
+            InputRef::L1(control) => json!({"kind":"l1", "control_kind":control.kind, "position":control.position,
+                "control_seq":control.control_seq,"source_bytes":control.source_bytes}),
+            InputRef::Espresso(q) => json!({"kind":"espresso","q":q}),
+            InputRef::Expire(height) => json!({"kind":"expire","height":height}),
+            InputRef::SessionEnd(session) => json!({"kind":"session_end","session":session}),
+        };
+        let mut physical = None;
+        let effects = row.effects.iter().map(|effect| match effect {
+            ReplayEffect::Append { first,last,source:GlobalSource::Regional(key) } => {
+                if let Some(complete) = state.publications.results.get(key).and_then(|entry|entry.q_avail) {
+                    physical = Some(json!({"physical_hash":key.block_hash,"cid":key.cid,"first_complete_q":complete,
+                        "first_height":first,"last_height":last}));
+                }
+                json!({"kind":"append","first_height":first,"last_height":last,"cid":key.cid,"physical_hash":key.block_hash})
+            }
+            ReplayEffect::Append { first,last,source:GlobalSource::Derived{resume_position,height} } =>
+                json!({"kind":"append","first_height":first,"last_height":last,"resume_position":resume_position,"height":height}),
+            ReplayEffect::Reset { resume_position,target_height,cut_digest } =>
+                json!({"kind":"reset","resume_position":resume_position,"target_height":target_height,"cut_digest":cut_digest}),
+            ReplayEffect::Duty { .. } => json!({"kind":"duty"}),
+        }).collect::<Vec<_>>();
+        let reference = self.resume_raw(&json!({"reader":reader,
+            "position":poc_types::hex(&checked(poc_viewer_gfr::encode_position(&row.position))?),
+            "record_id":record.id(),"event_ids":record.event_ids(),"branch_before":before_branch,
+            "branch_after":state.branch,"events":row.events,"input":input,"effects":effects}))?;
+        let at = self.resume_delivery()?;
+        let kind = match row.position.kind {
+            ReplayKind::Resume => "g_replace",
+            ReplayKind::Expire => "g_expire",
+            _ if physical.is_some() => "g_append",
+            _ => "g_commit",
+        };
+        let outcome = physical.as_ref().map(|value|self.resume_raw(value)).transpose()?;
+        self.capture_resume_outcome(at, "gfr", resume_capture_reader(reader), kind,
+            reference.clone(), Some(&row.position), None,outcome)?;
+        Ok(reference)
+    }
+
+    fn resume_follower_replay(&mut self, reader: ResumeReader) -> M1Result<()> {
+        loop {
+            let live = self.live.as_ref().expect("live committee");
+            let actor = live.readers.get(&reader).expect("named public replay");
+            let (status, next) = actor.public.plan_resume_position(&self.public)?;
+            let Some(next) = next else {
+                let waiting = match status {
+                    poc_viewer_gfr::ReplayStatus::Wait { next_position, missing } =>
+                        Some(super::resume_suite::api::Wait { reader,
+                            l1_position: next_position.as_ref().and_then(|p| match p.index {
+                                ReplayIndex::L1(position) => Some(position), _ => None,
+                            }),
+                            next_gfr_position: next_position,
+                            missing: missing.iter().map(|item| format!("{item:?}")).collect(),
+                        }),
+                    _ => None,
+                };
+                self.live.as_mut().expect("live committee").readers.get_mut(&reader).expect("named replay").wait = waiting;
+                return Ok(());
+            };
+            let prior = actor.public.state().clone();
+            let coverage = actor.public.l1_coverage();
+            let record = RecordDelivery::from_replay(&next, prior.records.len())?;
+            let archive = self.resume_native_record(reader, &record, prior.branch, next.public_state())?;
+            if reader == ResumeReader::GfrB {
+                let at = self.resume_delivery()?;
+                let coverage = coverage.ok_or_else(|| problem("public B cannot commit without L1 coverage"))?;
+                let result = self.upstream.as_mut().expect("resume").delivery.as_mut().expect("batch relay")
+                    .commit(at, reader, &prior, next.public_state(), &record,
+                        L1Position { block: coverage.height, tx: u64::MAX, log: u64::MAX })?;
+                self.resume_batch_outputs(result.outputs)?;
+            }
+            let actor = self.live.as_mut().expect("live committee").readers.get_mut(&reader).expect("named replay");
+            actor.public.commit_resume_position(next);
+            actor.latest_record = Some(archive);
+        }
+    }
+
+    fn resume_apply_cuts(&mut self) -> M1Result<()> {
+        let Some(live) = &mut self.live else { return Ok(()); };
+        let pending = std::mem::take(&mut live.pending_cuts);
+        let mut matched = BTreeSet::new();
+        for mut cut in pending {
+            let reader = match cut.reader {
+                ResumeReader::DA => ResumeReader::GfrA, ResumeReader::DB => ResumeReader::GfrB,
+                reader => reader,
+            };
+            cut.reader = reader;
+            let archive = self.root.parent().ok_or_else(|| problem("missing attempt root"))?;
+            let bytes = super::force_suite::config::reference_bytes(archive, &cut.cut_ref)?;
+            let receipt: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(archive, &cut.pair.receipt_ref)?)?;
+            let ready = match reader {
+                ResumeReader::GfrA => self.public.attach_resume_cut(&cut, bytes, &receipt)?,
+                ResumeReader::Certifier => self.upstream.as_mut().expect("resume").delivery.as_mut()
+                    .expect("batch relay").certifier_gfr.attach_resume_cut(reader,&cut,bytes,&receipt,&self.public.inputs)?,
+                _ => self.live.as_mut().expect("live").readers.get_mut(&reader).expect("named reader")
+                    .public.attach_resume_cut(reader,&cut,bytes,&receipt,&self.public.inputs)?,
+            };
+            if ready { matched.insert(reader); }
+            else { self.live.as_mut().expect("live").pending_cuts.push(cut); }
+        }
+        for reader in matched {
+            match reader {
+                ResumeReader::GfrA => self.replay_upstream_prefix()?,
+                ResumeReader::Certifier => self.resume_certifier_replay()?,
+                _ => self.resume_follower_replay(reader)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn resume_plan_anchor_paths(&mut self, reader: ResumeReader) -> M1Result<()> {
+        let live = self.live.as_ref().expect("live committee");
+        let state = live.readers[&reader].public.state();
+        let branch = state.branch;
+        let Some(view) = self.upstream.as_ref().expect("resume").delivery.as_ref().expect("batch relay").live.view(reader) else {
+            return Ok(());
+        };
+        let (Some(l1), Some(d)) = (view.verified_l1, view.d) else { return Ok(()); };
+        let fallback_or_conflict = (matches!(state.tail, poc_viewer_gfr::Tail::Halt { .. })
+            && d.height > state.entries.len() as u64)
+            || d.height.checked_sub(1).and_then(|h| state.entries.get(h as usize))
+                .is_some_and(|row| row.block.native_hash != d.native_hash);
+        if !fallback_or_conflict || live.transaction.is_some() { return Ok(()); }
+        let candidates = live.anchor_members.clone();
+        let tick = self.now.tick;
+        let transport = self.upstream.as_ref().expect("resume").clock.rpc_one_way_us;
+        for (region, (seen, pid)) in candidates {
+            if tick.saturating_sub(seen) > 2_300_000 {
+                continue;
+            }
+            let token = (branch, l1.block.height, d.native_hash, seen);
+            if self.live.as_ref().expect("live").anchor_requests.get(&(reader, region)) == Some(&token) {
+                continue;
+            }
+            let at = self.resume_delivery()?;
+            let live = self.live.as_mut().expect("live");
+            let Some(request) = live.governance.plan_anchor_path(at, reader, region, branch, None)? else {
+                continue;
+            };
+            live.anchor_requests.insert((reader, region), token);
+            self.capture_resume_event(at,"gfr",resume_capture_reader(reader),"anchor_path_requested",
+                request.reference().clone(),None,None)?;
+            self.schedule(tick + transport, Event::ResumeAnchorWork(reader, region, branch, pid, request))?;
+        }
+        Ok(())
+    }
+
+    fn resume_anchor_work(&mut self, reader: ResumeReader, region: RegionId, branch:u64,
+        pid:Pid, request: super::resume_suite::live_governance::anchor_path::Request,
+    ) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let worker = &mut self.workers[usize::from(pid.get())];
+        let work = if worker.offline || worker.child.try_wait()?.is_some() {
+            None
+        } else {
+            let scope = AnchorServiceBytes {
+                root: self.root.parent().ok_or_else(||problem("missing attempt root"))?,
+                files: std::iter::once(request.reference()).chain(request.materials()).collect(),
+            };
+            super::resume_suite::live_governance::anchor_path::retrieve_at_region(&request,pid,at,&scope)?
+        };
+        let Some(work) = work else { return self.resume_withdraw_anchor(reader,region,branch); };
+        let raw = self.upstream.as_mut().expect("resume").bytes(&work.reply_bytes()?)?;
+        self.capture_resume_event(at,"regional-state","hub","anchor_path_region_reply",raw.clone(),None,Some(raw.clone()))?;
+        let delay = self.upstream.as_ref().expect("resume").clock.rpc_one_way_us;
+        self.schedule(self.now.tick + delay, Event::ResumeAnchorCommit(reader,region,branch,request,work,raw))
+    }
+
+    fn resume_anchor_commit(&mut self, reader:ResumeReader, region:RegionId, branch:u64,
+        request: super::resume_suite::live_governance::anchor_path::Request,
+        work: super::resume_suite::live_governance::anchor_path::Work, raw:ResumeFileRef,
+    ) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let output = self.live.as_mut().expect("live").governance.finish_anchor_path(at,&request,&work,&raw)?;
+        if let Some(output) = output {
+            self.schedule(self.now.tick, Event::ResumeSignerInput(reader,self.now.tick,output))
+        } else {
+            self.resume_withdraw_anchor(reader,region,branch)
+        }
+    }
+
+    fn resume_withdraw_anchor(&mut self,reader:ResumeReader,region:RegionId,branch:u64)->M1Result<()> {
+        let at = self.resume_delivery()?;
+        let output = self.live.as_mut().expect("live").governance.withdraw_anchor_path(at,reader,region,branch)?;
+        if let Some(output) = output {
+            self.schedule(self.now.tick, Event::ResumeSignerInput(reader,self.now.tick,output))?;
+        }
+        Ok(())
+    }
+
+    fn resume_sample_capabilities(&mut self) -> M1Result<()> {
+        use super::resume_suite::downstream::live::capability::{DriverCapabilities, DriverQueueSnapshot};
+        use super::force_suite::types::SubmissionBudget;
+        let live = self.live.as_ref().expect("live committee");
+        let run = self.upstream.as_ref().expect("resume");
+        if live.transaction.is_some() || !run.l1.lane_available(L1Lane::Governance) {
+            return Ok(());
+        }
+        let height = run.l1.finalized_slot;
+        let included = run.l1.included_slot;
+        if live.capability_sample == Some((height, included)) || height < run.l1.config.genesis_origin {
+            return Ok(());
+        }
+        if !RESUME_SIGNERS.iter().any(|reader| {
+            let Some(view) = run.delivery.as_ref().expect("batch relay").live.view(*reader) else { return false; };
+            let (Some(tip), Some(d)) = (view.verified_l1, view.d) else { return false; };
+            let g = live.readers[reader].public.state();
+            tip.block.height == height && ((matches!(g.tail, poc_viewer_gfr::Tail::Halt { .. })
+                && d.height > g.entries.len() as u64)
+                || d.height.checked_sub(1).and_then(|h|g.entries.get(h as usize))
+                   .is_some_and(|row| row.block.native_hash != d.native_hash))
+        }) { return Ok(()); }
+        let at = self.resume_delivery()?;
+        let run = self.upstream.as_mut().expect("resume");
+        l1::ready(&run.l1.apply(l1_adapter::Action::Tick { reference_us:at.delivered_tick_us })?)?;
+        let block=run.l1.deliver("public-a",height)?;
+        let prefix=L1BlockRef {
+            height,
+            hash:Hash32::new(batch_services::crypto::decode_fixed(block.raw_block()["hash"].as_str()
+                .ok_or_else(||problem("missing finalized header hash"))?, "finalized header")?),
+        };
+        let (batch_reads, batcher)=run.l1.cursor_with_trace(BATCHER_L1_READER,height)?;
+        let (cert_reads, certifier)=run.l1.cursor_with_trace(l1_reader_name(ResumeReader::Certifier),height)?;
+        let (batcher,certifier)=match (batcher,certifier) {
+            (Ok(a),Ok(b))=>(a,b),
+            (Err(batch_services::accepted_view::ReadError::Wait(_)),_) |
+            (_,Err(batch_services::accepted_view::ReadError::Wait(_))) => return Ok(()),
+            (Err(err),_)|(_,Err(err))=>return Err(err.into()),
+        };
+        let batch=run.delivery.as_mut().expect("batch relay");
+        let mut inputs=batch.live.cursor(at,BatchService::Batcher,Ok(batcher))?;
+        inputs.extend(batch.live.cursor(at,BatchService::Certifier,Ok(certifier))?);
+        let (releases, replies)=run.l1.batch_queue_evidence(height)?;
+        let next_nonce=run.l1.next_nonce;
+        let lo=included+1;
+        let hi=lo+1;
+        let slot_s=run.l1.config.slot_seconds;
+        let source=run.bytes(&serde_json::to_vec(&json!({
+            "finalized_prefix":prefix,"observed_tick_us":self.now.tick,"next_nonce":next_nonce,
+            "through_block":hi,"releases":releases,"actual_canonical_header":block.raw_block(),
+            "named_cursor_reads":[batch_reads,cert_reads],"owned_submit_replies":replies,
+        }))?)?;
+        let queue_ref=self.resume_raw(&DriverQueueSnapshot {
+            l1_prefix:prefix.clone(),observed_tick_us:self.now.tick,next_nonce,through_block:hi,
+            source_ref:source.clone(),releases,
+        })?;
+        let commitment=self.resume_raw(&json!({"source_ref":source,"l1_prefix":prefix,
+            "as_of_tick_us":self.now.tick,"first_slot":lo,"last_slot":hi}))?;
+        let write=self.resume_raw(&json!({"source_ref":source,"l1_prefix":prefix,"observed_tick_us":self.now.tick,
+            "next_nonce":next_nonce,"first_writable_slot":lo}))?;
+        let expiry=lo*slot_s*SECOND;
+        let budget=SubmissionBudget {as_of_tick_us:self.now.tick,
+            broadcast_by_us:expiry-1,inclusion_min_s:lo*slot_s,inclusion_max_s:hi*slot_s,
+            valid_until_us:expiry,commitment_ref:commitment};
+        let driver=DriverCapabilities {l1_prefix:prefix,budget,write_ref:Some(write),queue_ref:Some(queue_ref)};
+        let run=self.upstream.as_mut().expect("resume");
+        let sample=Arc::new(run.delivery.as_mut().expect("batch relay").live.sample_capabilities(at,driver)?);
+        let delay=run.input.profile.reader_delays_us.signer;
+        self.live.as_mut().expect("live").capability_sample=Some((height,included));
+        for (i,reader) in RESUME_SIGNERS.into_iter().enumerate() {
+            self.schedule(self.now.tick + delay[i] + 1,
+                Event::ResumeCapability(reader,self.now.tick,Arc::clone(&sample)))?;
+        }
+        self.resume_batch_outputs(inputs)
+    }
+
+    fn resume_deliver_capability(&mut self, reader:ResumeReader, produced:u64,
+        sample:Arc<super::resume_suite::downstream::live::capability::CapabilitySample>) -> M1Result<()> {
+        let mut at=self.resume_delivery()?;
+        at.produced_tick_us=produced;
+        let output=self.upstream.as_mut().expect("resume").delivery.as_mut().expect("batch relay")
+            .live.deliver_capabilities(at,reader,&sample)?;
+        self.capture_resume_event(at,"batch-services",resume_capture_reader(reader),
+            "service_capability",sample.evidence_ref().clone(),None,None)?;
+        self.resume_batch_outputs(output)
+    }
+
+    fn resume_refresh_expired_capabilities(&mut self, tick:u64) -> M1Result<()> {
+        let run=self.upstream.as_mut().expect("resume");
+        let relay=run.delivery.as_mut().expect("batch relay");
+        let prior=RESUME_SIGNERS.into_iter().map(|r|(r,relay.live.view(r)
+            .and_then(|view|view.pending_jobs_ref))).collect::<Vec<_>>();
+        relay.live.expire_capabilities(tick);
+        let expired=prior.into_iter().filter_map(|(r,old)| {
+            let view=relay.live.view(r)?;
+            (old.is_some()&&view.pending_jobs_ref.is_none()).then_some((r,view))
+        }).collect::<Vec<_>>();
+        for (r,view) in expired {
+            let at=self.resume_delivery()?;
+            self.live.as_mut().expect("live").governance.receive(at,r, SignerInput::DeliveryView(Box::new(view)))?;
+        }
+        Ok(())
+    }
+
+    fn resume_governance_poll(&mut self) -> M1Result<()> {
+        let tick = self.now.tick;
+        self.live.as_mut().expect("live").polls.remove(&tick);
+        self.resume_refresh_expired_capabilities(tick)?;
+        self.resume_sample_capabilities()?;
+        let readers = self.live.as_ref().expect("live").governance.needs_observation(tick);
+        for reader in readers {
+            let at = self.resume_delivery()?;
+            let live = self.live.as_mut().expect("live");
+            let actor = live.readers.get(&reader).expect("signer");
+            let result = live.governance.observe(at, reader, actor.public.state(),
+                actor.latest_record.as_ref(), actor.wait.as_ref(), &self.upstream.as_ref().expect("resume").l1)?;
+            self.resume_governance_outputs(result)?;
+            self.resume_plan_anchor_paths(reader)?;
+        }
+        let at = self.resume_delivery()?;
+        let outputs = self.live.as_mut().expect("live").governance.poll(at, &self.upstream.as_ref().expect("resume").l1)?;
+        self.resume_governance_outputs(outputs)
+    }
+
+    fn resume_governance_outputs(&mut self, outputs: Vec<GovernanceOutput>) -> M1Result<()> {
+        for output in outputs {
+            match output {
+                GovernanceOutput::Evidence(reference) => {
+                    let at = self.resume_delivery()?;
+                    self.capture_resume_event(at, "committee", "hub", "governance_evidence", reference, None, None)?;
+                }
+                GovernanceOutput::WakeAt(tick) => self.resume_schedule_gov_poll(tick)?,
+                GovernanceOutput::Probe(request) => self.schedule(self.now.tick + 10_000, Event::ResumeProbeReply(request))?,
+                GovernanceOutput::Submit(intent) | GovernanceOutput::Reconcile(intent) => {
+                    let at = self.resume_delivery()?;
+                    check(intent.lane == L1Lane::Governance, "unexpected governance lane")?;
+                    let ack = self.resume_raw(&json!({"tx_hash":intent.tx_hash,"raw_tx_ref":intent.raw_tx_ref,
+                        "request_or_job_ref":intent.request_or_job_ref,"nonce":intent.nonce,"delivery":at}))?;
+                    let run = self.upstream.as_mut().expect("resume");
+                    let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+                    let receipt = run.l1.enqueue(root,self.now.tick,L1Enqueue {
+                        lane:intent.lane,action_id:intent.action_id,raw_tx_ref:intent.raw_tx_ref,
+                        tx_hash:intent.tx_hash,nonce:intent.nonce,request_or_job_ref:intent.request_or_job_ref,
+                        release_seq:at.event_id,
+                    },false)?;
+                    let live = self.live.as_mut().expect("live");
+                    live.transaction = Some((receipt.tx_hash,intent.nonce));
+                    let confirmed = live.governance.enqueue_receipt(at,receipt,&run.l1)?;
+                    self.capture_resume_event(at,"committee","anvil","control_release",ack.clone(),None,Some(ack))?;
+                    self.resume_governance_outputs(confirmed)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn resume_governance_transaction(&mut self, block: &Value, finalized: Option<&batch_services::accepted_view::FinalizedBlock>)
+        -> M1Result<()> {
+        let Some((hash, nonce)) = self.live.as_ref().and_then(|live| live.transaction) else { return Ok(()); };
+        let transaction_hash = batch_services::crypto::hex(hash.as_bytes());
+        let Some((index,receipt)) = block["receipts"].as_array().into_iter().flatten().enumerate()
+            .find(|(_,row)|row["transactionHash"] == transaction_hash) else { return Ok(()); };
+        let raw = self.resume_raw(receipt)?;
+        let tx = L1Transaction { lane:L1Lane::Governance,tx_hash:hash,nonce,
+            block:L1BlockRef { height:block["number"].as_u64().ok_or_else(||problem("missing included block height"))?,
+                hash:Hash32::new(batch_services::crypto::decode_fixed(block["hash"].as_str()
+                    .ok_or_else(||problem("missing included block hash"))?, "included block")?) },
+            timestamp_s:block["timestamp"].as_u64().ok_or_else(||problem("missing block timestamp"))?,
+            transaction_index:index as u64, successful:receipt["status"]=="0x1",
+            stage:if finalized.is_some(){ L1Stage::Finalized }else{ L1Stage::Included },receipt_ref:raw.clone() };
+        let at=self.resume_delivery()?;
+        let source = finalized.map_or(DriverReceipt::Included(block),DriverReceipt::Finalized);
+        let outputs=self.live.as_mut().expect("live").governance.transaction(at, tx.clone(),source,
+            &self.upstream.as_ref().expect("resume").l1)?;
+        self.capture_resume_event(at,"anvil","committee",if finalized.is_some(){"GovernanceFinalized"}else{"GovernanceIncluded"},raw,None,None)?;
+        self.resume_governance_outputs(outputs)
+    }
+
+    fn resume_applied_control(&mut self, commit:&GCommit, record:&RecordDelivery) -> M1Result<()> {
+        if !matches!(commit.position.kind, ReplayKind::Resume | ReplayKind::Force) { return Ok(()); }
+        let at=self.resume_delivery()?;
+        let live=self.live.as_mut().expect("live");
+        if let GChange::Replace { .. } = commit.change && let Some(basis)=record.resume_material() {
+            live.applied_target=Some(basis.target.anchor.block.height);
+        }
+        let outputs=live.governance.control_applied(at,commit,record,&self.upstream.as_ref().expect("resume").l1)?;
+        self.resume_governance_outputs(outputs)
+    }
+
+    fn capture_resume_event(&mut self, at:ResumeDelivery, producer:&str, recipient:&str, kind:&str,
+        raw_ref:ResumeFileRef, position:Option<&ReplayPosition>, committed_ack_ref:Option<ResumeFileRef>) -> M1Result<()> {
+        self.capture_resume_outcome(at,producer,recipient,kind,raw_ref,position,committed_ack_ref,None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn capture_resume_outcome(&mut self, at:ResumeDelivery, producer:&str, recipient:&str, kind:&str,
+        raw_ref:ResumeFileRef, position:Option<&ReplayPosition>, committed_ack_ref:Option<ResumeFileRef>,
+        outcome_ref:Option<ResumeFileRef>,
+    ) -> M1Result<()> {
+        let Some(capture)=&mut self.capture else { return Ok(()); };
+        let run=self.upstream.as_ref().expect("resume");
+        capture.record(EventRecord { schema_version:1,run_id:run.input.scenario.run_id.clone(),seq:0,
+            producer:producer.into(),recipient:recipient.into(),kind:kind.into(),delivery:at,
+            tie_rank:poc_types::hex(&self.now.tie),public_key_us:position.map(|p|p.key_us),
+            replay_position:position.map(poc_viewer_gfr::encode_position).transpose()?.map(|bytes|poc_types::hex(&bytes)),
+            l1_position:position.and_then(|p|match p.index{ReplayIndex::L1(pos)=>Some(pos),_=>None}),
+            local_clock:None,raw_ref,committed_ack_ref,outcome:TraceOutcome::Committed,outcome_ref })
+    }
+
+    fn resume_observe_recovery_endpoint(&mut self) -> M1Result<()> {
+        let Some(live) = self.live.as_ref() else { return Ok(()); };
+        let Some(target) = live.applied_target else { return Ok(()); };
+        if live.completed_recovery.is_some() { return Ok(()); }
+        let height = target.checked_add(11).ok_or_else(|| problem("recovery endpoint overflow"))?;
+        let g = self.public.replay.public_state();
+        let Some(next) = g.selected.get(&(g.branch, 1)) else { return Ok(()); };
+        let Some(entry) = g.entries.get((height - 1) as usize) else { return Ok(()); };
+        if !matches!(entry.source, GlobalSource::Regional(key) if key.cid == next.cid) { return Ok(()); }
+        let batch = &self.upstream.as_ref().expect("resume").delivery.as_ref().expect("batch relay").live;
+        let peer = live.readers.get(&ResumeReader::GfrB).expect("public B").public.state();
+        for h in target+1..=height {
+            let expected = g.entries[(h - 1) as usize].block.native_hash;
+            if peer.entries.get((h - 1) as usize).is_none_or(|row| row.block.native_hash != expected)
+                || [ResumeReader::DA,ResumeReader::DB].into_iter().any(|reader|
+                    batch.native_hash_at(reader,h) != Some(expected)) { return Ok(()); }
+        }
+        let detail = json!({"target_height":target,"height":height,"branch":g.branch,
+            "cid":next.cid,"position":entry.position,"native_hash":entry.block.native_hash,
+            "state_root":entry.block.state.root()?});
+        let raw = self.resume_raw(&detail)?;
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at,"hub","observer","recovery_endpoint",raw,None,None)?;
+        self.live.as_mut().expect("live").completed_recovery = Some(height);
+        self.log("ResumeRecoveryEndpoint",None,detail)
+    }
+
+    fn seal_resume_capture(&mut self, success:bool)-> M1Result<()> {
+        if self.capture.is_none() { return Ok(()); }
+        let root = self.root.parent().ok_or_else(||problem("missing attempt root"))?;
+        let frontier = root.join("rs04-governance/checkpoint.json");
+        if frontier.is_file() {
+            let raw = self.upstream.as_mut().expect("resume").bytes(&fs::read(frontier)?)?;
+            let at = self.resume_delivery()?;
+            self.capture_resume_event(at,"committee","hub","governance_frontier",raw,None,None)?;
+        }
+        let capture=self.capture.take().expect("capture");
+        let mut positions=BTreeMap::new();
+        if let Some(pos)=self.public.replay.public_state().pc.as_ref() { positions.insert("gfr_a".into(),json!(pos)); }
+        if let Some(live)=&self.live {
+            for (reader,gfr) in &live.readers {
+                if let Some(pos)=gfr.public.state().pc.as_ref(){positions.insert(resume_capture_reader(*reader).into(),json!(pos));}
+            }
+        }
+        let copied=self.upstream.as_ref().and_then(|run|run.committee_artifact.clone())
+            .map(|path|fs::read(path)).transpose()?;
+        let artifact=copied.as_ref().map(|bytes|self.upstream.as_mut().expect("resume").bytes(bytes)).transpose()?;
+        let genesis=self.upstream.as_ref().expect("resume").genesis_ref.clone();
+        capture.finish(if success{CaptureTermination::Complete}else{CaptureTermination::InfrastructureError},
+            if success{"hard_end"}else{"runtime_failed"}.into(),self.now.tick,positions,artifact,genesis)?;
+        Ok(())
+    }
+
     fn resume_upstream_start(&mut self) -> M1Result<()> {
         let run = self.upstream.as_ref().expect("RESUME upstream");
         let timed = run.input.scenario.fault_batches.iter().filter_map(|batch| match batch.trigger {
@@ -2390,6 +3054,12 @@ impl Hub {
             self.schedule(tick, Event::ResumeMine(slot))?;
             self.schedule(tick + finality, Event::ResumeFinalize(slot))?;
         }
+        if self.live.is_some() {
+            self.schedule(250, Event::ResumeSignerClock(0))?;
+            self.schedule(0, Event::ResumeProbeRound(0))?;
+            self.resume_schedule_gov_poll(100_000)?;
+            self.schedule(0, Event::ResumeSecondaryL1(0))?;
+        }
         self.resume_poll_at(10 * SECOND)
     }
 
@@ -2410,7 +3080,13 @@ impl Hub {
         let receipt = json!({"run_id":run.input.scenario.run_id,"batch_id":batch.id,"trigger":batch.trigger,
             "resolved_tick_us":self.now.tick,"status":"committed","operations_ref":operations_ref,"hit_ref":hit});
         let raw_ref = run.bytes(&serde_json::to_vec(&receipt)?)?;
+        let bound = FaultReceipt {
+            run_id: run.input.scenario.run_id.clone(), batch_id: batch.id, trigger: batch.trigger,
+            resolved_tick_us: self.now.tick, status: FaultStatus::Committed,
+            operations_ref: operations_ref.clone(), hit_ref: hit.clone(), before_after_ref: None,
+        };
         run.facts.insert(batch.id, self.now.tick);
+        if let Some(capture) = &mut self.capture { capture.fault(&bound)?; }
         self.log("ResumeFaultCommitted", None, json!({"receipt":receipt,"raw_ref":raw_ref}))?;
         for operation in batch.operations {
             let input = match operation {
@@ -2424,8 +3100,14 @@ impl Hub {
                         _ => return Err(problem("unsupported fault lane in this RESUME probe")),
                     };
                     let at = self.resume_delivery()?;
+                    let input = match input {
+                        ResumeDeliveryInput::BatcherRunning(running) => BatchFeedback::BatcherRunning(running),
+                        ResumeDeliveryInput::CertifierRunning(running) => BatchFeedback::CertifierRunning(running),
+                        ResumeDeliveryInput::DaWritable(writable) => BatchFeedback::DaWritable(writable),
+                        _ => unreachable!("service fault"),
+                    };
                     let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
-                        .ok_or_else(|| problem("downstream fault requires the delivery probe"))?.fault(at, input)?;
+                        .ok_or_else(|| problem("downstream fault requires a batch relay"))?.live.feedback(at, input)?;
                     self.resume_batch_outputs(outputs)?;
                     continue;
                 }
@@ -2448,6 +3130,10 @@ impl Hub {
 
     fn resume_upstream_step(&mut self, input: UpstreamInput) -> M1Result<()> {
         let at = self.resume_delivery()?;
+        if let UpstreamInput::Regional(result) = &input {
+            self.capture_resume_event(at, &format!("worker-{}",result.delivered_by.get()), "publisher",
+                "regional_result", result.ancestry_ref.clone(),None,Some(result.ack_ref.clone()))?;
+        }
         let outputs = self.upstream.as_mut().expect("RESUME upstream").step(&self.public, at, input)?;
         for output in outputs {
             match output {
@@ -2459,7 +3145,14 @@ impl Hub {
                         let tick = self.now.tick + run.input.profile.reader_delays_us.certifier;
                         self.schedule(tick, Event::ResumeCertifierOrder(row.clone()))?;
                     }
-                    self.schedule(self.now.tick, Event::ResumeOrder(row))?;
+                    if self.live.is_some() {
+                        let delays = self.upstream.as_ref().expect("RESUME runtime").input.profile.reader_delays_us;
+                        self.schedule(self.now.tick + delays.gfr[1], Event::ResumeReaderOrdering(ResumeReader::GfrB, row.clone(), raw_ref.clone()))?;
+                        for (i, signer) in RESUME_SIGNERS.into_iter().enumerate() {
+                            self.schedule(self.now.tick + delays.signer[i], Event::ResumeReaderOrdering(signer, row.clone(), raw_ref.clone()))?;
+                        }
+                    }
+                    self.schedule(self.now.tick, Event::ResumeOrder(row, raw_ref))?;
                 }
                 UpstreamOutput::Publication(row) => {
                     self.log("ResumePublisherProgress", None, json!({"stage":row.stage,"height":row.height,
@@ -2478,9 +3171,18 @@ impl Hub {
                         }
                     }
                 }
-                UpstreamOutput::Path(path) => self.log("ResumePublisherPath",None,json!({"region":path.region,
-                    "ready":path.ready,"publisher_id":path.publisher_id,"endpoint_id":path.endpoint_id,
-                    "observed_tick_us":path.observed_tick_us,"raw_ref":path.evidence_ref}))?,
+                UpstreamOutput::Path(path) => {
+                    self.log("ResumePublisherPath",None,json!({"region":path.region,
+                        "ready":path.ready,"publisher_id":path.publisher_id,"endpoint_id":path.endpoint_id,
+                        "observed_tick_us":path.observed_tick_us,"raw_ref":path.evidence_ref}))?;
+                    if self.live.is_some() {
+                        let delays = self.upstream.as_ref().expect("RESUME runtime").input.profile.reader_delays_us.signer;
+                        for (i, signer) in RESUME_SIGNERS.into_iter().enumerate() {
+                            self.schedule(self.now.tick + delays[i],
+                                Event::ResumeSignerInput(signer, self.now.tick, SignerInput::PublisherPath(path.clone())))?;
+                        }
+                    }
+                }
                 UpstreamOutput::Complete(row) => {
                     if let Some(relay) = self.upstream.as_mut().and_then(|r|r.delivery.as_mut()) {
                         relay.note_publication(row.key,row.provenance_ref.clone())?;
@@ -2502,7 +3204,9 @@ impl Hub {
         let result = l1.apply(l1_adapter::Action::Mine { slot })?;
         let block = &l1::ready(&result)?["included_block"];
         if deployment { l1.verify_deployment(block)?; }
-        self.log("L1Included", None, json!({"height":slot,"block":block}))
+        l1.note_mined_caller(slot,block)?;
+        self.log("L1Included", None, json!({"height":slot,"block":block}))?;
+        self.resume_governance_transaction(block, None)
     }
 
     fn resume_upstream_finalize(&mut self, slot: u64) -> M1Result<()> {
@@ -2511,6 +3215,10 @@ impl Hub {
         l1::ready(&l1.apply(l1_adapter::Action::Finalize { through_height: slot })?)?;
         self.log("L1Finalized", None, json!({"height":slot}))?;
         self.resume_schedule_batch_reads(slot)?;
+        if self.live.is_some() {
+            let delay = self.upstream.as_ref().expect("RESUME runtime").input.profile.reader_delays_us.gfr[1];
+            self.schedule(self.now.tick + delay, Event::ResumeSecondaryL1(slot))?;
+        }
         self.schedule(self.now.tick, Event::ResumeL1(slot))
     }
 
@@ -2522,6 +3230,8 @@ impl Hub {
         let publisher = run.l1.deliver("slow-gfr-control", slot)?;
         run.publisher_l1.receive(publisher.verified_block(), &self.public.inputs)?;
         self.log("L1ReaderVisible", None, json!({"reader":"public-a","height":slot}))?;
+        self.resume_governance_transaction(block.verified_block(), Some(&block))?;
+        self.resume_apply_cuts()?;
         self.replay_upstream_prefix()
     }
 
@@ -2551,24 +3261,29 @@ impl Hub {
         let name = reader.map_or(BATCHER_L1_READER, l1_reader_name);
         let run = self.upstream.as_mut().expect("RESUME runtime");
         let (block, commands) = run.l1.deliver_with_commands(name, slot)?;
-        let reference = run.bytes(&serde_json::to_vec(&json!({"reader":name,"commands":commands,
-            "block":block.verified_block()}))?)?;
         let relay = run.delivery.as_mut().expect("batch relay");
-        let mut outputs = Vec::new();
+        let report = relay.live.finalized(at, block.clone(), commands)?;
+        let mut outputs = report.outputs;
         if service_lane {
-            outputs.extend(relay.service_l1(at, block.clone(), reference.clone())?);
-            relay.update_cursor(&mut run.l1, name, slot)?;
+            outputs.extend(relay.cursor(at, &mut run.l1,
+                if reader.is_none() { BatchService::Batcher } else { BatchService::Certifier }, slot)?);
         }
-        if let Some(reader) = reader {
-            if reader == ResumeReader::Certifier {
-                relay.certifier_gfr.receive_l1(&block, &self.public.inputs)?;
-            }
-            outputs.extend(relay.l1_read(at, reader, block, reference)?);
+        if reader == Some(ResumeReader::Certifier) {
+            relay.certifier_gfr.receive_l1(&block, &self.public.inputs)?;
         }
-        let da = std::mem::take(&mut relay.da);
+        if let Some(reader) = reader.filter(|reader| RESUME_SIGNERS.contains(reader)) && self.live.is_some() {
+            self.live.as_mut().expect("governance").readers.get_mut(&reader)
+                .expect("named signer").public.receive_l1(&block, &self.public.inputs)?;
+            self.resume_signer_input(reader, self.now.tick, SignerInput::FinalizedL1 {
+                block, block_ref: report.source_ref.clone(),
+            })?;
+            self.resume_follower_replay(reader)?;
+        }
+        self.capture_resume_event(at, "anvil", reader.map_or(name,resume_capture_reader),
+            if reader.is_some() {"d_l1_block"} else {"l1_finalized_delivery"}, report.source_ref,None,None)?;
         self.resume_batch_outputs(outputs)?;
-        for (reader, commitment, body_ref) in da {
-            self.schedule(self.now.tick, Event::ResumeDa(reader, commitment, body_ref))?;
+        for request in report.da_requests {
+            self.schedule(self.now.tick, Event::ResumeDa(request))?;
         }
         if reader == Some(ResumeReader::Certifier) { self.resume_certifier_replay()?; }
         Ok(())
@@ -2587,7 +3302,7 @@ impl Hub {
             let outputs = relay.commit(at, ResumeReader::Certifier, &prior, next.public_state(),
                 &delivery, L1Position { block: coverage.height, tx: u64::MAX, log: u64::MAX })?;
             relay.certifier_gfr.commit_resume_position(next);
-            self.resume_batch_outputs(outputs)?;
+            self.resume_batch_outputs(outputs.outputs)?;
         }
     }
 
@@ -2605,16 +3320,31 @@ impl Hub {
                         "origin":d.origin,"post_state_root":d.post_state_root,"prefix_ref":d.prefix_ref}));
                     self.log("ResumeDerivationView", None, json!({"reader":view.reader,"d":tip,
                         "inbox_cursor":view.inbox_cursor,"missing":view.missing}))?;
+                    if self.capture.is_some() && let (Some(l1),Some(d))=(&view.verified_l1,&view.d) {
+                        let at=self.resume_delivery()?;
+                        self.capture_resume_outcome(at,"derivation",resume_capture_reader(view.reader),"d_snapshot",
+                            l1.prefix_ref.clone(),None,None,Some(d.prefix_ref.clone()))?;
+                    }
+                    if self.live.is_some() && RESUME_SIGNERS.contains(&view.reader) {
+                        let reader = view.reader;
+                        self.resume_signer_input(reader, self.now.tick, SignerInput::DeliveryView(Box::new(view)))?;
+                    }
                 }
-                DownstreamOutput::Cut(cut) => self.log("ResumeHistoricalCut", None, json!({"reader":cut.reader,
-                    "position":cut.pair.resume_recorded,"raw_ref":cut.cut_ref}))?,
+                DownstreamOutput::Cut(cut) => {
+                    self.log("ResumeHistoricalCut", None, json!({"reader":cut.reader,
+                        "position":cut.pair.resume_recorded,"raw_ref":cut.cut_ref}))?;
+                    if let Some(live) = &mut self.live {
+                        live.pending_cuts.push(*cut);
+                        self.resume_apply_cuts()?;
+                    }
+                }
                 DownstreamOutput::Wait(wait) => self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
                     "l1_position":wait.l1_position,"missing":wait.missing}))?,
                 DownstreamOutput::Evidence(reference) => self.log("ResumeBatchEvidence", None, json!({"raw_ref":reference}))?,
                 DownstreamOutput::WakeAt(tick) => self.schedule(tick, Event::ResumeBatchPoll)?,
             }
         }
-        Ok(())
+        self.resume_observe_recovery_endpoint()
     }
 
     fn replay_upstream_prefix(&mut self) -> M1Result<()> {
@@ -2641,7 +3371,15 @@ impl Hub {
                 let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut().expect("batch relay")
                     .commit(at, ResumeReader::GfrA, &prior, self.public.replay.public_state(), &delivery,
                         L1Position { block: coverage, tx: u64::MAX, log: u64::MAX })?;
-                self.resume_batch_outputs(outputs)?;
+                if self.live.is_some() {
+                    let next = self.public.replay.public_state().clone();
+                    let rec = self.resume_native_record(ResumeReader::GfrA, &delivery, prior.branch,&next)?;
+                    if let Some(mut commit) = outputs.commit {
+                        commit.replay_ref = rec.clone();
+                        self.resume_applied_control(&commit, &delivery)?;
+                    }
+                }
+                self.resume_batch_outputs(outputs.outputs)?;
             }
             self.record_committed_replay(before_height, old, vec![(sequence as u64, delivery)], None)?;
             let state = self.public.replay.public_state();
@@ -2725,7 +3463,9 @@ impl Hub {
                     let cutoff = run.cutoff;
                     if !cutoff_scheduled {
                         run.stopped = true;
-                        self.now = Key { tick: cutoff, wave: 0, tie: [0; 32], id: 0 };
+                        if self.now.tick < cutoff {
+                            self.now = Key { tick: cutoff, wave: 0, tie: [0; 32], id: 0 };
+                        }
                         let active = self.workers.iter().filter(|worker| worker.launched && !worker.terminal)
                             .map(|worker| u32::from(worker.pid.get())).collect::<Vec<_>>();
                         for node in active { self.schedule(cutoff, Event::CutoffRetire(node))?; }
@@ -2789,7 +3529,10 @@ impl Hub {
                     self.resume_upstream_step(input)?;
                 }
                 Event::ResumeFault(batch, hit) => self.resume_upstream_fault(batch, hit)?,
-                Event::ResumeOrder(row) => {
+                Event::ResumeOrder(row, reference) => {
+                    let mut at = self.resume_delivery()?;
+                    at.produced_tick_us = row.finalized_at_us.0;
+                    self.capture_resume_event(at, "espresso", "gfr_a", "espresso_delivery", reference, None, None)?;
                     self.public.deliver_resume_ordering(row, self.now.tick)?;
                     self.replay_upstream_prefix()?;
                 }
@@ -2803,17 +3546,61 @@ impl Hub {
                         .expect("batch relay").certifier_gfr.receive_espresso(row, self.now.tick)?;
                     self.resume_certifier_replay()?;
                 }
-                Event::ResumeDa(reader, commitment, body_ref) => {
+                Event::ResumeDa(request) => {
                     let at = self.resume_delivery()?;
                     let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
-                        .expect("batch relay").deliver_da(at, reader, commitment, body_ref)?;
+                        .expect("batch relay").live.da(at, &request)?;
+                    for item in &outputs {
+                        if self.capture.is_some() && let DownstreamOutput::Evidence(reference) = item
+                            && reference.path.starts_with("rs03/live-da-delivery/")
+                        {
+                            let root=self.root.parent().ok_or_else(||problem("missing attempt root"))?;
+                            let value:Value=serde_json::from_slice(&super::force_suite::config::reference_bytes(root, reference)?)?;
+                            let raw:ResumeFileRef=serde_json::from_value(value["raw_body_ref"].clone())?;
+                            self.capture_resume_event(at,"da",resume_capture_reader(request.reader),"d_da",raw,None,None)?;
+                        }
+                    }
                     self.resume_batch_outputs(outputs)?;
                 }
+                Event::ResumeSecondaryL1(slot) => {
+                    let run = self.upstream.as_mut().expect("RESUME runtime");
+                    let (block, commands) = run.l1.deliver_with_commands("public-b", slot)?;
+                    let reference = run.bytes(&serde_json::to_vec(&json!({"reader":"public-b","commands":commands,"block":block.verified_block()}))?)?;
+                    self.live.as_mut().expect("governance").readers.get_mut(&ResumeReader::GfrB)
+                        .expect("public b").public.receive_l1(&block, &self.public.inputs)?;
+                    let at = self.resume_delivery()?;
+                    self.capture_resume_event(at, "anvil", "public-b", "L1FinalizedDelivery", reference, None, None)?;
+                    self.resume_apply_cuts()?;
+                    self.resume_follower_replay(ResumeReader::GfrB)?;
+                }
+                Event::ResumeReaderOrdering(reader, row, reference) => {
+                    let produced = row.finalized_at_us.0;
+                    self.live.as_mut().expect("governance").readers.get_mut(&reader)
+                        .expect("reader").public.receive_espresso(row, self.now.tick)?;
+                    if RESUME_SIGNERS.contains(&reader) {
+                        self.resume_signer_input(reader, produced, SignerInput::Espresso(reference.clone()))?;
+                    }
+                    let mut at = self.resume_delivery()?;
+                    at.produced_tick_us = produced;
+                    self.capture_resume_event(at, "espresso", resume_capture_reader(reader), "espresso_delivery", reference, None, None)?;
+                    self.resume_follower_replay(reader)?;
+                }
+                Event::ResumeSignerInput(reader, produced, input) => self.resume_signer_input(reader, produced, input)?,
+                Event::ResumeSignerClock(round) => self.resume_signer_clock(round)?,
+                Event::ResumeProbeRound(round) => self.resume_probe_round(round)?,
+                Event::ResumeProbeReply(request) => self.resume_probe_reply(request)?,
+                Event::ResumeProbeClose(round, region) => self.resume_probe_close(round, region)?,
+                Event::ResumeGovPoll => self.resume_governance_poll()?,
+                Event::ResumeCapability(reader,produced,sample) => self.resume_deliver_capability(reader,produced,sample)?,
+                Event::ResumeAnchorWork(reader,region,branch,pid,request) =>
+                    self.resume_anchor_work(reader,region,branch,pid,request)?,
+                Event::ResumeAnchorCommit(reader,region,branch,request,work,raw) =>
+                    self.resume_anchor_commit(reader,region,branch,request,work,raw)?,
                 Event::ResumeBatchPoll => {
                     let at = self.resume_delivery()?;
                     let run = self.upstream.as_mut().expect("RESUME runtime");
                     let period = run.clock.governance_poll_us;
-                    let outputs = run.delivery.as_mut().expect("batch relay").poll(at, &run.l1)?;
+                    let outputs = run.delivery.as_mut().expect("batch relay").poll(at, &mut run.l1)?;
                     self.resume_batch_outputs(outputs)?;
                     self.schedule(self.now.tick + period, Event::ResumeBatchPoll)?;
                 }
@@ -4213,7 +5000,9 @@ impl Hub {
     fn complete(&mut self) -> M1Result<()> {
         if let Some(run) = &self.upstream {
             let state = self.public.replay.public_state();
-            let summary = json!({"scope":if run.delivery.is_some() {"native_delivery_probe"} else {"upstream_native_probe"}, "run_id":run.input.scenario.run_id,
+            let summary = json!({"scope":if run.formal {"formal_resume"} else if run.delivery.is_some() {"native_delivery_probe"} else {"upstream_native_probe"},
+                "recovery_completed_through":self.live.as_ref().and_then(|live|live.completed_recovery),
+                "run_id":run.input.scenario.run_id,
                 "virtual_cutoff_us":run.cutoff,"height":state.entries.len(),"branch":state.branch,
                 "pc":state.pc,"halted":matches!(state.tail,poc_viewer_gfr::Tail::Halt{..}),
                 "fault_batches": run.facts});

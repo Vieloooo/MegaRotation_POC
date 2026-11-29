@@ -1172,7 +1172,7 @@ mod g3_tests {
             true,
             false,
             false,
-            Some(([1; 32], 3 * SECOND, LogCapacity::STANDARD)),
+            Some(ControlledPublic { run_id: [1; 32], grace_us: 3 * SECOND, capacity: LogCapacity::STANDARD, resume_expiry_us: None }),
         )
         .unwrap();
         let mut healthy = DeliveryPublicReader::new("batcher", &public.replay).unwrap();
