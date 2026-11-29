@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ from archive import Archive, Event, HERE, NEXT_REGULAR_STOP, REPO, decode, diges
 from authorization import request_slot
 from check import check
 from d_inputs import advance
+from pair_evidence import verify_streams
 from prefixes import projection
 from regular_stop import capture_pc, chain_coordinates, terminal_slot, verify_stop
 from replay import WIRE, g_cut_projection, pelg
@@ -275,7 +277,7 @@ class CheckerTest(unittest.TestCase):
                             archive.ref(ref)))
         facts.releases[tx] = {"verified":True}
         case = Case(facts,{})
-        with patch("regular_stop.slot_release_binding"):
+        with patch("regular_stop.slot_release_binding"), patch("regular_stop.terminal_clock",return_value=None):
             slot = terminal_slot(archive,events,{"config_ref":cfg},resume,case)
             self.assertFalse(facts.gaps or facts.differences)
             self.assertEqual(set(slot["signers"]),{"signer0","signer1","signer2"})
@@ -299,6 +301,37 @@ class CheckerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"three durable signer slots"):
                 terminal_slot(archive,events,{"config_ref":cfg},resume,case)
         self.assertEqual(facts.gaps[-1]["check_id"],"stop/signer2/terminal")
+
+    def test_pair_projections_reject_equal_but_unbound_stream(self):
+        original = self.put("source.bin",b"source")
+        sequence = [
+            ("native_grant","hub","worker-1"),("native_ack","worker-1","hub"),
+            ("control_release","committee","anvil"),("batch_release","batcher","anvil"),
+            ("g_append","gfr","gfr_a"),("d_snapshot","derivation","d_a"),("d_snapshot","derivation","d_b"),
+        ]
+        events = [{"seq":i,"kind":kind,"producer":producer,"recipient":recipient,"outcome":"COMMITTED",
+                   "raw_ref":original,"committed_ack_ref":None,"outcome_ref":None}
+                  for i,(kind,producer,recipient) in enumerate(sequence,1)]
+        event_ref = self.put("pair-events.jsonl",b"".join(json.dumps(row).encode()+b"\n" for row in events))
+        normalized = [{**row,"raw_ref":original["sha256"]} for row in events]
+        frames = b"".join(struct.pack(">BII",direction,1,6)+b"source" for direction in (0,1))
+        result = {"frames":self.put("test-tape.bin",frames)}
+        for name,records in (("controls",normalized[2:3]),("batches",normalized[3:4]),
+                             ("g_rows",normalized[4:5]),("d_rows",normalized[5:])):
+            result[name] = self.put(f"{name}-projected.jsonl",b"".join(json.dumps(r).encode()+b"\n" for r in records))
+        fault = {"operations_ref":original,"hit_ref":None,"before_after_ref":None}
+        fault_ref = self.put("fault-source.jsonl",json.dumps(fault).encode()+b"\n")
+        result["fault_receipts"] = self.put("fault-pair.jsonl",
+            json.dumps({**fault,"operations_ref":original["sha256"]}).encode()+b"\n")
+        manifest = {"events":event_ref,"fault_receipts":fault_ref,"pair_streams":result}
+        archive, facts = Archive(self.root), Results()
+        verify_streams(archive,manifest,Case(facts,manifest),"baseline")
+        self.assertEqual(len(facts.passed),6)
+        self.assertFalse(facts.differences or facts.gaps)
+        result["batches"] = self.put("bad-but-repeatable.jsonl",b'{"verdict":"PASS"}\n')
+        verify_streams(archive,manifest,Case(facts,manifest),"baseline")
+        self.assertEqual(facts.differences[0]["check_id"],"pair/baseline/batches-original")
+        self.assertEqual(facts.differences[0]["evidence"][0]["record"],"line 4")
 
     def test_missing_ack_and_does_not_credit_truncated_case(self):
         self.add("regional_result", "publisher", self.put("region.bin", b"H3RS"))
