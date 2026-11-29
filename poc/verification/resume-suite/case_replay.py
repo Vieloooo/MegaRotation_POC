@@ -212,6 +212,7 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
                        reader=reader, region=p["region"], physical=(height == h))
             if height == h:
                 out["physical_hash"] = block["physical"]
+                out["physical_parent"] = block["parent"]
             current_hashes.append(out["native_hash"])
             meta, accounts, native = next_meta, out["accounts"], out["native_hash"]
             added[reader, height] = out

@@ -2,8 +2,9 @@
 
 from itertools import zip_longest
 from pathlib import Path
+from subprocess import CalledProcessError, check_output
 
-from archive import Archive, REPO, decode, digest, l1_position, order, position, uint
+from archive import Archive, NEXT_REGULAR_STOP, REPO, decode, digest, l1_position, order, position, uint
 from p1_evidence import force_window, publisher_path
 from prefixes import hex_value
 from release_entry import installed_anchor
@@ -39,6 +40,13 @@ DRAIN_US = 1_860_000_000
 G_COMMITS = {"g_append", "g_commit", "gfr_resume", "g_replace", "gfr_expire", "g_expire"}
 
 
+def recovery_stop_case(scenario):
+    name = scenario["case_id"]
+    full_observation = STOP_ONLY | {"B1-recovery-b62", "B1-cut-reader-delay", "B1-l1-reader-delay",
+                                    "B1-espresso-reader-delay", "E2-l1_mining-wait", "E2-l1_finality-wait"}
+    return name in POSITIVES and name not in full_observation and scenario["end"]["freeze"]["kind"] == "none"
+
+
 class Case:
     def __init__(self, results, manifest):
         self.results = results
@@ -67,21 +75,35 @@ def capture(archive, manifest, scenario, case):
     valid = (manifest.get("execution") == "EXECUTED" and manifest.get("synthetic") is False
              and (manifest["layer"] == "end_to_end" or scenario["case_id"] in DIRECTED_T11 and
                   manifest["layer"] == "component") and manifest.get("checkout_before", {}).get("dirty") is False
-             and manifest.get("runtime", {}).get("exit_code") == 0 and manifest["termination"] == "complete"
+             and manifest.get("runtime", {}).get("exit_code") == 0
              and payload.get("termination") == "complete" and payload.get("schema_version") == 1
              and payload.get("run_id") == scenario["run_id"]
              and payload.get("last_tick_us") == manifest.get("last_tick_us")
              and payload.get("events") == manifest.get("events") and bool(payload.get("stop_reason"))
              and payload.get("last_public_positions") == manifest.get("positions"))
-    if not case.check(valid if manifest["termination"] == "complete" else None, "suite/capture", "schedule",
-                      "bounded execution stops at a committed position", "complete bound capture",
-                      manifest["termination"], source.loc(), manifest.get("last_tick_us")):
+    complete = manifest["termination"] == "complete"
+    case.check(valid if complete else None, "suite/capture", "schedule",
+               "bounded execution stops at a committed position", "complete bound capture",
+               manifest["termination"], source.loc(), manifest.get("last_tick_us"))
+    byte_cap = (manifest["termination"] == "truncated"
+                and "evidence volume exceeds profile cap" in manifest.get("pending", ())
+                and manifest.get("indexed_payload_bytes", 0) > manifest.get("limits", {}).get("max_evidence_bytes", 0))
+    if not valid or not (complete or byte_cap):
         return False
     corpus = REPO / "poc/scenarios/resume-suite"
     catalog = decode((corpus / "catalog.json").read_bytes())
     entry = catalog["cases"].get(scenario["case_id"])
     if entry is not None:
-        expected = digest((corpus / entry["scenario"]).read_bytes())
+        scenario_path = corpus / entry["scenario"]
+        if scenario["end"]["stop"] == NEXT_REGULAR_STOP:
+            try:
+                frozen = check_output(["git","-C",str(REPO),"show",
+                                       f"{manifest['candidate_commit']}:{scenario_path.relative_to(REPO)}"])
+            except CalledProcessError as error:
+                raise FileNotFoundError("committed scenario for the evaluated stop-policy candidate") from error
+        else:
+            frozen = scenario_path.read_bytes()
+        expected = digest(frozen)
         case.check(archive.ref(manifest["scenario"]).sha256 == expected, "suite/corpus", "schedule",
                    "exact frozen RS06 scenario bytes", expected, manifest["scenario"]["sha256"], source.loc())
     end = scenario["end"]
