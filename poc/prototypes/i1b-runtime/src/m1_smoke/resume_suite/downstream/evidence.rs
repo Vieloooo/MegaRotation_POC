@@ -26,9 +26,17 @@ impl ArtifactStore {
     }
 
     pub fn record(&self, name: &str, data: &impl Serialize) -> PortResult<FileRef> {
-        let bytes = serde_json::to_vec(data)?;
-        let hash = digest(&bytes);
-        let path = format!("rs03/{name}/{hash}.json");
+        self.record_bytes(name, "json", &serde_json::to_vec(data)?)
+    }
+
+    pub(super) fn record_bytes(
+        &self,
+        name: &str,
+        extension: &str,
+        bytes: &[u8],
+    ) -> PortResult<FileRef> {
+        let hash = digest(bytes);
+        let path = format!("rs03/{name}/{hash}.{extension}");
         let file = self.resolve(&path)?;
         let dir = file.parent().expect("RS03 artifact has a directory");
         fs::create_dir_all(dir)?;
@@ -39,7 +47,7 @@ impl ArtifactStore {
         } else {
             let pending = file.with_extension("pending");
             let mut output = File::create(&pending)?;
-            output.write_all(&bytes)?;
+            output.write_all(bytes)?;
             output.sync_all()?;
             fs::rename(&pending, &file)?;
             File::open(dir)?.sync_all()?;

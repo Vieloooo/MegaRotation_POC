@@ -1,0 +1,208 @@
+{
+  "suite": "resume-suite",
+  "coordinator_thread": "01a227d0-0e5d-7350-820e-709def0b66a7",
+  "host_id": "remote-ssh-discovered:xuelab_jump",
+  "code_base": "3fbf7a672271068d2e2a4cd7f8af465f521a6abc",
+  "doc_base": "c8a923427f7778fef7885f4af2cc53f73ab308aa",
+  "phase": "N28 E2 real integration; component U/D/governance accepted; native event capture and independent case verifier in progress",
+  "monitor": {
+    "interval_minutes": 20,
+    "timezone": "Asia/Shanghai",
+    "mode": "independent 20-minute status snapshots; idle coordinator wake enabled",
+    "last_event": "2026-11-30T02:12:10.995167+08:00",
+    "enabled": true,
+    "worker_pid": 1400200,
+    "live_file": ".build/commander-jobs/resume-suite-20261130/coordinator/monitor-live.json",
+    "first_observed_snapshots": {
+      "RS01": "2026-11-30T01:15:24.176397+08:00",
+      "RS05": "2026-11-30T01:15:34.318993+08:00"
+    },
+    "lifecycle": "detached wall-time supervisor, per-feature due times preserved"
+  },
+  "interface_freeze": {
+    "candidate": "6078652e6f44a7442894497990311e7d4aa5e33e",
+    "first_merge": "3b4bf715e30db3a50861602fcdd7fd8639499849",
+    "at": "2026-11-30T01:09:22+08:00",
+    "contract_sha256": "d295040ef8d7b4623f5bd01d330767a90d81130770eaebbe2c5599c3f85df111",
+    "schema_sha256": "ad42db794b57773d115bdcea5b30f3a9b6c702b45654bd7658bcbe766c30a7c4"
+  },
+  "heavy_slot": {
+    "lock": "/tmp/megaroation-poc-heavy.lock",
+    "holder": null
+  },
+  "jobs": {
+    "RS01": {
+      "state": "integrating_native_hub",
+      "thread_id": "01a2283b-860d-7503-b3fc-6f22252fa770",
+      "worktree": "/home/jy/.codex/worktrees/42df/megaroation_poc",
+      "requested_model": "gpt-6.2-sol",
+      "effort": "ultra",
+      "service_tier": "default",
+      "last_checked_at": "2026-11-30T01:55:29.508309+08:00",
+      "next_check_at": "2026-11-30T02:15:29.508309+08:00",
+      "start": "2026-11-30T00:55:19+08:00",
+      "created_via": "codex exec --worktree; persisted thread.started and turn.started",
+      "settings_evidence": {
+        "record": "thread_settings_applied",
+        "event_line": 362,
+        "model": "gpt-6.2-sol",
+        "effort": "ultra",
+        "service_tier": "default"
+      },
+      "workspace_clarification_queue_id": "01a2283e-6c6a-7021-a7b5-d649ff650703",
+      "initial_preparatory_checkout": "/home/jy/.codex/worktrees/resume-rs01/megaroation_poc",
+      "first_slice_source": "/home/jy/.codex/worktrees/resume-rs01/megaroation_poc",
+      "interface_candidate": "6078652e6f44a7442894497990311e7d4aa5e33e",
+      "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
+      "active_branch": "codex/resume-rs01-runtime",
+      "runtime_probe_candidate": "2c93b791e5e273eac36ce797e7bbe1615b7d0d91",
+      "accepted_probe": "15-worker N4 probe + next regular at h31, 41073000 us; no full N28 verdict",
+      "native_material_candidate": "369ef1a",
+      "source_gap_candidate": "787a99f0ada0ff9744c4c3d79296ceafd924c276",
+      "latest_instruction": "2026-11-30T02:08:51+08:00",
+      "upstream_hub_acceptance": {
+        "sha": "787a99f0ada0ff9744c4c3d79296ceafd924c276",
+        "upstream_only": true,
+        "evidence": ".build/commander-jobs/resume-suite-20261130/coordinator/787a99f-upstream-replay.json"
+      }
+    },
+    "RS02": {
+      "state": "integrating_signer_host",
+      "thread_id": "01a2284a-bf95-7e43-a4dc-5f0a43048b51",
+      "worktree": "/home/jy/.codex/worktrees/41bf/megaroation_poc",
+      "requested_model": "gpt-6.2-sol",
+      "effort": "ultra",
+      "service_tier": "default",
+      "last_checked_at": "2026-11-30T02:12:00.765706+08:00",
+      "next_check_at": "2026-11-30T02:32:00.765706+08:00",
+      "start": "2026-11-30T01:11:57+08:00",
+      "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
+      "settings_evidence": {
+        "record": "thread_settings_applied",
+        "event_line": 11,
+        "model": "gpt-6.2-sol",
+        "effort": "ultra",
+        "service_tier": "default"
+      },
+      "first_component": "f22196f8ee98b464201064ed517a980401679472",
+      "first_component_state": "independently verified component, E2/P1 accepted",
+      "first_merge": "dab2c1395d8b79d5a86e95b10ca802f6f95a5b80",
+      "candidate": "40b9f96b820248492f7f86049e670a8fdd65077e",
+      "evidence": ".build/commander-jobs/resume-suite-20261130/rs02/independent-40b9f96/README.md",
+      "follow_up": "live_governance.rs on d04b6c5; single owner",
+      "latest_instruction": "2026-11-30T02:08:51+08:00",
+      "interface_handoff": ".build/commander-jobs/resume-suite-20261130/rs02/live-governance-handoff.md"
+    },
+    "RS03": {
+      "state": "integrating_derivation_adapter",
+      "thread_id": "01a2284a-b1dc-74b3-bf4f-ab5de2c418a6",
+      "worktree": "/home/jy/.codex/worktrees/91e2/megaroation_poc",
+      "requested_model": "gpt-6.2-sol",
+      "effort": "ultra",
+      "service_tier": "default",
+      "last_checked_at": "2026-11-30T02:12:00.765706+08:00",
+      "next_check_at": "2026-11-30T02:32:00.765706+08:00",
+      "start": "2026-11-30T01:11:53+08:00",
+      "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
+      "settings_evidence": {
+        "record": "thread_settings_applied",
+        "event_line": 11,
+        "model": "gpt-6.2-sol",
+        "effort": "ultra",
+        "service_tier": "default"
+      },
+      "first_candidate": "c4de6355d912cd8d804293b2ab07c15f200fa901",
+      "extra_paths": [
+        "poc/crates/batch-services/src/source.rs",
+        "poc/crates/batch-services/src/accepted_view.rs",
+        "poc/crates/batch-services/src/batcher.rs"
+      ],
+      "decision_path": "poc/docs/commander/resume-suite/RS03-批次接口决定.md",
+      "process_candidate": "6362a7def163e4cde3e025fda84a9e7fc1b1146c",
+      "candidate": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "merge": "d04b6c551559c39c84044b75562d11ccbcd3843d",
+      "evidence": ".build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/results.md",
+      "follow_up": "downstream/live.rs; single owner",
+      "latest_instruction": "2026-11-30T02:08:51+08:00"
+    },
+    "RS04": {
+      "state": "component_accepted",
+      "thread_id": "01a2284a-ce15-7921-b67c-b4e3ded14302",
+      "worktree": "/home/jy/.codex/worktrees/c0ca/megaroation_poc",
+      "requested_model": "gpt-6.2-sol",
+      "effort": "ultra",
+      "service_tier": "default",
+      "last_checked_at": "2026-11-30T02:12:10.995167+08:00",
+      "next_check_at": "2026-11-30T02:32:10.995167+08:00",
+      "start": "2026-11-30T01:12:00+08:00",
+      "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
+      "settings_evidence": {
+        "record": "thread_settings_applied",
+        "event_line": 11,
+        "model": "gpt-6.2-sol",
+        "effort": "ultra",
+        "service_tier": "default"
+      },
+      "first_candidate": "a76a4297c7e053823a20824ec412c68e0a8da311",
+      "interface_notes": "poc/docs/commander/resume-suite/RS04-单一控制槽决定.md",
+      "candidate": "5d14911b7c828e1fc2d17a0dcd2aca4201a6f989",
+      "merge": "cd1215792b39f7ae00b01d7a362171a84bb6a56b",
+      "last_observed_lifecycle": "turn_aborted after evidence handoff; no restart",
+      "evidence": ".build/commander-jobs/resume-suite-20261130/rs04/handoff.json"
+    },
+    "RS05": {
+      "state": "full_checker_running",
+      "thread_id": "01a2283b-bcb7-7830-904e-96c3a21af59a",
+      "worktree": "/home/jy/.codex/worktrees/9119/megaroation_poc",
+      "requested_model": "gpt-6.2-sol",
+      "effort": "ultra",
+      "service_tier": "default",
+      "last_checked_at": "2026-11-30T01:55:39.679573+08:00",
+      "next_check_at": "2026-11-30T02:15:39.679573+08:00",
+      "start": "2026-11-30T00:55:33+08:00",
+      "created_via": "codex exec --worktree; persisted thread.started and turn.started",
+      "settings_evidence": {
+        "record": "thread_settings_applied",
+        "event_line": 189,
+        "model": "gpt-6.2-sol",
+        "effort": "ultra",
+        "service_tier": "default"
+      },
+      "workspace_clarification_queue_id": "01a2283e-b087-7b03-ae71-1dc6e5ab1810",
+      "initial_preparatory_checkout": "/home/jy/.codex/worktrees/resume-rs05/megaroation_poc",
+      "candidate": "051f1867ad92ead813f64b30ce45e0b4e54ab656",
+      "active_branch": "codex/resume-rs05-checker",
+      "review": "schema and declared examples validated; five 11-height traces independently recomputed",
+      "last_checkpoint_at": "2026-11-30T01:05:47+08:00",
+      "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
+      "checker_candidate": "afcb41ad68ef38ce88122904c9258cbba021471e",
+      "component_evidence": "coordinator reran seven lightweight tests, all passed; complete native case verdict still open"
+    },
+    "RS06": {
+      "state": "integrating_runner_capture",
+      "thread_id": "01a22858-569d-7d42-9355-28bd6cf714d5",
+      "worktree": "/home/jy/.codex/worktrees/8b71/megaroation_poc",
+      "requested_model": "gpt-6.2-sol",
+      "effort": "ultra",
+      "service_tier": "default",
+      "last_checked_at": "2026-11-30T02:06:50.138603+08:00",
+      "next_check_at": "2026-11-30T02:26:50.138603+08:00",
+      "start": "2026-11-30T01:26:47+08:00",
+      "depends_on": "afcb41ad68ef38ce88122904c9258cbba021471e",
+      "settings_evidence": {
+        "record": "thread_settings_applied",
+        "event_line": 11,
+        "model": "gpt-6.2-sol",
+        "effort": "ultra",
+        "service_tier": "default"
+      },
+      "input_candidate": "0d40addc615d6b06dcbb81b37d37223f5b04f79e",
+      "candidate": "18506d871628a4c2202a0643c3b57f03273de252",
+      "evidence": "40 files regenerated; 36 prepared scenarios; 4 runner tests; interface-only PASS",
+      "follow_up": "seal actual original frames, roots and supplied actor receipts",
+      "latest_instruction": "2026-11-30T02:08:51+08:00"
+    }
+  },
+  "release_sha": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
+  "integration_sha": "f78c0fc4728b6fe9bf5d0ffc5ceca570c5576fbd"
+}
