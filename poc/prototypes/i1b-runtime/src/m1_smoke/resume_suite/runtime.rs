@@ -973,6 +973,7 @@ pub(in crate::m1_smoke) struct BatchRelay {
     reader_scopes: BTreeMap<ReaderId, Rc<ScopedArtifacts>>,
     g_rows: BTreeMap<ReaderId, Vec<GRow>>,
     source_bound: BTreeMap<super::api::ResultKey, (FileRef, FileRef)>,
+    pending_transmission: Option<super::api::Hash32>,
     pub certifier_gfr: DeliveryPublicReader,
     pub da: Vec<(ReaderId, super::api::Hash32, FileRef)>,
 }
@@ -1041,6 +1042,7 @@ impl BatchRelay {
             reader_scopes,
             g_rows: BTreeMap::new(),
             source_bound: BTreeMap::new(),
+            pending_transmission: None,
             certifier_gfr,
             da: Vec::new(),
         })
@@ -1334,12 +1336,30 @@ impl BatchRelay {
         at: Delivery,
         l1: &crate::m1_smoke::l1::SuiteL1,
     ) -> PortResult<Vec<DownstreamOutput>> {
-        if !l1.lane_available(L1Lane::Batch) {
-            return Ok(Vec::new());
+        if self.pending_transmission.is_none() {
+            if !l1.lane_available(L1Lane::Batch) {
+                return Ok(Vec::new());
+            }
+            self.service
+                .set_transaction_terms(Self::terms(l1.next_nonce))?;
         }
-        self.service
-            .set_transaction_terms(Self::terms(l1.next_nonce))?;
-        self.service.delivery(at, DeliveryInput::Poll)
+        let output = self.service.delivery(at, DeliveryInput::Poll)?;
+        for item in &output {
+            if let DownstreamOutput::Evidence(reference) = item
+                && reference.path.starts_with("rs03/batch-terminal/")
+            {
+                let row: Value =
+                    serde_json::from_slice(&reference_bytes(self.artifacts.root(), reference)?)?;
+                let hash: Option<super::api::Hash32> =
+                    serde_json::from_value(row["tx_hash"].clone())?;
+                check(
+                    hash == self.pending_transmission,
+                    "batch terminal evidence differs from the released transaction",
+                )?;
+                self.pending_transmission = None;
+            }
+        }
+        Ok(output)
     }
 
     pub fn transmit(
@@ -1349,8 +1369,11 @@ impl BatchRelay {
         intent: TxIntent,
     ) -> PortResult<Vec<DownstreamOutput>> {
         check(
-            intent.lane == L1Lane::Batch,
-            "batch relay received another L1 lane",
+            intent.lane == L1Lane::Batch
+                && self
+                    .pending_transmission
+                    .is_none_or(|hash| hash == intent.tx_hash),
+            "batch relay cannot replace its active L1 transaction",
         )?;
         let ack = self.artifacts.record(
             "hub-batch-ack",
@@ -1370,6 +1393,7 @@ impl BatchRelay {
             release_seq: at.event_id,
         };
         let receipt = l1.enqueue(self.artifacts.root(), at.delivered_tick_us, action, false)?;
+        self.pending_transmission = Some(receipt.tx_hash);
         self.service
             .delivery(at, DeliveryInput::EnqueueReceipt(receipt))
     }
