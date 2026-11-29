@@ -314,16 +314,16 @@ impl LiveDelivery {
         }
         // Keep physical lifecycle data in a reverse link to the canonical probe.
         // A recipient of the capability never inherits host-specific file digests.
-        let batcher = &probe["batcher"];
+        let batcher_probe = &probe["batcher"];
         let diagnostics = &observation.batcher_diagnostics;
         let open_receipt_ref = self.store.record("live-service-host-open", &diagnostics.open_receipt)?;
         self.store.record("live-service-probe-diagnostics", &json!({
             "delivery":at,"prefix":driver.l1_prefix,
             "canonical_probe_ref":out.batcher.as_ref().expect("recorded Batcher probe"),
-            "service_identity":batcher["service_identity"],"incarnation":batcher["incarnation"],
-            "journal_sha256":batcher["journal_sha256"],"job_id":batcher["request_id"],
-            "tx_hash":batcher["tx_hash"],"nonce":batcher["nonce"],"position":batcher["position"],
-            "command_id":batcher["command_id"],"child_pid":diagnostics.child_pid,
+            "service_identity":batcher_probe["service_identity"],"incarnation":batcher_probe["incarnation"],
+            "journal_sha256":batcher_probe["journal_sha256"],"job_id":batcher_probe["request_id"],
+            "tx_hash":batcher_probe["tx_hash"],"nonce":batcher_probe["nonce"],"position":batcher_probe["position"],
+            "command_id":batcher_probe["command_id"],"child_pid":diagnostics.child_pid,
             "open_receipt_ref":open_receipt_ref,
         }))?;
         match fresh_da(probe, at, accepted, self.capability_state.da_signer)? {
