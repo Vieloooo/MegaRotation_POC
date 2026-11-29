@@ -132,15 +132,16 @@ pub(super) struct DeliveryKeys {
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct ControlSubmitReceipt {
+pub(super) struct DriverSubmitReceipt {
     pub command_id: u64,
     pub command_reply_ref: FileRef,
     pub rpc_ref: FileRef,
     pub queue_receipt: L1EnqueueReceipt,
+    pub driver_ready: bool,
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct ControlReconciliation {
+pub(super) struct DriverReconciliation {
     pub queue_receipt: L1EnqueueReceipt,
     pub original_command_reapplied: bool,
     pub driver_observation_ref: FileRef,
@@ -391,23 +392,24 @@ impl SuiteL1 {
         Ok(receipt)
     }
 
-    pub fn control_submit_receipt(&self, root: &Path, action: &L1Enqueue)
-        -> M1Result<ControlSubmitReceipt> {
-        let (queue_receipt, command, _) = self.control_submission(action)?;
+    pub fn submission_receipt(&self, root: &Path, action: &L1Enqueue)
+        -> M1Result<DriverSubmitReceipt> {
+        let (queue_receipt, command, reply) = self.original_submission(action)?;
         let command_id = command.id;
-        Ok(ControlSubmitReceipt {
+        Ok(DriverSubmitReceipt {
             command_id,
             command_reply_ref: self.driver_ref(root, &format!("{command_id:08}-command.json"))?,
             rpc_ref: self.driver_ref(root, &format!("{command_id:08}-rpc.json"))?,
             queue_receipt: queue_receipt.clone(),
+            driver_ready: matches!(reply.outcome, l1_adapter::Outcome::Ready { .. }),
         })
     }
 
     /// Reuse the original driver command to resolve an unknown submit. The driver
     /// looks up the pending hash on the original ID and preserves the first RPC record.
-    pub fn reconcile_control(&mut self, root: &Path, action: &L1Enqueue, tick: u64, first: bool)
-        -> M1Result<Option<ControlReconciliation>> {
-        let (previous, command, original_reply) = self.control_submission(action)?;
+    pub fn reconcile_submission(&mut self, root: &Path, action: &L1Enqueue, tick: u64, first: bool)
+        -> M1Result<Option<DriverReconciliation>> {
+        let (previous, command, original_reply) = self.original_submission(action)?;
         if !first && previous.status != L1EnqueueStatus::Unknown {
             return Ok(None);
         }
@@ -425,16 +427,13 @@ impl SuiteL1 {
         receipt.status = match &reply.outcome {
             l1_adapter::Outcome::Ready { result } => {
                 check(result["submitted_tx_hash"] == batch_services::crypto::hex(action.tx_hash.as_bytes()),
-                    "driver reconciliation resolved a different control transaction")?;
+                    "driver reconciliation resolved a different transaction")?;
                 L1EnqueueStatus::Queued
             }
             l1_adapter::Outcome::Wait { .. } | l1_adapter::Outcome::Infrastructure { .. } =>
                 L1EnqueueStatus::Unknown,
-            _ => return Err(problem(format!("RESUME control reconciliation {reply:?}"))),
+            _ => return Err(problem(format!("RESUME driver reconciliation {reply:?}"))),
         };
-        if !first && previous == receipt {
-            return Ok(None);
-        }
         let driver_observation_ref = if let Some(rpc) = rpc {
             let name = format!("reconcile-{:08}-{tick:016}.json", command.id);
             super::worker::durable_file(&self.directory.join(&name),
@@ -443,23 +442,25 @@ impl SuiteL1 {
         } else {
             self.driver_ref(root, &format!("{:08}-command.json", command.id))?
         };
+        if !first && previous == receipt {
+            return Ok(None);
+        }
         let (_, current, _) = self.queued.iter_mut().find(|(row, _, _)| row == action)
-            .ok_or_else(|| problem("original control release missing from the driver queue"))?;
+            .ok_or_else(|| problem("original release missing from the driver queue"))?;
         *current = receipt.clone();
-        Ok(Some(ControlReconciliation {
+        Ok(Some(DriverReconciliation {
             queue_receipt: receipt,
             original_command_reapplied,
             driver_observation_ref,
         }))
     }
 
-    fn control_submission(&self, action: &L1Enqueue)
+    fn original_submission(&self, action: &L1Enqueue)
         -> M1Result<(&L1EnqueueReceipt, &l1_adapter::Command, &l1_adapter::Reply)> {
-        check(action.lane == L1Lane::Governance, "unexpected control lane")?;
         let (_, receipt, _) = self.queued.iter().find(|(row, _, _)| row == action)
-            .ok_or_else(|| problem("original control release missing from the driver queue"))?;
+            .ok_or_else(|| problem("original release missing from the driver queue"))?;
         let (command, reply) = self.submit_records.get(&action.tx_hash)
-            .ok_or_else(|| problem("missing original driver control submission"))?;
+            .ok_or_else(|| problem("missing original driver submission"))?;
         Ok((receipt, command, reply))
     }
 

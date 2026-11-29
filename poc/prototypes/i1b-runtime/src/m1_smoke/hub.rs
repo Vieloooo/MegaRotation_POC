@@ -35,7 +35,7 @@ use super::{
     worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, LONG_INSTALL_FRAME, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
-        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1EnqueueStatus, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
+        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1EnqueueReceipt, L1EnqueueStatus, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use super::resume_suite::{boundary, reader_recovery};
 use crate::{
@@ -632,6 +632,12 @@ struct ReleasedGovernanceTx {
     finalized_control: Option<L1Position>,
 }
 
+struct LostL1Reply {
+    lane: L1Lane,
+    batch_id: u64,
+    armed_tick_us: u64,
+}
+
 struct LiveX05 {
     case_id: String,
     gfr_b_inputs: Vec<reader_recovery::ReleasedInput>,
@@ -852,6 +858,8 @@ struct LiveResume<'a> {
     anchor_requests: BTreeMap<(ResumeReader, RegionId), (u64, u64, Hash32, u64)>,
     releases: BTreeMap<Hash32, ReleasedGovernanceTx>,
     active_control: Option<Hash32>,
+    lost_replies: Vec<LostL1Reply>,
+    batch_releases: BTreeMap<Hash32, ReleasedGovernanceTx>,
     applied_target: Option<u64>,
     completed_recovery: Option<u64>,
     capability_sample: Option<CapabilityAttempt>,
@@ -1016,7 +1024,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         let x05 = LiveX05::for_case(&run.input);
         check(x05.is_none() || boundary.is_some(), "X05 invocation lacks a bound restart plan")?;
         Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
-            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), releases: BTreeMap::new(), active_control: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05,
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), releases: BTreeMap::new(), active_control: None, lost_replies: Vec::new(), batch_releases: BTreeMap::new(), applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05,
             authority_capture_seq: None, frozen: None })
     } else { None };
     let mut hub = Hub {
@@ -3750,6 +3758,7 @@ impl Hub<'_> {
     }
 
     fn resume_broadcast_governance(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        let hide_reply = self.resume_lost_reply_armed(L1Lane::Governance);
         let at = self.resume_delivery()?;
         let run = self.upstream.as_mut().expect("resume");
         let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
@@ -3759,8 +3768,8 @@ impl Hub<'_> {
             release_seq: at.event_id,
         };
         check(!run.l1.was_queued(action.tx_hash), "control transaction already has an original release")?;
-        let receipt = run.l1.enqueue(root, self.now.tick, action.clone(), false)?;
-        let driver = run.l1.control_submit_receipt(root, &action)?;
+        let receipt = run.l1.enqueue(root, self.now.tick, action.clone(), hide_reply)?;
+        let driver = run.l1.submission_receipt(root, &action)?;
         let release_ref = self.resume_raw(&json!({
             "tx_hash": action.tx_hash, "raw_tx_ref": action.raw_tx_ref, "nonce": action.nonce,
             "request_or_job_ref": action.request_or_job_ref, "action_id": action.action_id,
@@ -3768,6 +3777,7 @@ impl Hub<'_> {
         }))?;
         self.capture_resume_event(at, "committee", "anvil", "control_release",
             release_ref.clone(), None, Some(driver.command_reply_ref.clone()))?;
+        if hide_reply { self.resume_record_lost_reply(at, &action, &release_ref, &driver)?; }
         let live = self.live.as_mut().expect("live");
         live.active_control = Some(action.tx_hash);
         live.releases.insert(action.tx_hash, ReleasedGovernanceTx {
@@ -3783,23 +3793,39 @@ impl Hub<'_> {
             .and_then(|boundary| boundary.held_tx.as_ref()).filter(|held| held.intent.lane == L1Lane::Governance) {
             return check(held.matches(&intent), "governance reconciliation changed the unbroadcast original");
         }
-        let release = self.live.as_mut().expect("live").releases.get_mut(&intent.tx_hash)
-            .ok_or_else(|| problem("governance reconciliation has no original driver release"))?;
+        if let Some((at, receipt)) = self.resume_reconcile_driver(&intent)? {
+            let outputs = self.live.as_mut().expect("live").governance.enqueue_receipt(
+                at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
+            self.resume_governance_outputs(outputs)?;
+        }
+        Ok(())
+    }
+
+    fn resume_reconcile_driver(&mut self, intent: &super::resume_suite::api::TxIntent)
+        -> M1Result<Option<(ResumeDelivery, L1EnqueueReceipt)>> {
+        let live = self.live.as_mut().expect("live");
+        let releases = match intent.lane {
+            L1Lane::Governance => &mut live.releases,
+            L1Lane::Batch => &mut live.batch_releases,
+        };
+        let release = releases.get_mut(&intent.tx_hash)
+            .ok_or_else(|| problem("reconciliation has no original driver release"))?;
         let action = &release.action;
         check(action.lane == intent.lane && action.action_id == intent.action_id
             && action.raw_tx_ref == intent.raw_tx_ref && action.tx_hash == intent.tx_hash
             && action.nonce == intent.nonce && action.request_or_job_ref == intent.request_or_job_ref,
-            "governance reconciliation changed the original control release")?;
+            "reconciliation changed the original release")?;
         let tick = self.now.tick;
         let first = release.last_reconcile_tick.is_none();
-        if release.last_reconcile_tick == Some(tick) || (!first && release.status != L1EnqueueStatus::Unknown) {
-            return Ok(());
+        if (release.status != L1EnqueueStatus::Unknown && (!first || intent.lane == L1Lane::Batch))
+            || release.last_reconcile_tick.is_some_and(|prior| tick < prior.saturating_add(100_000)) {
+            return Ok(None);
         }
         release.last_reconcile_tick = Some(tick);
         let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
         let l1 = &mut self.upstream.as_mut().expect("resume").l1;
-        let Some(reconciled) = l1.reconcile_control(root, action, tick, first)? else {
-            return Ok(());
+        let Some(reconciled) = l1.reconcile_submission(root, action, tick, first)? else {
+            return Ok(None);
         };
         let receipt = reconciled.queue_receipt.clone();
         let previous_status = release.status;
@@ -3809,19 +3835,34 @@ impl Hub<'_> {
         let command_id = release.command_id;
         let at = self.resume_delivery()?;
         let raw = self.resume_raw(&json!({
-            "tx_hash": batch_services::crypto::hex(intent.tx_hash.as_bytes()),
+            "lane":intent.lane, "tx_hash": batch_services::crypto::hex(intent.tx_hash.as_bytes()),
             "nonce": intent.nonce, "raw_tx_ref": intent.raw_tx_ref,
             "release_ref": release_ref, "release_seq": release_seq, "command_id": command_id,
             "previous_status": previous_status, "driver": reconciled, "delivery": at,
         }))?;
-        self.capture_resume_event(at, "anvil", "committee", "l1_reconcile", raw, None,
+        let recipient = if intent.lane == L1Lane::Governance { "committee" } else { "batcher" };
+        self.capture_resume_event(at, "anvil", recipient, "l1_reconcile", raw, None,
             Some(reconciled.driver_observation_ref))?;
-        if receipt.status != previous_status {
-            let outputs = self.live.as_mut().expect("live").governance.enqueue_receipt(
-                at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
-            self.resume_governance_outputs(outputs)?;
-        }
-        Ok(())
+        Ok((receipt.status != previous_status).then_some((at, receipt)))
+    }
+
+    fn resume_lost_reply_armed(&self, lane: L1Lane) -> bool {
+        self.live.as_ref().is_some_and(|live| live.lost_replies.iter().any(|loss| loss.lane == lane))
+    }
+
+    fn resume_record_lost_reply(&mut self, at: ResumeDelivery, action: &L1Enqueue, release_ref: &ResumeFileRef,
+        driver: &l1::DriverSubmitReceipt) -> M1Result<()> {
+        if !driver.driver_ready { return Ok(()); }
+        let armed = &mut self.live.as_mut().expect("live").lost_replies;
+        let index = armed.iter().position(|loss| loss.lane == action.lane).ok_or_else(|| problem("missing armed reply loss"))?;
+        let loss = armed.remove(index);
+        let raw = self.resume_raw(&json!({
+            "batch_id":loss.batch_id, "armed_tick_us":loss.armed_tick_us, "delivery":at,
+            "action":action, "release_ref":release_ref, "driver":driver,
+        }))?;
+        let observed = self.resume_delivery()?;
+        let recipient = if action.lane == L1Lane::Governance { "committee" } else { "batcher" };
+        self.capture_resume_event(observed, "anvil", recipient, "broadcast_reply_lost", raw, None, None)
     }
 
     fn resume_governance_transaction(&mut self, block: &Value, finalized: Option<&batch_services::accepted_view::FinalizedBlock>)
@@ -4135,6 +4176,11 @@ impl Hub<'_> {
             let input = match operation {
                 ResumeFaultOperation::Espresso { mode } => UpstreamInput::OrderingMode(mode),
                 ResumeFaultOperation::Service { role: ResumeService::Publisher, running } => UpstreamInput::PublisherRunning(running),
+                ResumeFaultOperation::LoseBroadcastReply { lane } => {
+                    self.live.as_mut().ok_or_else(|| problem("reply loss requires live RESUME routing"))?
+                        .lost_replies.push(LostL1Reply { lane, batch_id: batch.id, armed_tick_us: self.now.tick });
+                    continue;
+                }
                 ResumeFaultOperation::Service { role: role @ (ResumeService::L1Mining | ResumeService::L1Finality), running } => {
                     self.resume_l1_service(role, running)?;
                     l1_changed = true;
@@ -5419,18 +5465,31 @@ impl Hub<'_> {
     }
 
     fn resume_broadcast_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        let hide_reply = self.resume_lost_reply_armed(L1Lane::Batch);
         let at = self.resume_delivery()?;
         let run = self.upstream.as_mut().expect("RESUME runtime");
         let first = !run.l1.was_queued(intent.tx_hash);
-        let packet = first.then(|| json!({
-            "lane":intent.lane, "action_id":intent.action_id, "tx_hash":intent.tx_hash,
-            "nonce":intent.nonce, "raw_tx_ref":intent.raw_tx_ref, "request_or_job_ref":intent.request_or_job_ref,
-            "release_seq":at.event_id, "delivery":at,
-        }));
-        let released = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, intent)?;
-        if self.capture.is_some() && let Some(packet) = packet {
-            let raw = self.resume_raw(&packet)?;
-            self.capture_resume_event(at, "batcher", "anvil", "batch_release", raw, None, None)?;
+        let action = L1Enqueue {
+            lane: intent.lane, action_id: intent.action_id, raw_tx_ref: intent.raw_tx_ref,
+            tx_hash: intent.tx_hash, nonce: intent.nonce, request_or_job_ref: intent.request_or_job_ref,
+            release_seq: at.event_id,
+        };
+        let (receipt, released) = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, &action, hide_reply)?;
+        if first && self.capture.is_some() {
+            let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
+            let driver = run.l1.submission_receipt(root, &action)?;
+            let release_ref = self.resume_raw(&json!({
+                "lane":action.lane, "action_id":action.action_id, "tx_hash":action.tx_hash,
+                "nonce":action.nonce, "raw_tx_ref":action.raw_tx_ref, "request_or_job_ref":action.request_or_job_ref,
+                "release_seq":at.event_id, "delivery":at, "driver":driver,
+            }))?;
+            self.capture_resume_event(at, "batcher", "anvil", "batch_release", release_ref.clone(), None,
+                Some(driver.command_reply_ref.clone()))?;
+            if hide_reply { self.resume_record_lost_reply(at, &action, &release_ref, &driver)?; }
+            self.live.as_mut().expect("live").batch_releases.insert(action.tx_hash, ReleasedGovernanceTx {
+                action, release_ref, command_id: driver.command_id, status: receipt.status,
+                last_reconcile_tick: None, finalized_control: None,
+            });
         }
         self.resume_capability_source_changed()?;
         self.resume_batch_outputs(released)
@@ -5438,6 +5497,15 @@ impl Hub<'_> {
 
     fn resume_offer_batch(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
         if self.upstream.as_ref().expect("RESUME").l1.was_queued(intent.tx_hash) {
+            if self.live.is_some() {
+                if let Some((at, receipt)) = self.resume_reconcile_driver(&intent)? {
+                    let outputs = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("batch relay")
+                        .live.feedback(at, BatchFeedback::Enqueue(receipt))?;
+                    self.resume_capability_source_changed()?;
+                    self.resume_batch_outputs(outputs)?;
+                }
+                return Ok(());
+            }
             return self.resume_broadcast_batch(intent);
         }
         let boundary = self.live.as_ref().and_then(|live| live.boundary.as_ref());
