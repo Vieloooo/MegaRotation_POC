@@ -115,6 +115,23 @@ impl InboxGateway {
         reader: &str,
         height: u64,
     ) -> Result<Vec<AcceptedRecord>, ReadError> {
+        Self::acceptances_from_reply(
+            self.domain,
+            self.submitter,
+            self.signers,
+            reply,
+            reader,
+            height,
+        )
+    }
+    fn acceptances_from_reply(
+        domain: InboxDomain,
+        submitter: Address,
+        signers: InboxSigners,
+        reply: &Reply,
+        reader: &str,
+        height: u64,
+    ) -> Result<Vec<AcceptedRecord>, ReadError> {
         let result = match &reply.outcome {
             Outcome::Ready { result } => result,
             Outcome::Wait { reason } => return Err(ReadError::Wait(reason.clone())),
@@ -173,10 +190,10 @@ impl InboxGateway {
             let raw_log = &receipt["logs"][log_index];
             let batch = parse_batch(&event["batch"])?;
             let request_id = Hash32::new(decode_fixed(&batch.request_id, "request id")?);
-            if address(&event["caller"], "caller")? != self.submitter
-                || address(&tx["from"], "transaction sender")? != self.submitter
-                || address(&tx["to"], "transaction target")? != self.domain.inbox
-                || address(&raw_log["address"], "log emitter")? != self.domain.inbox
+            if address(&event["caller"], "caller")? != submitter
+                || address(&tx["from"], "transaction sender")? != submitter
+                || address(&tx["to"], "transaction target")? != domain.inbox
+                || address(&raw_log["address"], "log emitter")? != domain.inbox
                 || hash(&tx["hash"], "transaction hash")? != tx_hash
                 || hash(&receipt["transactionHash"], "receipt transaction hash")? != tx_hash
                 || hash(&receipt["blockHash"], "receipt block hash")? != block_hash
@@ -197,16 +214,16 @@ impl InboxGateway {
                 ));
             }
             // The 09 driver already paired event prev/next/commitment with this calldata.
-            authenticate(&batch, &self.domain, self.signers)?;
+            authenticate(&batch, &domain, signers)?;
             records.push(AcceptedRecord {
                 identity: AcceptanceIdentity {
-                    chain_id: self.domain.chain_id,
-                    inbox: self.domain.inbox,
+                    chain_id: domain.chain_id,
+                    inbox: domain.inbox,
                     block_hash,
                     transaction_hash: tx_hash,
                     local_log: position.log,
                 },
-                config_ref: self.domain.config_ref,
+                config_ref: domain.config_ref,
                 position,
                 rpc_log_index,
                 request_id,
@@ -223,7 +240,7 @@ impl InboxGateway {
                     transaction: tx.clone(),
                     receipt: receipt.clone(),
                 },
-                signers: self.signers,
+                signers: signers,
             });
         }
         Ok(records)
@@ -530,7 +547,9 @@ impl FinalizedBlock {
         &self.accepted
     }
     /// Complete normalized 09 output, available only after a verified named read.
-    pub fn verified_block(&self) -> &Value { &self.block }
+    pub fn verified_block(&self) -> &Value {
+        &self.block
+    }
 
     pub fn raw_block(&self) -> &Value {
         &self.block["header_and_transactions"]
@@ -702,6 +721,118 @@ fn parse_overrides(block: &Value, height: u64) -> Result<Vec<ResumeRequirement>,
         });
     }
     Ok(controls)
+}
+
+/// Batcher process packets arrive only through its parent's private pipes. The parent
+/// supplies these packets from sealed driver reads, and still owns the live L1 driver.
+pub(crate) fn batcher_cursor_packet(
+    value: &Value,
+    domain: InboxDomain,
+    reader: &str,
+) -> Result<CurrentCursor, ReadError> {
+    let packet_domain: InboxDomain = serde_json::from_value(value["domain"].clone())
+        .map_err(|_| reject("invalid forwarded cursor domain"))?;
+    let as_of = number(&value["as_of"], "forwarded cursor height")?;
+    let cursor = parse_cursor(&value["cursor"])?;
+    crate::crypto::validate_cursor(&cursor)?;
+    let written_at = log_position(&value["written_at"])?;
+    let latest_resume: Option<ResumeRequirement> =
+        serde_json::from_value(value["latest_resume"].clone())
+            .map_err(|_| reject("invalid forwarded RESUME binding"))?;
+    let evidence = &value["evidence"];
+    if packet_domain != domain
+        || string(&value["reader"], "forwarded cursor reader")? != reader
+        || written_at.block > as_of
+        || number(&evidence["as_of"], "forwarded cursor read height")? != as_of
+        || parse_cursor(&evidence["cursor"])? != cursor
+        || log_position(&evidence["written_at"])? != written_at
+        || latest_resume.is_some_and(|pair| {
+            pair.set > written_at
+                || pair.set.block != pair.resume.block
+                || pair.set.tx != pair.resume.tx
+                || pair.set >= pair.resume
+                || pair.resume.block > as_of
+        })
+    {
+        return Err(reject("conflicting forwarded cursor evidence"));
+    }
+    Ok(CurrentCursor {
+        domain,
+        reader: reader.into(),
+        as_of,
+        cursor,
+        written_at,
+        latest_resume,
+        evidence: evidence.clone(),
+    })
+}
+
+pub(crate) fn batcher_block_packet(
+    value: &Value,
+    domain: InboxDomain,
+    submitter: Address,
+    signers: InboxSigners,
+    reader: &str,
+) -> Result<FinalizedBlock, ReadError> {
+    let packet_domain: InboxDomain = serde_json::from_value(value["domain"].clone())
+        .map_err(|_| reject("invalid forwarded block domain"))?;
+    let height = number(&value["height"], "forwarded block height")?;
+    let block = &value["block"];
+    let provided = value["accepted"]
+        .as_array()
+        .ok_or_else(|| reject("forwarded block acceptances"))?;
+    if packet_domain != domain
+        || string(&value["reader"], "forwarded block reader")? != reader
+        || block["receipts"].as_array().map(Vec::len)
+            != block["header_and_transactions"]["transactions"]
+                .as_array()
+                .map(Vec::len)
+        || !block["receipts"].is_array()
+    {
+        return Err(reject("conflicting forwarded block provenance"));
+    }
+    let mut reply = Reply {
+        id: 0,
+        reference_us: 0,
+        included_height: height,
+        finalized_height: height,
+        visible_heights: [(reader.to_owned(), height)].into(),
+        outcome: Outcome::Ready {
+            result: serde_json::json!({"block":block,"control_coverage_through":height}),
+        },
+    };
+    if let Some(acceptance) = provided.first() {
+        let evidence = &acceptance["evidence"];
+        reply.id = number(&evidence["command_id"], "forwarded accepted command ID")?;
+        reply.reference_us = number(&evidence["reference_us"], "forwarded accepted time")?;
+        reply.included_height =
+            number(&evidence["included_through"], "forwarded included frontier")?;
+        reply.finalized_height = number(
+            &acceptance["finalized_through"],
+            "forwarded finalized frontier",
+        )?;
+        reply.visible_heights.insert(
+            reader.into(),
+            number(
+                &acceptance["reader_visible_through"],
+                "forwarded visible frontier",
+            )?,
+        );
+    }
+    let accepted =
+        InboxGateway::acceptances_from_reply(domain, submitter, signers, &reply, reader, height)?;
+    if serde_json::to_value(&accepted).map_err(|_| reject("cannot encode forwarded acceptances"))?
+        != value["accepted"]
+    {
+        return Err(reject("forwarded acceptance differs from verified receipt"));
+    }
+    Ok(FinalizedBlock {
+        domain,
+        reader: reader.into(),
+        height,
+        accepted,
+        block: block.clone(),
+    })
 }
 
 /// Materialization of the accepted view from exact gpos fixture sources. Controls

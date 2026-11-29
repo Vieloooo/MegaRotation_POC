@@ -491,6 +491,11 @@ fn write_row(file: &mut File, row: &Value) -> M1Result<()> {
 }
 
 pub fn run_driver(args: &[String]) -> M1Result<()> {
+    if let [mode, journal, reader] = args
+        && mode == "--rs03-batcher"
+    {
+        return Ok(batch_services::batcher::process::serve(Path::new(journal), reader)?);
+    }
     let [endpoint, config] = args else {
         return Err(problem("usage: m4-driver ENDPOINT CONFIG"));
     };
