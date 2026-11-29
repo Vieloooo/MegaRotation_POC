@@ -495,6 +495,7 @@ enum Event {
     ResumeSecondaryL1(u64),
     ResumeFreeze,
     ResumeReleaseReader(u64),
+    ResumeDrainFinality(u64),
     ResumeReopenGfrB,
     ResumeRedeliverGfrBCut,
     ResumeReopenDB,
@@ -868,6 +869,23 @@ struct FrozenResumePrefix {
     hashes: Vec<(u64, Hash32)>,
 }
 
+struct ResumeL1Gates {
+    mining: bool,
+    finality: bool,
+    mine_offered: u64,
+    finality_offered: u64,
+    included_ticks: BTreeMap<u64, u64>,
+    next_finality_tick: u64,
+    retry_tick: Option<u64>,
+}
+
+impl Default for ResumeL1Gates {
+    fn default() -> Self {
+        Self { mining: true, finality: true, mine_offered: 0, finality_offered: 0,
+            included_ticks: BTreeMap::new(), next_finality_tick: 0, retry_tick: None }
+    }
+}
+
 struct PendingHistoricalCut {
     cut: super::resume_suite::api::HistoricalCut,
     produced: ResumeDelivery,
@@ -930,6 +948,7 @@ struct Hub<'a> {
     live: Option<LiveResume<'a>>,
     capture: Option<RuntimeCapture>,
     upstream_polls: BTreeSet<u64>,
+    resume_l1_gates: ResumeL1Gates,
 
 }
 
@@ -1043,7 +1062,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         contrast_complete: false,
         resume, resume_probe, derived_head:None, conflict_seen:false, included_cursor:0,
         m5, m5_held:None, m5_eligibility:None, m5_solution:None,
-        suite, upstream, live, capture, upstream_polls: BTreeSet::new(),
+        suite, upstream, live, capture, upstream_polls: BTreeSet::new(), resume_l1_gates: ResumeL1Gates::default(),
     };
     let execution = hub.run_inner().await;
     let exits = hub.reap(execution.is_ok()).await;
@@ -4111,10 +4130,16 @@ impl Hub<'_> {
         run.facts.insert(batch.id, self.now.tick);
         if let Some(capture) = &mut self.capture { capture.fault(&bound)?; }
         self.log("ResumeFaultCommitted", None, json!({"receipt":receipt,"raw_ref":raw_ref}))?;
+        let mut l1_changed = false;
         for operation in batch.operations {
             let input = match operation {
                 ResumeFaultOperation::Espresso { mode } => UpstreamInput::OrderingMode(mode),
                 ResumeFaultOperation::Service { role: ResumeService::Publisher, running } => UpstreamInput::PublisherRunning(running),
+                ResumeFaultOperation::Service { role: role @ (ResumeService::L1Mining | ResumeService::L1Finality), running } => {
+                    self.resume_l1_service(role, running)?;
+                    l1_changed = true;
+                    continue;
+                }
                 ResumeFaultOperation::Service { role, running } => {
                     let input = match role {
                         ResumeService::Batcher => ResumeDeliveryInput::BatcherRunning(running),
@@ -4139,6 +4164,7 @@ impl Hub<'_> {
             };
             self.resume_upstream_step(input)?;
         }
+        if l1_changed { self.resume_drain_mines()?; }
         Ok(())
     }
 
@@ -4216,6 +4242,72 @@ impl Hub<'_> {
                         "theta_us":row.theta_us,"raw_ref":row.provenance_ref}))?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn resume_l1_service(&mut self, role: ResumeService, running: bool) -> M1Result<()> {
+        let gates = &mut self.resume_l1_gates;
+        let previous = match role {
+            ResumeService::L1Mining => std::mem::replace(&mut gates.mining, running),
+            ResumeService::L1Finality => std::mem::replace(&mut gates.finality, running),
+            _ => return Err(problem("not a controlled L1 service")),
+        };
+        let l1 = &self.upstream.as_ref().expect("RESUME").l1;
+        let detail = json!({"service":role,"previous":previous,"running":running,
+            "included":l1.included_slot,"finalized":l1.finalized_slot,
+            "mine_offered":gates.mine_offered,"finality_offered":gates.finality_offered});
+        let raw = self.resume_raw(&detail)?;
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at, "hub", "anvil", "l1_service_transition", raw, None, None)
+    }
+
+    fn resume_offer_mine(&mut self, slot: u64) -> M1Result<()> {
+        self.resume_l1_gates.mine_offered = slot;
+        self.resume_drain_mines()
+    }
+
+    fn resume_drain_mines(&mut self) -> M1Result<()> {
+        while self.resume_l1_gates.mining {
+            let slot = self.upstream.as_ref().expect("RESUME").l1.included_slot + 1;
+            if slot > self.resume_l1_gates.mine_offered { break; }
+            self.resume_upstream_mine(slot)?;
+            self.resume_l1_gates.included_ticks.insert(slot, self.now.tick);
+        }
+        self.resume_drain_finality()
+    }
+
+    fn resume_offer_finality(&mut self, slot: u64) -> M1Result<()> {
+        self.resume_l1_gates.finality_offered = slot;
+        self.resume_drain_finality()
+    }
+
+    fn resume_drain_finality(&mut self) -> M1Result<()> {
+        let run = self.upstream.as_ref().expect("RESUME");
+        let gates = &self.resume_l1_gates;
+        let slot = run.l1.finalized_slot + 1;
+        if !gates.finality || slot > gates.finality_offered || slot > run.l1.included_slot { return Ok(()); }
+        let included = *gates.included_ticks.get(&slot).ok_or_else(|| problem("actual Mine tick missing"))?;
+        let earliest = included.checked_add(run.clock.l1_finality_us)
+            .ok_or_else(|| problem("actual finality tick overflow"))?.max(gates.next_finality_tick);
+        if earliest > self.now.tick {
+            if gates.retry_tick != Some(earliest) {
+                self.resume_l1_gates.retry_tick = Some(earliest);
+                self.schedule(earliest, Event::ResumeDrainFinality(earliest))?;
+            }
+            return Ok(());
+        }
+        self.resume_l1_gates.retry_tick = None;
+        self.resume_upstream_finalize(slot)?;
+        self.resume_l1_gates.included_ticks.remove(&slot);
+        // Keep recovered finalized prefixes ordered on every named delivery leg.
+        self.resume_l1_gates.next_finality_tick = self.now.tick.checked_add(1)
+            .ok_or_else(|| problem("next actual finality tick overflow"))?;
+        let run = self.upstream.as_ref().expect("RESUME");
+        if slot < self.resume_l1_gates.finality_offered && slot < run.l1.included_slot {
+            let tick = self.resume_l1_gates.next_finality_tick;
+            self.resume_l1_gates.retry_tick = Some(tick);
+            self.schedule(tick, Event::ResumeDrainFinality(tick))?;
         }
         Ok(())
     }
@@ -4827,8 +4919,14 @@ impl Hub<'_> {
                     self.public.deliver_resume_ordering(row, self.now.tick)?;
                     self.replay_upstream_prefix()?;
                 }
-                Event::ResumeMine(slot) => self.resume_upstream_mine(slot)?,
-                Event::ResumeFinalize(slot) => self.resume_upstream_finalize(slot)?,
+                Event::ResumeMine(slot) => self.resume_offer_mine(slot)?,
+                Event::ResumeFinalize(slot) => self.resume_offer_finality(slot)?,
+                Event::ResumeDrainFinality(tick) => {
+                    if self.resume_l1_gates.retry_tick == Some(tick) {
+                        self.resume_l1_gates.retry_tick = None;
+                        self.resume_drain_finality()?;
+                    }
+                }
                 Event::ResumeL1(slot) => self.resume_upstream_l1(slot)?,
                 Event::ResumeBatcherL1(slot) => self.resume_batch_l1(None, slot)?,
                 Event::ResumeDerivationL1(reader, slot) => self.resume_batch_l1(Some(reader), slot)?,
