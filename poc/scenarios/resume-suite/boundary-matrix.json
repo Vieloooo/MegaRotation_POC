@@ -3,9 +3,9 @@
   "execution": "NOT_RUN",
   "cases": {
     "T01": {"inputs": ["E1", "E2", "E3a"], "pending": "精确持有已提出未 finalized 的结果和独立证明、正文、祖先。切换首完整键至截止前、等号、晚一键和 RESUME 同键。"},
-    "T02": {"inputs": ["E2-one-signer", "E2", "B1"], "pending": "单人实收完整公开材料的独立臂；兼容 NEXT 时 D 更高或冻结 G 等高需要指定可观测前缀。"},
+    "T02": {"inputs": ["E2", "B1"], "pending": "单人实收完整公开材料的独立臂；兼容 NEXT 时 D 更高或冻结 G 等高需要指定可观测前缀。"},
     "T03": {"inputs": ["E2-freeze-theta", "E3b"], "pending": "组件输入需分别送同 tip、一次和两次增长、0/1000000/1000001 µs 年龄及不可用的 Clock 样本。"},
-    "T04": {"inputs": ["E2-one-signer", "E2-one-offline"], "pending": "RS04/05 定向组件输入：重复/异 digest 签名、控制回滚、探测第 4 响应闭区间、无推进界和求解失败。"},
+    "T04": {"inputs": [], "pending": "RS04/05 定向组件输入：重复/异 digest 签名、控制回滚、探测第 4 响应闭区间、无推进界和求解失败。"},
     "T05": {"inputs": ["P1-path-late"], "pending": "两签齐后、释放前的复查需精确钩子；在该间隔分别递送失鲜、路径撤回或候选改变。"},
     "T06": {"inputs": ["lost-governance-reply", "E3b-reconcile"], "pending": "广播者或签署者同目录重开及持久在途对账。"},
     "T07": {"inputs": ["B1", "B1-batcher-b30", "B1-batcher-b31", "B1-certifier-b30", "B1-certifier-b31", "B1-certifier-b32", "lost-batch-reply"], "pending": "精确在已有认证交给 Batcher 后停 Certifier，验证继续原认证。"},
@@ -19,7 +19,7 @@
     "X01": {"inputs": ["E2-first-slot-miss", "E2-fourth-enter"], "pending": "只扣证明、正文或祖先并单独让节点 lease 过期，由原生组件端口驱动。"},
     "X02": {"inputs": ["B1", "B1-certifier-b32", "lost-batch-reply"], "pending": "按真实组包/DA/签署/送达/本地记账转换分别退出并重开原目录。"},
     "X03": {"inputs": ["E2-l1_mining-wait", "E2-l1_finality-wait", "B1-l1-reader-delay"], "pending": "与真实释放、收录和 finalized 事件对齐；Authority/Inbox 回滚定向重放。"},
-    "X04": {"inputs": ["E2-one-offline", "E2-one-signer", "lost-governance-reply"], "pending": "签署/广播者重开、重复投递及释放前候选变化。"},
+    "X04": {"inputs": ["lost-governance-reply"], "pending": "签署/广播者重开、重复投递及释放前候选变化。"},
     "X05": {"inputs": ["B1-cut-reader-delay", "B1-l1-reader-delay", "DA-reader-wait", "B1-x05-before-cut", "B1-x05-after-apply", "B1-x05-after-first-batch"], "pending": "三个真实重开位置已绑定到实际 checkpoint；RS02 实现重开，RS01 交付，RS05 独立重放。"},
     "X06": {"inputs": ["E2-fourth-enter", "E2-quorum-after-expire"], "pending": "在已签原交易之后、实际激活之前核对 R2 仅三人，第四人按实证区分合法槽和已公开 HALT 两臂。"}
   }

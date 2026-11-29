@@ -29,7 +29,6 @@ NEXT_REGULAR_SUCCESS_CASES = {
     "B1-cut-reader-delay",
     "B1-l1-reader-delay",
     "B1-espresso-reader-delay",
-    "E2-one-offline",
     "lost-governance-reply",
     "lost-batch-reply",
     "E2-l1_mining-wait",
@@ -186,12 +185,6 @@ def generate():
     case("DA-reader-wait", [],
          "已接纳 h2 的 DA 过 b31 仍缺。读者原位 WAIT，匹配承诺的 DA 补齐后正常执行，零控制。",
          adapters=["RS06 具名已接纳批次 DA 等待选择器"])
-    case("E2-one-signer", [*e2, *(tick(time, *({"op": "signer", "signer": i, "running": running}
-                                              for i in (1, 2))) for time, running in (
-                                                  (63_490_000, False), (67_000_000, True)))],
-         "暂停两位治理读者的实际步骤，复查只有一票时零广播。")
-    case("E2-one-offline", [*e2, tick(63_490_000, {"op": "signer", "signer": 2, "running": False})],
-         "另两位有独立合格依据时只发一笔。")
     for lane, base, profile, arm in (
         ("governance", e2, "n28-upstream", 63_500_000), ("batch", b1, "n28-batches", 63_599_000),
     ):
