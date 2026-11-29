@@ -13,6 +13,7 @@ use std::{
 
 use batch_services::crypto::{decode_fixed, decode_hex, hex, recover_signer};
 use poc_types::domain::{Hash32, L1Position, ReplayIndex, ReplayKind, ReplayPosition};
+use poc_viewer_gfr::compare_positions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -118,12 +119,10 @@ pub(crate) trait Host {
     /// It uses the same original Force eligibility rules, including send-time guards.
     fn force_assessment(
         &self,
-        _signer: u8,
-        _tick_us: u64,
-        _send_in_us: u64,
-    ) -> PortResult<Option<ForceAssessment>> {
-        Ok(None)
-    }
+        signer: u8,
+        tick_us: u64,
+        send_in_us: u64,
+    ) -> PortResult<Option<ForceAssessment>>;
     /// Return the current driver-resolved nonce only when the governance lane is available.
     fn nonce(&self) -> PortResult<Option<u64>>;
     /// Resolve the driver's authenticated receipt. For RESUME this checks the paired
@@ -164,6 +163,8 @@ struct Binding {
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct State {
     last_tick: u64,
+    #[serde(default)]
+    applied_floor: Option<ReplayPosition>,
     signers: [SignerState; 3],
     requests: Requests<ControlIntent>,
     sign_at: [Option<u64>; 3],
@@ -444,6 +445,20 @@ impl<'a, H: Host> Committee<'a, H> {
         Ok(())
     }
 
+    fn current_force_assessment(
+        &self,
+        signer: u8,
+        now: u64,
+        send_in_us: u64,
+        floor: Option<&ReplayPosition>,
+    ) -> PortResult<Option<ForceAssessment>> {
+        let assessment = self.host.force_assessment(signer, now, send_in_us)?;
+        Ok(
+            assessment
+                .filter(|row| floor.is_none_or(|floor| covers(row.replay_pc.as_ref(), floor))),
+        )
+    }
+
     fn check<'s>(
         &self,
         signer: &'s mut SignerState,
@@ -451,6 +466,7 @@ impl<'a, H: Host> Committee<'a, H> {
         intent: ControlIntent,
         now: u64,
         send_in_us: u64,
+        floor: Option<&ReplayPosition>,
     ) -> PortResult<ControlCheck<'s>> {
         Ok(match intent {
             ControlIntent::Resume(_) => {
@@ -460,7 +476,7 @@ impl<'a, H: Host> Committee<'a, H> {
                 if signer.decide(&self.config, now, 0).reason.is_some() {
                     ControlCheck::Force(None)
                 } else {
-                    ControlCheck::Force(self.host.force_assessment(id, now, send_in_us)?)
+                    ControlCheck::Force(self.current_force_assessment(id, now, send_in_us, floor)?)
                 }
             }
         })
@@ -470,6 +486,7 @@ impl<'a, H: Host> Committee<'a, H> {
         &self,
         signers: &mut [SignerState; 3],
         now: u64,
+        floor: Option<&ReplayPosition>,
     ) -> PortResult<Option<(u8, ControlIntent, u64, u64)>> {
         let mut id = 0;
         let mut seq = 0;
@@ -489,8 +506,7 @@ impl<'a, H: Host> Committee<'a, H> {
         if candidate.is_none() && !resume_reason {
             for index in 0..3u8 {
                 if let Some(assessment) =
-                    self.host
-                        .force_assessment(index, now, SIGN_US + BROADCAST_US)?
+                    self.current_force_assessment(index, now, SIGN_US + BROADCAST_US, floor)?
                 {
                     id = id.max(assessment.on_chain_request);
                     seq = seq.max(assessment.on_chain_seq);
@@ -534,6 +550,7 @@ impl<'a, H: Host> Committee<'a, H> {
                 request.intent,
                 now,
                 0,
+                state.applied_floor.as_ref(),
             )?;
             if !check.supports(request) {
                 let decision = json!(check);
@@ -548,7 +565,8 @@ impl<'a, H: Host> Committee<'a, H> {
             }
         }
         if state.requests.active().is_none()
-            && let Some((proposer, intent, id, seq)) = self.candidate(&mut state.signers, now)?
+            && let Some((proposer, intent, id, seq)) =
+                self.candidate(&mut state.signers, now, state.applied_floor.as_ref())?
             && let Some(request) = state.requests.next(intent, id, seq)
         {
             let result = self
@@ -585,6 +603,7 @@ impl<'a, H: Host> Committee<'a, H> {
                     request.intent,
                     now,
                     remaining,
+                    state.applied_floor.as_ref(),
                 )?;
                 if !check.supports(request) {
                     state.sign_at[signer] = None;
@@ -652,6 +671,7 @@ impl<'a, H: Host> Committee<'a, H> {
                 request.intent,
                 now,
                 0,
+                state.applied_floor.as_ref(),
             )?;
             valid &= check.supports(request);
             if let Some([lower, upper]) = check.interval_us() {
@@ -831,6 +851,14 @@ impl<'a, H: Host> Committee<'a, H> {
             request.intent.kind(),
             proof.replay.applied,
         ))?;
+        if proof.replay.applied {
+            state.applied_floor = Some(proof.replay.position.clone());
+            for signer in &mut state.signers {
+                if !covers(signer.replay_pc(), &proof.replay.position) {
+                    *signer = SignerState::default();
+                }
+            }
+        }
         reset_slot(state);
         self.record(
             outputs,
@@ -859,6 +887,21 @@ impl<H: Host> GovernancePort for Committee<'_, H> {
                 publisher_paths,
             } => {
                 let signer = observation.signer_id;
+                let current = state
+                    .applied_floor
+                    .as_ref()
+                    .is_none_or(|floor| covers(observation.replay_pc.as_ref(), floor));
+                if !current {
+                    self.record(
+                        &mut outputs,
+                        json!({
+                            "kind":"signer_before_control_floor","signer":signer,"delivery":at,
+                            "observation":observation,"applied_floor":state.applied_floor
+                        }),
+                    )?;
+                    self.persist(state)?;
+                    return Ok(outputs);
+                }
                 let view = state
                     .signers
                     .get_mut(usize::from(signer))
@@ -963,6 +1006,12 @@ fn reset_slot(state: &mut State) {
     state.sign_refs = [None, None, None];
     state.outbox = None;
     state.early_applications.clear();
+}
+
+fn covers(observed: Option<&ReplayPosition>, floor: &ReplayPosition) -> bool {
+    observed.is_some_and(|position| {
+        compare_positions(position, floor).is_ok_and(|order| !order.is_lt())
+    })
 }
 
 fn fixed<const N: usize>(value: &Value) -> PortResult<[u8; N]> {

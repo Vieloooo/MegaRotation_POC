@@ -24,7 +24,9 @@ use crate::{
         worker::durable_file,
     },
 };
-use policy::{ClockMaterial, HistoryMaterial, NativePrefix, TailMaterial};
+use policy::{
+    ClockMaterial, DerivedPrefix, HistoryMaterial, NativePrefix, TailMaterial, prefix::fixture_rows,
+};
 
 const SEC: u64 = 1_000_000;
 
@@ -120,8 +122,14 @@ impl Host for FixtureHost {
         send_in_us: u64,
     ) -> PortResult<Option<ForceAssessment>> {
         use crate::m1_smoke::force_suite::governance::Decision;
-        let ready = self.force_ready[usize::from(signer)] && tick + send_in_us < 66 * SEC;
+        let min = (tick / (2 * SEC) + 2) * 2;
+        let ready = self.force_ready[usize::from(signer)] && tick + send_in_us < min * SEC;
         Ok(ready.then(|| ForceAssessment {
+            replay_pc: Some(ReplayPosition {
+                key_us: tick,
+                kind: ReplayKind::Espresso,
+                index: ReplayIndex::Espresso(tick),
+            }),
             decision: Decision {
                 reason: "STALL_ELIGIBLE".into(),
                 observation: None,
@@ -131,7 +139,7 @@ impl Host for FixtureHost {
                 begin_us: Some(58 * SEC),
                 progress_us: Some(58 * SEC),
                 tips: vec![],
-                target: RegionId::new(2),
+                target: RegionId::new(2).ok(),
                 candidate_mask: Some(4),
                 order: Some([2, 0, 1]),
                 recovery_budget: None,
@@ -144,10 +152,10 @@ impl Host for FixtureHost {
             },
             budget: SubmissionBudget {
                 as_of_tick_us: tick,
-                inclusion_min_s: 66,
-                inclusion_max_s: 68,
-                broadcast_by_us: 66 * SEC - 1,
-                valid_until_us: 66 * SEC,
+                inclusion_min_s: min,
+                inclusion_max_s: min + 2,
+                broadcast_by_us: min * SEC - 1,
+                valid_until_us: min * SEC,
                 commitment_ref: FileRef {
                     path: "fixture-force-budget".into(),
                     sha256: String::new(),
@@ -183,6 +191,7 @@ impl Host for FixtureHost {
 }
 
 struct Fixture<'a> {
+    public: &'a PublicInputs,
     port: Committee<'a, FixtureHost>,
     event: u64,
     started: PathBuf,
@@ -200,6 +209,14 @@ struct Facts {
     probe_members: usize,
     publisher: Option<bool>,
     uncertainty: u64,
+    d_prefix_fault: Option<PrefixFault>,
+}
+
+#[derive(Clone, Copy)]
+enum PrefixFault {
+    MissingPrevious,
+    WrongReader,
+    SubstituteG,
 }
 
 impl Facts {
@@ -215,6 +232,7 @@ impl Facts {
             probe_members: 4,
             publisher: Some(true),
             uncertainty: 0,
+            d_prefix_fault: None,
         }
     }
 }
@@ -256,6 +274,7 @@ impl<'a> Fixture<'a> {
         };
         let port = Committee::open(config, domain, host, &started).unwrap();
         Self {
+            public: fixture,
             port,
             event: 0,
             started,
@@ -357,9 +376,25 @@ impl<'a> Fixture<'a> {
             height: facts.l1,
             hash: Hash32::new([facts.l1 as u8; 32]),
         };
+        let reader = [ReaderId::Signer0, ReaderId::Signer1, ReaderId::Signer2][signer];
+        let mut l1_prefix = None;
+        for height in 0..=facts.l1 {
+            let block = L1BlockRef {
+                height,
+                hash: Hash32::new([height as u8; 32]),
+            };
+            let input_ref = put("l1-raw", json!({"verified_block":block}));
+            l1_prefix = Some(put(
+                "l1",
+                json!({
+                    "reader":reader,"block":block,"input_ref":input_ref,"previous":l1_prefix,
+                    "cursor":null,"resume_pairs":[]
+                }),
+            ));
+        }
         let l1_tip = L1Tip {
             block: l1,
-            prefix_ref: put("l1", json!({"verified_block":l1})),
+            prefix_ref: l1_prefix.expect("fixture L1 genesis"),
         };
         let ordering = EspressoTip {
             q,
@@ -392,18 +427,33 @@ impl<'a> Fixture<'a> {
                 index: ReplayIndex::Height(2),
             }),
         };
-        let prefix = |g: bool, height: u64| {
-            std::iter::once(genesis)
-                .chain(
-                    (1..=height)
-                        .map(|h| Hash32::new([if h == 2 && g { 0xe2 } else { h as u8 }; 32])),
+        let rows = fixture_rows(self.public, facts.d, 4);
+        let d_hash = rows
+            .last()
+            .map_or(self.public.genesis.native_hash, |row| row.native_hash);
+        let (d_origin, d_root) = rows.last().map_or(
+            (
+                self.public.genesis.anchor.block.origin,
+                self.public.genesis.state.root().unwrap(),
+            ),
+            |row| {
+                (
+                    row.native_block.metadata.origin,
+                    row.native_block.post_state_root,
                 )
-                .collect::<Vec<_>>()
-        };
-        let g = prefix(true, facts.g);
-        let d = prefix(false, facts.d);
+            },
+        );
+        let mut g = vec![genesis];
+        for h in 1..=facts.g {
+            let hash = if h == 2 {
+                Hash32::new([0xe2; 32])
+            } else {
+                rows.get((h - 1) as usize)
+                    .map_or(Hash32::new([h as u8; 32]), |row| row.native_hash)
+            };
+            g.push(hash);
+        }
         let g_source = put("g-source", json!({"verified_native_hashes":g,"pc":pc}));
-        let d_source = put("d-source", json!({"verified_native_hashes":d,"l1":l1}));
         let g_ref = put(
             "g-prefix",
             json!(NativePrefix {
@@ -413,16 +463,40 @@ impl<'a> Fixture<'a> {
                 source_ref: g_source
             }),
         );
-        let d_hash = *d.last().unwrap();
-        let d_ref = put(
+        let mut d_ref = put(
             "d-prefix",
-            json!(NativePrefix {
-                version: 1,
-                genesis_height: 0,
-                hashes: d,
-                source_ref: d_source
+            json!(DerivedPrefix {
+                reader,
+                previous: None,
+                genesis: Some(self.public.genesis.clone()),
+                rows: vec![]
             }),
         );
+        let count = rows.len();
+        for (index, row) in rows.into_iter().enumerate() {
+            let last = index + 1 == count;
+            let mut previous = d_ref;
+            if last && matches!(facts.d_prefix_fault, Some(PrefixFault::MissingPrevious)) {
+                previous.path.push_str(".unavailable");
+            }
+            let reader = if last && matches!(facts.d_prefix_fault, Some(PrefixFault::WrongReader)) {
+                ReaderId::DA
+            } else {
+                reader
+            };
+            d_ref = put(
+                "d-prefix",
+                json!(DerivedPrefix {
+                    reader,
+                    previous: Some(previous),
+                    genesis: None,
+                    rows: vec![row]
+                }),
+            );
+        }
+        if matches!(facts.d_prefix_fault, Some(PrefixFault::SubstituteG)) {
+            d_ref = g_ref.clone();
+        }
         let status = put(
             "service",
             json!({"verified_at":tick, "service":"fixture-ready"}),
@@ -514,17 +588,17 @@ impl<'a> Fixture<'a> {
             missing: vec![],
         };
         let delivery = DeliveryView {
-            reader: [ReaderId::Signer0, ReaderId::Signer1, ReaderId::Signer2][signer],
+            reader,
             verified_l1: Some(l1_tip),
             d: Some(ChainTip {
                 height: facts.d,
                 native_hash: d_hash,
                 prefix_ref: d_ref,
                 origin: L1BlockRef {
-                    height: 4,
-                    hash: Hash32::new([4; 32]),
+                    height: d_origin,
+                    hash: Hash32::new([d_origin as u8; 32]),
                 },
-                post_state_root: Hash32::new([99; 32]),
+                post_state_root: d_root,
             }),
             inbox_cursor: Some(1),
             cursor_written_at: None,
@@ -733,6 +807,22 @@ fn rs04_p1_publisher_delayed_signer_and_restart_reconcile() {
         },
     ));
     assert!(f.port.state.requests.active().is_none());
+    assert_eq!(
+        f.port
+            .state
+            .applied_floor
+            .as_ref()
+            .map(|position| position.key_us),
+        Some(78 * SEC)
+    );
+
+    // The late old HALT from S2 cannot veto eligible Force in the new branch.
+    f.port.host.force_ready = [true, true, false];
+    no_submit(&f.observe(2, 78_010_000, 6, 65_500_000, late));
+    assert!(matches!(
+        f.port.state.requests.active().unwrap().payload.intent,
+        ControlIntent::Force(_)
+    ));
 }
 
 #[test]
@@ -1085,4 +1175,40 @@ fn rs04_shared_slot_force_recovery_and_public_noop() {
         f.port.state.requests.history[&id].stage,
         Stage::Noop(replay)
     );
+}
+
+#[test]
+fn rs04_reader_bound_derived_prefix_required() {
+    let public = PublicInputs::fixture().unwrap();
+    for (name, fault) in [
+        ("rs03-d-valid", None),
+        (
+            "rs03-d-missing-previous",
+            Some(PrefixFault::MissingPrevious),
+        ),
+        ("rs03-d-wrong-reader", Some(PrefixFault::WrongReader)),
+        ("rs03-d-g-substitution", Some(PrefixFault::SubstituteG)),
+    ] {
+        let mut f = Fixture::new(&public, name, 28);
+        let facts = Facts {
+            d_prefix_fault: fault,
+            ..Facts::halted(64)
+        };
+        for (q, theta) in [(1, 63_000_000), (2, 63_250_000), (3, 63_500_000)] {
+            no_submit(&f.observe(0, theta + 1_000, q, theta, facts));
+        }
+        let decision = f.decision(0, 63_501_000);
+        if fault.is_none() {
+            assert_eq!(decision["reason"]["kind"], "HALTED_D_ADVANCED");
+            assert_eq!(decision["intent"]["target_height"], 68);
+            assert!(matches!(
+                f.port.state.requests.active().unwrap().stage,
+                Stage::Proposed
+            ));
+        } else {
+            assert_eq!(decision["wait"], "VERIFIED_PREFIX_INCOMPLETE");
+            assert!(decision["reason"].is_null());
+            assert!(f.port.state.requests.active().is_none());
+        }
+    }
 }

@@ -656,6 +656,7 @@ impl Decision {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ForceAssessment {
     pub decision: Decision,
+    pub replay_pc: Option<ReplayPosition>,
     pub budget: SubmissionBudget,
     pub on_chain_request: u64,
     pub on_chain_seq: u64,
@@ -1119,6 +1120,7 @@ impl State {
         }
         Some(ForceAssessment {
             decision,
+            replay_pc: view.observation.replay_pc.clone(),
             budget,
             on_chain_request: view.on_chain_request,
             on_chain_seq: view.on_chain_seq,

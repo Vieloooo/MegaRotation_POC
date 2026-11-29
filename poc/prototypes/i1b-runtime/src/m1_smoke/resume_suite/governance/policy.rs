@@ -29,6 +29,12 @@ use crate::{
     },
 };
 
+#[path = "prefix.rs"]
+pub(crate) mod prefix;
+
+#[cfg(test)]
+pub(crate) use prefix::DerivedPrefix;
+
 const SECOND: u64 = 1_000_000;
 const PROBE_FRESH_US: u64 = 2_300_000;
 const ANNOUNCEMENT_US: u64 = 10 * SECOND;
@@ -235,6 +241,14 @@ pub(crate) struct Decision<'a> {
 }
 
 impl SignerState {
+    pub(crate) fn replay_pc(&self) -> Option<&ReplayPosition> {
+        let observation = self.observation.as_ref()?;
+        (observation.delivered_event.outcome == TraceOutcome::Committed
+            && observation.missing.is_empty())
+        .then_some(observation.replay_pc.as_ref())
+        .flatten()
+    }
+
     pub(crate) fn observe(
         &mut self,
         cfg: &Config<'_>,
@@ -381,17 +395,24 @@ impl SignerState {
         self.g_height = None;
         self.halted = false;
         if let (Some(tail), Some(_tip), Some(l1), Some(view)) = (tail, tip, l1, view)
+            && observation.delivered_event.outcome == TraceOutcome::Committed
+            && observation.missing.is_empty()
             && let Some(d_head) = view.d.as_ref()
-            && d_head.origin.height <= l1.block.height
             && observation.d_head_ref.sha256 == d_head.prefix_ref.sha256
             && let Some(g) = native_prefix(cfg, bytes, &observation.g_head_ref)
-            && let Some(d) = native_prefix(cfg, bytes, &d_head.prefix_ref)
             && let Some((g_height, _)) = g.head(cfg)
-            && d.head(cfg) == Some((d_head.height, d_head.native_hash))
+            && let Some(d) = prefix::verified_hashes(cfg.public, *reader, l1, d_head, bytes)
         {
             self.g_height = Some(g_height);
             self.halted = tail.halted_at.is_some();
-            self.reason = recovery_reason(&g, g_height, &d, d_head.height, tail.halted_at);
+            self.reason = recovery_reason(
+                &g,
+                g_height,
+                &d,
+                d_head.height,
+                &d_head.prefix_ref,
+                tail.halted_at,
+            );
         }
         self.observation = Some(observation);
         Ok(())
@@ -695,14 +716,15 @@ fn native_prefix(
 fn recovery_reason(
     g: &NativePrefix,
     g_height: u64,
-    d: &NativePrefix,
+    d: &[Hash32],
     d_height: u64,
+    d_source: &FileRef,
     halted_at: Option<ReplayPosition>,
 ) -> Option<RecoveryReason> {
     if let Some((index, (&g_hash, &d_hash))) = g
         .hashes
         .iter()
-        .zip(&d.hashes)
+        .zip(d)
         .enumerate()
         .find(|(_, (a, b))| a != b)
     {
@@ -712,7 +734,7 @@ fn recovery_reason(
             g_hash,
             d_hash,
             g_source: g.source_ref.clone(),
-            d_source: d.source_ref.clone(),
+            d_source: d_source.clone(),
         });
     }
     (d_height > g_height).then_some(RecoveryReason::HaltedDAdvanced {
@@ -720,7 +742,7 @@ fn recovery_reason(
         frozen_height: g_height,
         d_height,
         g_source: g.source_ref.clone(),
-        d_source: d.source_ref.clone(),
+        d_source: d_source.clone(),
     })
 }
 
