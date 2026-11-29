@@ -55,10 +55,13 @@ def run():
             signer_root.mkdir()
             signer = port.GovernancePort.fixture(
                 signer_root, config_ref=self.bundle_config["configRef"],
-                authority=self.authority, caller_key=b"\x01" * 32, chain_id=self.config["chain_id"],
+                authority=self.authority, caller_key=m4.m3.baseline.FIXTURE_KEYS["caller"],
+                chain_id=self.config["chain_id"],
             )
             request = original["request"]
-            assert codec.hx(signer.request_digest(request)) == original["digest"]
+            expect(signer.caller == self.caller == original["caller"], "fixture caller differs from prior actual deployment")
+            digest = codec.hx(signer.request_digest(request))
+            expect(digest == original["digest"], f"prepared domain differs: {digest} vs {original['digest']}")
             good = signer.sign_request(0, request)
             other = signer.sign_request(1, {**request, "control_seq": request["control_seq"] + 1})
             assert good["digest"] == original["digest"] and other["digest"] != good["digest"]

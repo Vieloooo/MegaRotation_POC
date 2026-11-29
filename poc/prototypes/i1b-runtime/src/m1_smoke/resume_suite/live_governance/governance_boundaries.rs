@@ -1,6 +1,7 @@
 //! Restricted fixtures that drive the production Committee with named events.
 
 use super::*;
+use crate::m1_smoke::resume_suite::api::L1EnqueueReceipt;
 
 const T: u64 = 63_511_000;
 
