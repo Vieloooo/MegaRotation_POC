@@ -111,7 +111,10 @@ def validate_schedule(scenario, profile):
         0 < freeze["height"] <= profile["limits"]["dep_through_height"]
     ):
         raise InputError("freeze height outside DEP bounds")
-    if freeze["kind"] == "none" and end["stop"] != "at_hard_end":
+    if end["stop"] == "both_d_verify_next_regular":
+        if freeze["kind"] != "none" or profile["sequence_window_blocks"] != 28:
+            raise InputError("next regular stop requires N28 and freeze=none")
+    elif freeze["kind"] == "none" and end["stop"] != "at_hard_end":
         raise InputError("prefix stop requires a freeze")
 
     previous = -1

@@ -8,6 +8,37 @@ from force_tools import runner as force
 from schedule import END_US, FREEZE_US, SCHEDULE, SEEDS, espresso, long_schedule, numbered, service, tick
 
 HERE = Path(__file__).resolve().parent
+NEXT_REGULAR_SUCCESS_CASES = {
+    "E2",
+    "E2-freeze-theta",
+    "E3b",
+    "E3b-reconcile",
+    "P1",
+    "P1-path-late",
+    "B1",
+    "B1-certifier-b32",
+    "E2-E-first",
+    "E2-B-first",
+    "E2-late-control",
+    "B1-late-control",
+    "B1-recovery-b60",
+    "B1-recovery-b61",
+    "B1-cut-reader-delay",
+    "B1-l1-reader-delay",
+    "B1-espresso-reader-delay",
+    "E2-one-offline",
+    "lost-governance-reply",
+    "lost-batch-reply",
+    "E2-l1_mining-wait",
+    "E2-l1_finality-wait",
+    "E2-fourth-enter",
+    "E2-first-slot-miss",
+    "B1-x05-before-cut",
+    "B1-x05-after-apply",
+    "B1-x05-after-first-batch",
+    "B1-t14-fill-wait",
+    "B1-t14-first-child-wait",
+}
 STATE_MACHINE_CASES = ("E2-t11-late-expired", "E2-t11-expire-equality")
 POSITIONED_END_TO_END = (
     "B1-x05-before-cut", "B1-x05-after-apply", "B1-x05-after-first-batch",
@@ -57,7 +88,11 @@ def generate():
             "schedule_id": schedule, "profile": {"path": profile_path, "sha256": force.digest(output[profile_path])},
             "seeds": SEEDS, "fault_batches": numbered(sorted(batches, key=lambda b: (
                 b["trigger"].get("tick_us", b["trigger"].get("armed_tick_us"))))),
-            "end": {"freeze": freeze, "stop": "at_hard_end", "hard_end_us": stop},
+            "end": {
+                "freeze": freeze,
+                "stop": "both_d_verify_next_regular" if name in NEXT_REGULAR_SUCCESS_CASES else "at_hard_end",
+                "hard_end_us": stop,
+            },
         })
         layer = "component" if name in STATE_MACHINE_CASES else "end_to_end"
         catalog[name] = {"scenario": path, "input_status": "PREPARED", "execution": "NOT_RUN",

@@ -48,7 +48,7 @@
     "freeze": {
       "kind": "none"
     },
-    "stop": "at_hard_end",
+    "stop": "both_d_verify_next_regular",
     "hard_end_us": 160000000
   }
 }
