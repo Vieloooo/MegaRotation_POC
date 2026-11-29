@@ -25,10 +25,12 @@ use crate::m1_smoke::{
 use batch_services::{
     ServiceConfig,
     accepted_view::{CurrentCursor, ReadError, VerifiedDaObject},
+    batcher::JobTerminal,
     crypto::{SigningKey, hex},
     transaction::LegacyTerms,
 };
 use l1_adapter::Config;
+use live::old_batch_drain::OldBatchDrain;
 use live::{BatcherBoundary, BatcherBoundaryPhase, BatcherBoundaryTarget};
 use poc_core::fixture::ValidatedDepFixture;
 use poc_derivation::{Derivation, DerivationConfig, VerifiedInputs};
@@ -425,6 +427,14 @@ struct BatchPort {
     outbox: Option<PreparedBatch>,
     enqueue: Option<L1EnqueueReceipt>,
     boundary: Option<BatchBoundaryGate>,
+    old_batch_drain: Option<OldBatchDrain>,
+    pending_terminal: Option<PendingBatchTerminal>,
+}
+
+struct PendingBatchTerminal {
+    at: Delivery,
+    terminal: JobTerminal,
+    tx: Option<Hash32>,
 }
 
 struct BatchBoundaryGate {
@@ -496,6 +506,8 @@ impl BatchPort {
             outbox: None,
             enqueue: None,
             boundary: None,
+            old_batch_drain: None,
+            pending_terminal: None,
         })
     }
 
@@ -749,6 +761,9 @@ impl BatchPort {
                 "same batch obtained another queue sequence",
             )?;
         }
+        if let Some(drain) = &mut self.old_batch_drain {
+            drain.note_enqueue(receipt);
+        }
         self.enqueue = Some(receipt.clone());
         Ok(())
     }
@@ -761,19 +776,40 @@ impl BatchPort {
         if self.held_boundary().is_some() {
             return Ok(None);
         }
-        match self.delivery.reconcile(at.event_id, &self.batcher.prefix) {
-            Ok(Some(terminal)) => {
-                let reference = store.record("batch-terminal", &json!({
-                    "delivery":at,"terminal":terminal,"tx_hash":self.outbox.as_ref().map(|outbox| outbox.tx_hash),
-                }))?;
-                self.outbox = None;
-                self.enqueue = None;
-                self.terms = None;
-                Ok(Some(DownstreamOutput::Evidence(reference)))
+        if self.pending_terminal.is_none() {
+            match self.delivery.reconcile(at.event_id, &self.batcher.prefix) {
+                Ok(Some(terminal)) => {
+                    self.pending_terminal = Some(PendingBatchTerminal {
+                        at,
+                        terminal,
+                        tx: self.outbox.as_ref().map(|outbox| outbox.tx_hash),
+                    })
+                }
+                Ok(None) | Err(ReadError::Wait(_)) => return Ok(None),
+                Err(error) => return Err(error.into()),
             }
-            Ok(None) | Err(ReadError::Wait(_)) => Ok(None),
-            Err(error) => Err(error.into()),
         }
+        let pending = self
+            .pending_terminal
+            .as_ref()
+            .expect("observed Batcher terminal");
+        let reference = store.record(
+            "batch-terminal",
+            &json!({
+                "delivery":pending.at,"terminal":pending.terminal,"tx_hash":pending.tx,
+            }),
+        )?;
+        let pending = self
+            .pending_terminal
+            .take()
+            .expect("archived Batcher terminal");
+        if let Some(drain) = &mut self.old_batch_drain {
+            drain.note_terminal(pending.tx, pending.terminal, reference.clone());
+        }
+        self.outbox = None;
+        self.enqueue = None;
+        self.terms = None;
+        Ok(Some(DownstreamOutput::Evidence(reference)))
     }
 
     fn poll(
@@ -814,6 +850,26 @@ impl BatchPort {
                 .last()
                 .is_some_and(|block| block.height() == cursor.as_of())
         });
+        let old_selected = if let Some(drain) = &self.old_batch_drain {
+            match drain.can_prepare(
+                batch_cursor,
+                &sources[&self.batcher_g],
+                &sources[&self.certifier_g],
+                self.outbox.as_ref(),
+            )? {
+                Ok(selected) => selected,
+                Err(reason) => {
+                    return Ok(vec![DownstreamOutput::Wait(Wait {
+                        reader: self.batcher_g,
+                        next_gfr_position: None,
+                        l1_position: Some(batch_cursor.written_at()),
+                        missing: vec![reason.into()],
+                    })]);
+                }
+            }
+        } else {
+            false
+        };
         let Some(terms) = self.delivery.reserved_terms().or(self.terms) else {
             return Ok(output);
         };
@@ -835,6 +891,15 @@ impl BatchPort {
                 output.push(DownstreamOutput::Evidence(hit.evidence_ref));
             }
             Ok(BatchPreparation::Progress(Some(batch))) => {
+                if old_selected
+                    && let Some(reference) = self
+                        .old_batch_drain
+                        .as_mut()
+                        .expect("authorized old batch")
+                        .note_prepared(at, &batch, &sources[&self.batcher_g], store)?
+                {
+                    output.push(DownstreamOutput::Evidence(reference));
+                }
                 if batch.prev_written_at != batch_cursor.written_at() {
                     self.outbox = Some(batch);
                     output.push(DownstreamOutput::Evidence(store.record(

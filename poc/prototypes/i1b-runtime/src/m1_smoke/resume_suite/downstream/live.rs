@@ -30,6 +30,8 @@ use std::{
 
 #[path = "capability.rs"]
 pub mod capability;
+#[path = "old_batch_drain.rs"]
+pub mod old_batch_drain;
 
 /// The actual source and ancestry for the ResultKey in a committed Append effect.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -710,9 +712,20 @@ impl LiveDelivery {
             request.reader,
             DerivationInput::DaBody {
                 commitment: request.commitment,
-                body_ref,
+                body_ref: body_ref.clone(),
             },
         )?;
+        if let Some(drain) = self
+            .port
+            .batch
+            .as_mut()
+            .and_then(|batch| batch.old_batch_drain.as_mut())
+            && self.port.readers[&request.reader]
+                .verified_da_ref(request.commitment)
+                .is_some_and(|installed| installed.sha256 == body_ref.sha256)
+        {
+            drain.note_da(request, body_ref, binding.clone());
+        }
         outputs.insert(0, DownstreamOutput::Evidence(binding));
         Ok(outputs)
     }
@@ -910,6 +923,15 @@ impl LiveDelivery {
         at: Delivery,
         evidence: Capabilities,
     ) -> PortResult<DeliveryView> {
+        check(
+            evidence.pending_advance_bound.is_none()
+                || self
+                    .port
+                    .batch
+                    .as_ref()
+                    .is_none_or(|batch| batch.old_batch_drain.is_none()),
+            "scoped old batch bounds require named capability delivery",
+        )?;
         self.port.observe_capabilities(at, evidence)
     }
 

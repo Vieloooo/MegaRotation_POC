@@ -1,5 +1,6 @@
 //! Per-signer delivery of downstream recovery observations.
 
+use super::old_batch_drain::DrainClosure;
 use super::{
     Capabilities, Delivery, DeliveryView, FileRef, GChange, GCommit, LiveDelivery, PortResult,
     ReadError, ReaderId, ReplayEffect, ReplayRecord, Tail, check, json, problem, validate_delivery,
@@ -67,6 +68,7 @@ pub struct CapabilitySample {
     batcher: Option<FileRef>,
     certifier: Option<FileRef>,
     da: Option<FileRef>,
+    drain: Option<DrainClosure>,
     missing: Vec<String>,
 }
 
@@ -180,6 +182,7 @@ impl LiveDelivery {
             batcher: None,
             certifier: None,
             da: None,
+            drain: None,
             missing: Vec::new(),
         };
         self.collect_capability(at, &driver, &mut sample)?;
@@ -213,6 +216,13 @@ impl LiveDelivery {
             return Ok(());
         }
         let batch = self.port.batch.as_mut().expect("live batching");
+        if let Some(drain) = &batch.old_batch_drain {
+            out.work = Some(self.store.record(
+                "old-batch-drain-pending",
+                &json!({"delivery":at,
+                "arm_ref":drain.arm_ref(),"prefix":driver.l1_prefix,"reason":drain.phase()}),
+            )?);
+        }
         if batch.held_boundary().is_some() {
             out.missing.push("batcher_boundary_held_for_restart".into());
             return Ok(());
@@ -316,7 +326,9 @@ impl LiveDelivery {
         // A recipient of the capability never inherits host-specific file digests.
         let batcher_probe = &probe["batcher"];
         let diagnostics = &observation.batcher_diagnostics;
-        let open_receipt_ref = self.store.record("live-service-host-open", &diagnostics.open_receipt)?;
+        let open_receipt_ref = self
+            .store
+            .record("live-service-host-open", &diagnostics.open_receipt)?;
         self.store.record("live-service-probe-diagnostics", &json!({
             "delivery":at,"prefix":driver.l1_prefix,
             "canonical_probe_ref":out.batcher.as_ref().expect("recorded Batcher probe"),
@@ -346,7 +358,50 @@ impl LiveDelivery {
                 )
             })
             .transpose()?;
-        if let Some(Ok(upper)) = &facts {
+        let mut drain_evidence = None;
+        if let Some(drain) = &batch.old_batch_drain {
+            let status = drain.phase();
+            match drain.closure(
+                at,
+                &self.store,
+                &batch.batcher,
+                &batch.certifier,
+                batcher,
+                certifier,
+            )? {
+                Some(closure) => match batch
+                    .delivery
+                    .retrieve_da(at.event_id, closure.accepted.commitment())
+                {
+                    Ok(object) => {
+                        let attested = closure.accepted.load_payload(Some(object.payload()))?;
+                        check(
+                            attested.da_object().receipt() == object.receipt(),
+                            "old batch drain actual DA differs from the accepted attestation",
+                        )?;
+                        let body_ref =
+                            self.store
+                                .record_bytes("live-da-body", "bin", object.payload())?;
+                        drain_evidence = Some(
+                            json!({"arm_ref":drain.arm_ref(),"closure_ref":closure.evidence,"da_body_ref":body_ref}),
+                        );
+                        out.drain = Some(closure);
+                    }
+                    Err(ReadError::Wait(_)) => {
+                        out.missing.push("old_batch_drain_actual_da_missing".into())
+                    }
+                    Err(error) => return Err(error.into()),
+                },
+                None => out.missing.push(status.into()),
+            }
+            if drain_evidence.is_none() {
+                drain_evidence =
+                    Some(json!({"arm_ref":drain.arm_ref(),"reason":out.missing.last()}));
+            }
+        }
+        if let Some(Ok(upper)) = &facts
+            && (batch.old_batch_drain.is_none() || out.drain.is_some())
+        {
             let queue = queue.as_ref().expect("proved queue");
             out.upper = Some(*upper);
             out.horizon = Some(queue.through_block);
@@ -354,11 +409,15 @@ impl LiveDelivery {
         if let Some(Err(reason)) = facts {
             out.missing.push(reason);
         }
-        out.work=Some(self.store.record("live-pending-bound",&json!({
+        let mut work = json!({
             "delivery":at,"prefix":driver.l1_prefix,"named_cursor":batcher,"named_accepted":accepted,
             "durable_batch_state":pending,"driver_queue_ref":driver.queue_ref,
             "through_block":out.horizon,"pending_advance_bound":out.upper,"g":self.capability_state.g,
-        }))?);
+        });
+        if let Some(drain) = drain_evidence {
+            work["old_batch_drain"] = drain;
+        }
+        out.work = Some(self.store.record("live-pending-bound", &work)?);
         Ok(())
     }
 
@@ -525,12 +584,43 @@ impl LiveDelivery {
                 "stale_or_undelivered_capability_prefix".into(),
             )]);
         }
+        let mut missing = sample.missing.clone();
+        let mut work = sample.work.clone();
+        let (mut upper, mut horizon) = (sample.upper, sample.horizon);
+        if let Some(drain) = &sample.drain
+            && upper.is_some()
+        {
+            let own =
+                self.port.readers[&reader].old_batch_drain_inputs(&drain.block, &drain.accepted);
+            let named = self
+                .port
+                .batch
+                .as_ref()
+                .and_then(|batch| batch.old_batch_drain.as_ref())
+                .and_then(|scope| scope.named_da(reader, drain.accepted.position()));
+            if let (Some((source_ref, installed)), Some((da_ref, da_delivery_ref))) = (own, named)
+                && installed.sha256 == da_ref.sha256
+                && super::material(self.port.inputs[&reader].as_ref(), source_ref)?
+                && super::material(self.port.inputs[&reader].as_ref(), da_ref)?
+            {
+                let bytes = self.port.inputs[&reader].read(da_ref)?;
+                drain.accepted.load_payload(Some(&bytes))?;
+                work = Some(self.store.record("old-batch-drain-reader", &json!({"delivery":at,"reader":reader,
+                    "scope_ref":drain.evidence,"pending_bound_ref":sample.work,"l1_source_ref":source_ref,
+                    "da_body_ref":da_ref,"da_delivery_ref":da_delivery_ref,
+                    "position":drain.accepted.position(),"prefix":l1.block}))?);
+            } else {
+                missing.push("old_batch_drain_named_receipt_or_da_missing".into());
+                upper = None;
+                horizon = None;
+            }
+        }
         let evidence = Capabilities {
             reader,
             l1_prefix: l1.block.clone(),
-            pending_advance_bound: sample.upper,
-            pending_bound_through_block: sample.horizon,
-            pending_jobs_ref: sample.work.clone(),
+            pending_advance_bound: upper,
+            pending_bound_through_block: horizon,
+            pending_jobs_ref: work,
             l1_write_ready_ref: sample.write.clone(),
             batcher_ready_ref: sample.batcher.clone(),
             certifier_ready_ref: sample.certifier.clone(),
@@ -540,13 +630,12 @@ impl LiveDelivery {
             "live-capability-delivery",
             &json!({
                 "delivery":at,"reader":reader,"named_l1":l1,"sample_ref":sample.evidence_ref,
-                "evidence":evidence,"missing":sample.missing,
+                "evidence":evidence,"missing":missing,
             }),
         )?;
-        let view = self.observe_capabilities(at, evidence)?;
+        let view = self.port.observe_capabilities(at, evidence)?;
         let mut outputs = vec![DownstreamOutput::Evidence(reference)];
-        if !sample.missing.is_empty() || !view.missing.is_empty() {
-            let mut missing = sample.missing.clone();
+        if !missing.is_empty() || !view.missing.is_empty() {
             missing.extend(view.missing.clone());
             outputs.push(DownstreamOutput::Wait(super::Wait {
                 reader,

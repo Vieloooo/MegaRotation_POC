@@ -45,3 +45,34 @@ let continued = live.resume_batcher_boundary(continue_at)?;
 - 在真实 b30 和 b31 两臂，双 D 读到完整截止前缀并执行普通 h2，观察段为零 RESUME、零 Force。b31 是窗口等号。b32 可以成功接纳迟批，双 D 保留此前按 b31 确定的仅存款 h2；从同一运行验证公开分歧和服务证据，随后恰好一次自动 RESUME、零 Force，以及合法换后缀和下一会话完成 h81。
 - 恢复首批对照用 h70/b33 切面。实际 b60 和 b61 的 h71–h72 从同一父块执行；b61 是等号。b62 保留 b61 末已派生的 h71，仅在完整独立证据中判断新的分歧。已接纳而缺 DA 的读者在实际位置等待，不把它归为无批迟到。
 - 旧六次退出、原交易及窗口对照由 RS03 `x02-fixture/sealed-history.json` 统一索引，独立复核见 `independent-verifier/x02/`。原 X05 与 T11 的资料和命令继续使用各自交接。
+
+## 同候选实跑
+
+工作树 `/home/jy/.codex/worktrees/91e2/megaroation_poc`，分支 `codex/resume-rs03`。
+实测候选 `2e159c6789a96dceb121fc017e323c2fd80d85d6`，夹具二进制 SHA-256
+`51ac3f4662b624a3f808f61c467857d6e4198b8e57363e226014255606b98a1c`。
+RS03 产物目录的 `x02-fixture/fixture/README.md` 记录锁内构建、单 Anvil 串行运行和复核命令。
+开发夹具首轮 Rust 借用编译失败保存在 `x02-fixture/build-2e159c6-r1/build.log`。
+修复只在产物夹具，三个成功运行都使用 r2。
+
+三条链分别从独立初态启动，每臂六次真实 Batcher 退出和同目录重开。原 h2 交易为
+`0x1104bc7ae9987a04f1cfcc3cf0c8cc636c2fdca6c80bd1a29bd0c6f0b8208efc`，nonce 2。
+各臂均有恰好一条该交易的成功接纳日志。
+
+| 原始 Inbox 位置 | 父窗口判定 | 双 D 的 h2 |
+| --- | --- | --- |
+| `(30,0,0)` | 截止前 | 普通转账，origin b3，原生哈希 `415f7ed4bfcb7497d66bc45250e7cd36aa8eb0c5c7615b551df3bedf67886b6f` |
+| `(31,0,0)` | 截止等号 | 普通转账，同一 origin 和哈希 |
+| `(32,0,0)` | 晚一块 | 保留 b31 已确定的仅存款块，origin b4，原生哈希 `ee6873c9c57960f89561a903e78689d3b16eb38b08b670ebf367a9e75aa1abb0` |
+
+每臂的 `composition-events.json` 绑定退出、重开、具名后续读取和 terminal。
+DA 正文落盘边界保留 `Built` journal、完整已同步正文、缺失的签名收据，以及实际读取 WAIT。
+原 Submit 的 RPC 在场。独立调用返回的缓存 Ready 缺原始 RPC，未命中。
+各臂真实收录时旧子进程仍活着，随后在同一虚拟时刻的 wave 6 退出。
+出块后 1.5 秒重开并继续，才投递该 Batcher 的具名原始收据并本地记账。
+
+三份 `independent-verifier/x02/independent-live-2e159c6-b{30,31,32}.json` 独立复算
+原始交易、RPC、接纳和 D 执行，也逐阶段核对原始 journal 的 SHA-256、Keccak 和 PID。
+这些结果覆盖预设 G 输入下的组件 h2 与停启。DA 边界是完整正文落盘与签名收据发布之间；
+物理写入半个文件、DA 自身进程退出属于其他运行边界。原生 B1 的调度、h2–h3 及时整批、
+自动授权和 h81 终点，应使用上节的正式判定点。
