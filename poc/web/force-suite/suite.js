@@ -198,6 +198,11 @@ byId("open-trace").addEventListener("change",async ev=>{
   }catch(error){if(token===generation)status.textContent="导入失败 · "+error.message;}
   ev.target.value="";
 });
+function decodeBase64(encoded) {
+  const binary=atob(encoded), result=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++)result[i]=binary.charCodeAt(i);
+  return result;
+}
 async function openSuite() {
   const token=++generation;
   const activeCase=new URLSearchParams(location.search).get("case") || document.querySelector("#suite-nav a[data-case]")?.dataset.case;
@@ -210,8 +215,22 @@ async function openSuite() {
   document.querySelectorAll("#suite-nav [aria-current]").forEach(el=>el.removeAttribute("aria-current"));
   navLink.setAttribute("aria-current","page");
   const encoded=byId("data-"+activeCase).textContent;
-  const raw=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
-  const obj=await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))).json();
+  performance.mark("suite-decode-start");
+  const raw=Uint8Array.fromBase64 ? Uint8Array.fromBase64(encoded) : decodeBase64(encoded);
+  performance.mark("suite-inflate-start");
+  // Feed the inflater from small in-memory views. Large browser Blobs may
+  // spill to a backing file, delaying offline navigation under memory pressure.
+  let cursor=0;
+  const input=new ReadableStream({
+    pull(controller){
+      if(cursor===raw.length){controller.close();return;}
+      const chunk=raw.subarray(cursor,cursor+65536);
+      cursor+=chunk.length;
+      controller.enqueue(chunk);
+    }
+  });
+  const obj=await new Response(input.pipeThrough(new DecompressionStream("gzip"))).json();
+  performance.mark("suite-inflated");
   if(token!==generation)return;
   if(obj.pair){pairView(obj);return;}
   let offset=0;
@@ -221,7 +240,7 @@ async function openSuite() {
     return {seq:String(r.seq),event_id:String(r.event_id),source:r.source,source_seq:String(r.source_seq),produced_us:String(r.produced_us),delivered_us:String(r.delivered_us),recipient:r.recipient,kind:r.kind,outcome:r.outcome,
       raw:line,lineSha256,rawRef:r.raw_ref,filterIds:{...(/^worker-([0-9]+)$/.test(r.recipient)?{pid:r.recipient.slice(7)}:{}),...obj.suite.tags[r.seq]},fixtureIds:{},file:{artifact:obj.suite.trace,sha256:obj.suite.digest,locator:"bytes:"+start+":"+offset}};
   });
-  delete obj.tape;mountReplay(obj);
+  delete obj.tape;performance.mark("suite-mount-start");mountReplay(obj);performance.mark("suite-mounted");
   // Put key recorded evidence before the full trace; the trace and inspector
   // keep their existing controls and native sequence order.
 }
