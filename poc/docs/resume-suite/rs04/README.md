@@ -13,7 +13,9 @@
 
 ## Force 与 RESUME 共用请求槽
 
-冻结的 `GovernanceInput` 可报告公开控制占用情况。它缺少尚未广播的 Force 提案或未知 Force 的槽状态。最小复现为旧 Force reducer 已持久化 `PROPOSED`，同时两名 RS04 signer 读取尚无 Force 收据的相同 finalized 前缀。若集成直接启动两个互相独立的 reducer，RS04 看不到该槽。两类请求应由同一持久槽拥有者仲裁。旧版 Force 默认路径继续使用原 `Requests` 接口。RS04 采用同一通用请求状态机，本切片从 RESUME 作资格与签署驱动。
+新 profile 使用 `Committee` 的同一个 `Requests<ControlIntent>`。统一 Hub 把 Force 观察交给旧 reducer 的 `observe_for_shared_slot`，再通过 `Host::force_assessment` 调用 `assess_for_shared_slot`。被动入口只维护验证证据，没有签署或提交权限。RESUME 与 Force 都在同 tick 的实际交付处理结束后由 `Poll` 仲裁。已验证的恢复理由优先于新 Force。任一类型已有预留、已签、释放未知或 finalized 未应用时占同一持久槽。
+
+`Host::control_replay` 返回绑定准确位置的 `ControlReplay`。`applied` 区分 GFR 应用和已处理的 NOOP，两者均释放相应请求。接到已验证的新分支后同步维护 Force 被动观察者的 `advance_shared_branch_floor`。旧 Force 专项仍用其原入口。
 
 ## 复现
 

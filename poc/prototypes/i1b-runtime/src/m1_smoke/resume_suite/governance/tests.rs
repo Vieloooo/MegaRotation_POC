@@ -31,6 +31,8 @@ const SEC: u64 = 1_000_000;
 struct FixtureHost {
     root: PathBuf,
     visible: [BTreeSet<PathBuf>; 3],
+    force_ready: [bool; 3],
+    applies: bool,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -60,6 +62,8 @@ impl FixtureHost {
         Self {
             root: root.to_owned(),
             visible: Default::default(),
+            force_ready: [false; 3],
+            applies: true,
             stdin: child.stdin.take().unwrap(),
             stdout: BufReader::new(child.stdout.take().unwrap()),
             child,
@@ -109,6 +113,51 @@ impl Host for FixtureHost {
             .ok_or_else(|| problem(format!("Python Authority port: {row}")))
     }
 
+    fn force_assessment(
+        &self,
+        signer: u8,
+        tick: u64,
+        send_in_us: u64,
+    ) -> PortResult<Option<ForceAssessment>> {
+        use crate::m1_smoke::force_suite::governance::Decision;
+        let ready = self.force_ready[usize::from(signer)] && tick + send_in_us < 66 * SEC;
+        Ok(ready.then(|| ForceAssessment {
+            decision: Decision {
+                reason: "STALL_ELIGIBLE".into(),
+                observation: None,
+                budget_ref: None,
+                probe_reports: [None; 3],
+                history_ref: None,
+                begin_us: Some(58 * SEC),
+                progress_us: Some(58 * SEC),
+                tips: vec![],
+                target: RegionId::new(2),
+                candidate_mask: Some(4),
+                order: Some([2, 0, 1]),
+                recovery_budget: None,
+                intent: Some(ForceIntent {
+                    target_beta: 0,
+                    enabled_mask: 4,
+                    order: [2, 0, 1],
+                    signed_floor: 3,
+                }),
+            },
+            budget: SubmissionBudget {
+                as_of_tick_us: tick,
+                inclusion_min_s: 66,
+                inclusion_max_s: 68,
+                broadcast_by_us: 66 * SEC - 1,
+                valid_until_us: 66 * SEC,
+                commitment_ref: FileRef {
+                    path: "fixture-force-budget".into(),
+                    sha256: String::new(),
+                },
+            },
+            on_chain_request: 0,
+            on_chain_seq: 0,
+        }))
+    }
+
     fn nonce(&self) -> PortResult<Option<u64>> {
         Ok(Some(1))
     }
@@ -125,10 +174,11 @@ impl Host for FixtureHost {
         }))
     }
 
-    fn replay_position(&self, reference: &FileRef) -> PortResult<ReplayPosition> {
-        Ok(serde_json::from_slice(&fs::read(
-            self.root.join(&reference.path),
-        )?)?)
+    fn control_replay(&self, reference: &FileRef) -> PortResult<ControlReplay> {
+        Ok(ControlReplay {
+            position: serde_json::from_slice(&fs::read(self.root.join(&reference.path))?)?,
+            applied: self.applies,
+        })
     }
 }
 
@@ -253,6 +303,19 @@ impl<'a> Fixture<'a> {
     }
 
     fn observe(
+        &mut self,
+        signer: usize,
+        tick: u64,
+        q: u64,
+        theta: u64,
+        facts: Facts,
+    ) -> Vec<GovernanceOutput> {
+        let mut rows = self.install(signer, tick, q, theta, facts);
+        rows.extend(self.poll(tick));
+        rows
+    }
+
+    fn install(
         &mut self,
         signer: usize,
         tick: u64,
@@ -849,4 +912,177 @@ fn rs04_watermark_age_and_frozen_tip_boundaries() {
             .is_empty()
     );
     assert!(f.port.state.requests.active().is_none());
+}
+
+#[test]
+fn rs04_shared_slot_arbitrates_both_control_kinds() {
+    let public = PublicInputs::fixture().unwrap();
+    let mut f = Fixture::new(&public, "common-force-then-resume", 28);
+    f.port.host.force_ready = [false, false, true];
+    no_submit(&f.poll(62_990_000));
+    let reserved = f.port.state.requests.active().unwrap();
+    assert_eq!(reserved.stage, Stage::Proposed);
+    assert!(matches!(reserved.payload.intent, ControlIntent::Force(_)));
+    let force_id = reserved.payload.request_id;
+    let config = Config {
+        public: &public.config,
+        registry: &public.registry,
+        run_id: f.port.config.run_id,
+        config_hash: f.port.config.config_hash,
+        probe_origin_us: 0,
+        sequence_window_blocks: 28,
+    };
+    let domain = f.port.binding.domain;
+    let mut host = FixtureHost::start(&f.started, config.config_hash, &hex(&domain.authority));
+    host.force_ready = [false, false, true];
+    f.port = Committee::open(config, domain, host, &f.started).unwrap();
+    assert_eq!(
+        f.port.state.requests.active(),
+        f.port.state.requests.history.get(&force_id)
+    );
+    let facts = Facts::halted(64);
+    for (q, theta) in [(1, 63_000_000), (2, 63_250_000), (3, 63_500_000)] {
+        f.pair(q, theta, facts);
+    }
+    assert_eq!(f.decision(1, 63_511_000)["intent"]["target_height"], 68);
+    assert_eq!(f.port.state.requests.active, Some(force_id));
+    assert_eq!(f.port.state.requests.last_request_id, force_id);
+    f.port.host.force_ready = [false; 3];
+    no_submit(&f.poll(63_520_000));
+    assert!(matches!(&f.port.state.requests.history[&force_id].stage,
+        Stage::Abandoned(cause) if cause == "PROPOSER_GUARD_LOST"));
+    let selected = f.port.state.requests.active().unwrap().payload;
+    assert_eq!(selected.request_id, force_id + 1);
+    assert!(matches!(selected.intent, ControlIntent::Resume(_)));
+    f.port.host.force_ready = [true; 3];
+    f.check_release(63_520_000, 68);
+    assert!(matches!(
+        f.port.state.requests.active().unwrap().payload.intent,
+        ControlIntent::Resume(_)
+    ));
+
+    for resume_first in [false, true] {
+        let mut f = Fixture::new(
+            &public,
+            &format!("common-tick-resume-first-{resume_first}"),
+            28,
+        );
+        for (q, theta) in [(1, 63_000_000), (2, 63_250_000)] {
+            f.pair(q, theta, Facts { d: 1, ..facts });
+        }
+        if !resume_first {
+            f.port.host.force_ready = [true; 3];
+        }
+        // Both observations and the passive Force view belong to one tick.
+        for signer in 0..2 {
+            no_submit(&f.install(signer, 63_511_000, 3, 63_500_000, facts));
+        }
+        if resume_first {
+            f.port.host.force_ready = [true; 3];
+        }
+        assert!(f.port.state.requests.active().is_none());
+        no_submit(&f.poll(63_511_000));
+        assert_eq!(f.port.state.requests.history.len(), 1);
+        assert!(matches!(
+            f.port.state.requests.active().unwrap().payload.intent,
+            ControlIntent::Resume(_)
+        ));
+        f.check_release(63_511_000, 68);
+    }
+}
+
+#[test]
+fn rs04_shared_slot_force_recovery_and_public_noop() {
+    let public = PublicInputs::fixture().unwrap();
+    let mut f = Fixture::new(&public, "common-force-noop", 28);
+    f.port.host.force_ready = [true, true, false];
+    no_submit(&f.poll(63_000_000));
+    no_submit(&f.poll(63_010_000));
+    let released = f.poll(63_020_000);
+    let tx = released
+        .into_iter()
+        .find_map(|row| match row {
+            GovernanceOutput::Submit(tx) => Some(tx),
+            _ => None,
+        })
+        .unwrap();
+    let id = f.port.state.requests.active.unwrap();
+    let config = Config {
+        public: &public.config,
+        registry: &public.registry,
+        run_id: f.port.config.run_id,
+        config_hash: f.port.config.config_hash,
+        probe_origin_us: 0,
+        sequence_window_blocks: 28,
+    };
+    let domain = f.port.binding.domain;
+    let host = FixtureHost::start(&f.started, config.config_hash, &hex(&domain.authority));
+    f.port = Committee::open(config, domain, host, &f.started).unwrap();
+    let out = f.poll(63_120_000);
+    assert!(out.iter().any(|o| matches!(o, GovernanceOutput::Reconcile(same)
+        if same.tx_hash == tx.tx_hash && same.nonce == tx.nonce && same.raw_tx_ref == tx.raw_tx_ref)));
+    let block = L1BlockRef {
+        height: 33,
+        hash: Hash32::new([33; 32]),
+    };
+    let receipt_ref = f.port.host.publish(
+        0,
+        "force-receipt-fixture",
+        json!({"block":block,"tx_hash":tx.tx_hash}),
+    );
+    let at = f.at(67_500_000, 67_500_000);
+    no_submit(&f.call(
+        at,
+        GovernanceInput::Transaction(L1Transaction {
+            lane: L1Lane::Governance,
+            tx_hash: tx.tx_hash,
+            nonce: tx.nonce,
+            block,
+            timestamp_s: 66,
+            transaction_index: 0,
+            successful: true,
+            stage: L1Stage::Finalized,
+            receipt_ref,
+        }),
+    ));
+    assert!(matches!(
+        f.port.state.requests.active().unwrap().stage,
+        Stage::Finalized(_)
+    ));
+    let position = L1Position {
+        block: 33,
+        tx: 0,
+        log: 1,
+    };
+    let mut replay = ReplayPosition {
+        key_us: 76 * SEC,
+        kind: ReplayKind::Resume,
+        index: ReplayIndex::L1(position),
+    };
+    let wrong_ref = f.port.host.publish(0, "wrong-control-kind", &replay);
+    let at = f.at(76 * SEC, 76 * SEC);
+    no_submit(&f.call(
+        at,
+        GovernanceInput::ControlApplied {
+            position,
+            replay_ref: wrong_ref,
+        },
+    ));
+    assert_eq!(f.port.state.requests.active, Some(id));
+    replay.kind = ReplayKind::Force;
+    f.port.host.applies = false;
+    let replay_ref = f.port.host.publish(0, "force-noop-fixture", &replay);
+    let at = f.at(76 * SEC, 76 * SEC);
+    no_submit(&f.call(
+        at,
+        GovernanceInput::ControlApplied {
+            position,
+            replay_ref,
+        },
+    ));
+    assert!(f.port.state.requests.active().is_none());
+    assert_eq!(
+        f.port.state.requests.history[&id].stage,
+        Stage::Noop(replay)
+    );
 }

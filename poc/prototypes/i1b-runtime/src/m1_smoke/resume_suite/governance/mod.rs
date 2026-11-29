@@ -19,8 +19,11 @@ use sha2::{Digest, Sha256};
 
 use crate::m1_smoke::{
     checked,
-    force_suite::request::{
-        Inclusion, Intent as ForceIntent, Payload, PreparedTx, Requests, Signature, Stage,
+    force_suite::{
+        governance::ForceAssessment,
+        request::{
+            Inclusion, Intent as ForceIntent, Payload, PreparedTx, Requests, Signature, Stage,
+        },
     },
     problem,
     resume_suite::{
@@ -57,12 +60,70 @@ impl ControlIntent {
 
 pub(crate) type ControlRequest = Payload<ControlIntent>;
 
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct ControlReplay {
+    pub position: ReplayPosition,
+    pub applied: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ControlCheck<'a> {
+    Resume(Decision<'a>),
+    Force(Option<ForceAssessment>),
+}
+
+impl ControlCheck<'_> {
+    fn candidate(&self) -> (Option<ControlIntent>, u64, u64) {
+        match self {
+            Self::Resume(row) => (
+                row.intent.map(ControlIntent::Resume),
+                row.on_chain_request,
+                row.on_chain_seq,
+            ),
+            Self::Force(Some(row)) => (
+                row.decision.intent.map(ControlIntent::Force),
+                row.on_chain_request,
+                row.on_chain_seq,
+            ),
+            Self::Force(None) => (None, 0, 0),
+        }
+    }
+
+    fn supports(&self, request: ControlRequest) -> bool {
+        let (candidate, id, seq) = self.candidate();
+        candidate == Some(request.intent) && request.request_id > id && request.control_seq > seq
+    }
+
+    fn interval_us(&self) -> Option<[u64; 2]> {
+        const SECOND: u64 = 1_000_000;
+        match self {
+            Self::Resume(row) => row.solution.map(|s| [s.t_l_min_us, s.t_l_max_us]),
+            Self::Force(Some(row)) => Some([
+                row.budget.inclusion_min_s.checked_mul(SECOND)?,
+                row.budget.inclusion_max_s.checked_mul(SECOND)?,
+            ]),
+            Self::Force(None) => None,
+        }
+    }
+}
+
 /// The Hub binds each call to its recipient or to the existing L1 and GFR drivers.
 /// A signer cannot read evidence delivered only to another signer.
 pub(crate) trait Host {
     fn read_signer(&self, signer: u8, reference: &FileRef) -> PortResult<Vec<u8>>;
     /// Command/value protocol implemented by ports/governance.py.
     fn authority(&mut self, command: Value) -> PortResult<Value>;
+    /// Query the passive Force observer after applying this signer's released inputs.
+    /// It uses the same original Force eligibility rules, including send-time guards.
+    fn force_assessment(
+        &self,
+        _signer: u8,
+        _tick_us: u64,
+        _send_in_us: u64,
+    ) -> PortResult<Option<ForceAssessment>> {
+        Ok(None)
+    }
     /// Return the current driver-resolved nonce only when the governance lane is available.
     fn nonce(&self) -> PortResult<Option<u64>>;
     /// Resolve the driver's authenticated receipt. For RESUME this checks the paired
@@ -73,7 +134,7 @@ pub(crate) trait Host {
         request: ControlRequest,
     ) -> PortResult<Option<L1Position>>;
     /// Resolve a committed GFR receipt, including its actual replay key and control position.
-    fn replay_position(&self, reference: &FileRef) -> PortResult<ReplayPosition>;
+    fn control_replay(&self, reference: &FileRef) -> PortResult<ControlReplay>;
 }
 
 struct SignerBytes<'a, H>(&'a H, u8);
@@ -115,7 +176,7 @@ struct State {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct AppliedControl {
-    replay: ReplayPosition,
+    replay: ControlReplay,
     reference: FileRef,
     delivery: Delivery,
 }
@@ -383,11 +444,69 @@ impl<'a, H: Host> Committee<'a, H> {
         Ok(())
     }
 
+    fn check<'s>(
+        &self,
+        signer: &'s mut SignerState,
+        id: u8,
+        intent: ControlIntent,
+        now: u64,
+        send_in_us: u64,
+    ) -> PortResult<ControlCheck<'s>> {
+        Ok(match intent {
+            ControlIntent::Resume(_) => {
+                ControlCheck::Resume(signer.decide(&self.config, now, send_in_us))
+            }
+            ControlIntent::Force(_) => {
+                if signer.decide(&self.config, now, 0).reason.is_some() {
+                    ControlCheck::Force(None)
+                } else {
+                    ControlCheck::Force(self.host.force_assessment(id, now, send_in_us)?)
+                }
+            }
+        })
+    }
+
+    fn candidate(
+        &self,
+        signers: &mut [SignerState; 3],
+        now: u64,
+    ) -> PortResult<Option<(u8, ControlIntent, u64, u64)>> {
+        let mut id = 0;
+        let mut seq = 0;
+        let mut candidate = None;
+        let mut resume_reason = false;
+        for (index, signer) in signers.iter_mut().enumerate() {
+            let check = signer.decide(&self.config, now, SIGN_US + BROADCAST_US);
+            id = id.max(check.on_chain_request);
+            seq = seq.max(check.on_chain_seq);
+            resume_reason |= check.reason.is_some();
+            if let Some(intent) = check.intent {
+                candidate.get_or_insert((index as u8, ControlIntent::Resume(intent)));
+            }
+        }
+        // New Force proposals are arbitrated only on a Hub poll after all inputs
+        // for this tick have been installed. A verified RESUME reason takes priority.
+        if candidate.is_none() && !resume_reason {
+            for index in 0..3u8 {
+                if let Some(assessment) =
+                    self.host
+                        .force_assessment(index, now, SIGN_US + BROADCAST_US)?
+                {
+                    id = id.max(assessment.on_chain_request);
+                    seq = seq.max(assessment.on_chain_seq);
+                    if let Some(intent) = assessment.decision.intent {
+                        candidate.get_or_insert((index, ControlIntent::Force(intent)));
+                    }
+                }
+            }
+        }
+        Ok(candidate.map(|(proposer, intent)| (proposer, intent, id, seq)))
+    }
+
     fn advance(
         &mut self,
         state: &mut State,
         at: Delivery,
-        release_poll: bool,
         outputs: &mut Vec<GovernanceOutput>,
     ) -> PortResult<()> {
         let now = at.delivered_tick_us;
@@ -406,12 +525,17 @@ impl<'a, H: Host> Committee<'a, H> {
         }
         if let Some(proposal) = state.requests.active()
             && proposal.signatures.len() < 2
-            && let ControlIntent::Resume(intent) = proposal.payload.intent
         {
             let request = proposal.payload;
             let proposer = proposal.proposer;
-            let check = state.signers[usize::from(proposer)].decide(&self.config, now, 0);
-            if !supports(&check, request, intent) {
+            let check = self.check(
+                &mut state.signers[usize::from(proposer)],
+                proposer,
+                request.intent,
+                now,
+                0,
+            )?;
+            if !check.supports(request) {
                 let decision = json!(check);
                 abandon(state, "PROPOSER_GUARD_LOST")?;
                 self.record(
@@ -423,39 +547,20 @@ impl<'a, H: Host> Committee<'a, H> {
                 )?;
             }
         }
-        if state.requests.active().is_none() {
-            let candidates = state
-                .signers
-                .each_mut()
-                .map(|signer| signer.decide(&self.config, now, SIGN_US + BROADCAST_US));
-            if let Some((proposer, intent)) = candidates
-                .iter()
-                .enumerate()
-                .find_map(|(i, row)| row.intent.map(|intent| (i as u8, intent)))
-            {
-                let id = candidates
-                    .iter()
-                    .map(|row| row.on_chain_request)
-                    .max()
-                    .unwrap_or(0);
-                let seq = candidates
-                    .iter()
-                    .map(|row| row.on_chain_seq)
-                    .max()
-                    .unwrap_or(0);
-                if let Some(request) = state.requests.next(ControlIntent::Resume(intent), id, seq) {
-                    let result = self
-                        .host
-                        .authority(json!({"op":"digest","request":request}))?;
-                    let digest = Hash32::new(fixed(&result)?);
-                    state.requests.propose(request, digest, now, proposer);
-                    self.record(outputs, json!({
-                        "kind":"proposed","tick_us":now,"request":request,"digest":digest,"proposer":proposer
-                    }))?;
-                    if let Some(expiry) = now.checked_add(1_000_000) {
-                        outputs.push(GovernanceOutput::WakeAt(expiry));
-                    }
-                }
+        if state.requests.active().is_none()
+            && let Some((proposer, intent, id, seq)) = self.candidate(&mut state.signers, now)?
+            && let Some(request) = state.requests.next(intent, id, seq)
+        {
+            let result = self
+                .host
+                .authority(json!({"op":"digest","request":request}))?;
+            let digest = Hash32::new(fixed(&result)?);
+            state.requests.propose(request, digest, now, proposer);
+            self.record(outputs, json!({
+                "kind":"proposed","tick_us":now,"request":request,"digest":digest,"proposer":proposer
+            }))?;
+            if let Some(expiry) = now.checked_add(1_000_000) {
+                outputs.push(GovernanceOutput::WakeAt(expiry));
             }
         }
         let Some(proposal) = state.requests.active() else {
@@ -463,9 +568,6 @@ impl<'a, H: Host> Committee<'a, H> {
         };
         let request = proposal.payload;
         let digest = proposal.digest;
-        let ControlIntent::Resume(intent) = request.intent else {
-            return Ok(());
-        };
         if proposal.signatures.len() < 2 {
             let mut eligible = 0;
             for signer in 0..3 {
@@ -477,8 +579,14 @@ impl<'a, H: Host> Committee<'a, H> {
                     .contains_key(&(signer as u8));
                 let sign_at = state.sign_at[signer].unwrap_or(now.saturating_add(SIGN_US));
                 let remaining = sign_at.saturating_sub(now).saturating_add(BROADCAST_US);
-                let check = state.signers[signer].decide(&self.config, now, remaining);
-                if !supports(&check, request, intent) {
+                let check = self.check(
+                    &mut state.signers[signer],
+                    signer as u8,
+                    request.intent,
+                    now,
+                    remaining,
+                )?;
+                if !check.supports(request) {
                     state.sign_at[signer] = None;
                     continue;
                 }
@@ -531,18 +639,26 @@ impl<'a, H: Host> Committee<'a, H> {
             }
             return Ok(());
         };
-        if send_at > now || !release_poll {
+        if send_at > now {
             return Ok(());
         }
         let mut checks = Vec::new();
         let mut valid = true;
         let mut interval = [0, u64::MAX];
         for proof in &signers {
-            let check = state.signers[usize::from(proof.signer)].decide(&self.config, now, 0);
-            valid &= supports(&check, request, intent);
-            if let Some(solution) = check.solution {
-                interval[0] = interval[0].max(solution.t_l_min_us);
-                interval[1] = interval[1].min(solution.t_l_max_us);
+            let check = self.check(
+                &mut state.signers[usize::from(proof.signer)],
+                proof.signer,
+                request.intent,
+                now,
+                0,
+            )?;
+            valid &= check.supports(request);
+            if let Some([lower, upper]) = check.interval_us() {
+                interval[0] = interval[0].max(lower);
+                interval[1] = interval[1].min(upper);
+            } else {
+                valid = false;
             }
             checks.push(self.record(
                 outputs,
@@ -694,7 +810,7 @@ impl<'a, H: Host> Committee<'a, H> {
             reset_slot(state);
         } else if tx.stage == L1Stage::Finalized && tx.successful
             && let Some(proof) = state.early_applications.iter()
-                .find(|proof| matches!(proof.replay.index, ReplayIndex::L1(pos) if Some(pos) == control))
+                .find(|proof| matches!(proof.replay.position.index, ReplayIndex::L1(pos) if Some(pos) == control))
                 .cloned()
         {
             self.applied(state, outputs, request, proof)?;
@@ -711,16 +827,16 @@ impl<'a, H: Host> Committee<'a, H> {
     ) -> PortResult<()> {
         checked(state.requests.resolve_kind(
             request.request_id,
-            proof.replay.clone(),
+            proof.replay.position.clone(),
             request.intent.kind(),
-            true,
+            proof.replay.applied,
         ))?;
         reset_slot(state);
         self.record(
             outputs,
             json!({
                 "kind":"control_applied","delivery":proof.delivery,"request":request,
-                "position":proof.replay,"replay_ref":proof.reference
+                "position":proof.replay.position,"applied":proof.replay.applied,"replay_ref":proof.reference
             }),
         )?;
         Ok(())
@@ -756,10 +872,11 @@ impl<H: Host> GovernancePort for Committee<'_, H> {
                     &SignerBytes(&self.host, signer),
                 )?;
                 self.decisions(&mut state, at, &mut outputs)?;
-                self.advance(&mut state, at, false, &mut outputs)?;
+                // Hub runs this poll after this tick's reader inputs are installed.
+                outputs.push(GovernanceOutput::WakeAt(now));
             }
             GovernanceInput::Poll => {
-                self.advance(&mut state, at, true, &mut outputs)?;
+                self.advance(&mut state, at, &mut outputs)?;
                 // Absence of a reply is treated as unknown, including after a restart
                 // between durable outbox preparation and Hub release.
                 if !outputs
@@ -794,9 +911,9 @@ impl<H: Host> GovernancePort for Committee<'_, H> {
                     && proposal.released
                 {
                     let request = proposal.payload;
-                    let replay = self.host.replay_position(&replay_ref)?;
-                    if replay.kind == request.intent.kind()
-                        && replay.index == ReplayIndex::L1(position)
+                    let replay = self.host.control_replay(&replay_ref)?;
+                    if replay.position.kind == request.intent.kind()
+                        && replay.position.index == ReplayIndex::L1(position)
                     {
                         let proof = AppliedControl {
                             replay,
@@ -846,12 +963,6 @@ fn reset_slot(state: &mut State) {
     state.sign_refs = [None, None, None];
     state.outbox = None;
     state.early_applications.clear();
-}
-
-fn supports(check: &Decision<'_>, request: ControlRequest, intent: ResumeIntent) -> bool {
-    check.intent == Some(intent)
-        && request.request_id > check.on_chain_request
-        && request.control_seq > check.on_chain_seq
 }
 
 fn fixed<const N: usize>(value: &Value) -> PortResult<[u8; N]> {

@@ -653,6 +653,14 @@ impl Decision {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ForceAssessment {
+    pub decision: Decision,
+    pub budget: SubmissionBudget,
+    pub on_chain_request: u64,
+    pub on_chain_seq: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Effect {
     Propose {
@@ -1067,6 +1075,85 @@ impl State {
         crypto: &impl AuthorityCodec,
         event: Event,
     ) -> Result<Step, &'static str> {
+        self.step_inner(cfg, Some(crypto), event)
+    }
+
+    /// Replay Force observations while the caller owns the shared control slot.
+    pub fn observe_for_shared_slot(
+        &mut self,
+        cfg: &Config<'_>,
+        event: Event,
+    ) -> Result<Step, &'static str> {
+        if !self.requests.history.is_empty()
+            || self.requests.stopped
+            || matches!(
+                event.input,
+                Input::SignDue { .. }
+                    | Input::Signed { .. }
+                    | Input::Prepared { .. }
+                    | Input::Receipt { .. }
+                    | Input::Removed { .. }
+                    | Input::Resolution { .. }
+                    | Input::FinalizedConflict
+            )
+        {
+            return Err("SHARED_SLOT_OWNS_FORCE_CONTROL");
+        }
+        self.step_inner(cfg, None, event)
+    }
+
+    pub fn assess_for_shared_slot(
+        &self,
+        cfg: &Config<'_>,
+        signer: u8,
+        tick_us: u64,
+        send_in_us: u64,
+    ) -> Option<ForceAssessment> {
+        let signer = self.signers.get(usize::from(signer))?;
+        let view = signer.view.as_ref()?;
+        let budget = view.budget.clone()?;
+        let mut decision = self.decision_at(signer, cfg, tick_us, send_in_us);
+        if self.storage_gap || tick_us < self.ticks_us {
+            decision.intent = None;
+            decision.reason = "INPUTS_NOT_READY".into();
+        }
+        Some(ForceAssessment {
+            decision,
+            budget,
+            on_chain_request: view.on_chain_request,
+            on_chain_seq: view.on_chain_seq,
+        })
+    }
+
+    /// Install the branch floor after the shared slot's verified GFR application.
+    pub fn advance_shared_branch_floor(&mut self, branch: u64) {
+        self.applied_branch_floor = self.applied_branch_floor.max(branch);
+    }
+
+    fn decision_at(
+        &self,
+        signer: &SignerState,
+        cfg: &Config<'_>,
+        tick_us: u64,
+        send_in_us: u64,
+    ) -> Decision {
+        let mut decision = signer.decide(cfg, tick_us, send_in_us);
+        if decision
+            .intent
+            .is_some_and(|intent| intent.target_beta < self.applied_branch_floor)
+        {
+            decision.intent = None;
+            decision.reason = "STALE_BRANCH".into();
+        }
+        decision
+    }
+
+    fn step_inner(
+        &mut self,
+        cfg: &Config<'_>,
+        crypto: Option<&dyn AuthorityCodec>,
+        event: Event,
+    ) -> Result<Step, &'static str> {
         let delivered = &event.envelope;
         if delivered.run_id != poc_types::hex(self.run_id.as_bytes())
             || delivered.produced_us > delivered.delivered_us
@@ -1146,19 +1233,12 @@ impl State {
         step.decisions = self
             .signers
             .each_ref()
-            .map(|signer| signer.decide(cfg, event.tick(), delay));
-        for decision in &mut step.decisions {
-            if decision
-                .intent
-                .is_some_and(|intent| intent.target_beta < self.applied_branch_floor)
-            {
-                decision.intent = None;
-                decision.reason = "STALE_BRANCH".into();
+            .map(|signer| self.decision_at(signer, cfg, event.tick(), delay));
+        if let Some(crypto) = crypto {
+            self.progress_recovery();
+            if step.reason.is_none() {
+                self.control(crypto, &event, &mut step);
             }
-        }
-        self.progress_recovery();
-        if step.reason.is_none() {
-            self.control(crypto, &event, &mut step);
         }
         self.log_seq = seq;
         self.ticks_us = event.tick();
@@ -1183,7 +1263,7 @@ impl State {
     fn apply(
         &mut self,
         cfg: &Config<'_>,
-        crypto: &impl AuthorityCodec,
+        crypto: Option<&dyn AuthorityCodec>,
         event: &Event,
         step: &mut Step,
     ) -> Result<(), &'static str> {
@@ -1368,6 +1448,7 @@ impl State {
             }
             Input::StorageRestored => self.storage_gap = false,
             Input::Signed { request_id, proof } => {
+                let crypto = crypto.ok_or("SHARED_SLOT_OWNS_FORCE_CONTROL")?;
                 let signer = event.signer.ok_or("MISSING_SIGNER")?;
                 let proposal = self.requests.active().ok_or("STALE_SIGNATURE")?;
                 if *request_id != proposal.payload.request_id
@@ -1379,6 +1460,7 @@ impl State {
                 }
             }
             Input::Prepared { request_id, tx } => {
+                let crypto = crypto.ok_or("SHARED_SLOT_OWNS_FORCE_CONTROL")?;
                 let proposal = self
                     .requests
                     .history
@@ -1408,7 +1490,7 @@ impl State {
     fn apply_probe_group(
         &mut self,
         cfg: &Config<'_>,
-        crypto: &impl AuthorityCodec,
+        crypto: Option<&dyn AuthorityCodec>,
         event: &Event,
         group: &ProbeGroup,
         step: &mut Step,
@@ -1577,7 +1659,7 @@ impl State {
         }
     }
 
-    fn control(&mut self, crypto: &impl AuthorityCodec, event: &Event, step: &mut Step) {
+    fn control(&mut self, crypto: &dyn AuthorityCodec, event: &Event, step: &mut Step) {
         if self.requests.stopped {
             step.reason = Some("FINALIZED_PREFIX_CONFLICT".into());
             return;
