@@ -8,7 +8,7 @@ use poc_types::domain::{
     BlockRef, Boundary, BoundaryCause, DomainError, MAX_FIXTURE_ROWS, ProgramConfig, RuleSpec,
     authorization_ref, regional_cid, derived_anchor_id, ReplayKind, L1Position, InputError,
 };
-use sim_espresso::MAX_BLOCKS;
+use sim_espresso::LogCapacity;
 
 use crate::{
     ActivePolicy, Anchor, ChainEntry, CloseReason, HistoricalPlan, L1ControlReader, InputStatus, ControlRef, ExecutionAnchor, GfrError, GfrParameters, GlobalCheckpoint,
@@ -22,7 +22,9 @@ use crate::{
     reader::validate_source_id,
 };
 
-const MAX_REPLAY_RECORDS: usize = MAX_BLOCKS + MAX_FIXTURE_ROWS + 1;
+pub const fn replay_record_limit(capacity: LogCapacity) -> usize {
+    capacity.block_limit() + MAX_FIXTURE_ROWS + 1
+}
 
 pub(crate) type StepResult<T> = Result<T, StepError>;
 
@@ -108,6 +110,7 @@ fn genesis_state(
         anchor: Some(genesis.anchor.clone()),
     };
     let mut state = ReplayState {
+        capacity: reads.espresso.capacity(),
         public: PublicReplayState {
             config: config.clone(),
             genesis: genesis.clone(),
@@ -168,7 +171,8 @@ fn restore(
 ) -> Result<InitResult, GfrError> {
     let expected = &checkpoint.state;
     let binding = &checkpoint.genesis_binding;
-    if binding.espresso_source != reads.espresso.source_id()
+    if binding.capacity != reads.espresso.capacity()
+        || binding.espresso_source != reads.espresso.source_id()
         || binding.l1_source != reads.l1.source_id()
         || expected.espresso_source != binding.espresso_source
         || expected.l1_source != binding.l1_source
@@ -359,14 +363,16 @@ fn advance(
                 kind: control.kind,
             });
         }
-        if result.state.public.records.len() >= MAX_REPLAY_RECORDS {
-            return Err(ReplayStatus::Reject(
-                DomainError::LimitExceeded {
-                    limit: MAX_REPLAY_RECORDS,
-                    actual: MAX_REPLAY_RECORDS + 1,
-                }
-                .into(),
-            ));
+        let capacity = result.state.capacity;
+        let limit = replay_record_limit(capacity);
+        if result.state.public.records.len() >= limit {
+            let actual = result.state.public.records.len() + 1;
+            let error = if capacity == LogCapacity::LONG {
+                GfrError::ReplayCapacity { limit, actual }
+            } else {
+                DomainError::LimitExceeded { limit, actual }.into()
+            };
+            return Err(ReplayStatus::Reject(error));
         }
         let (staged, record) = apply_event(&result.state, &sources, &event, reads, services)
             .map_err(|error| match error {

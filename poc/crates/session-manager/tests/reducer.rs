@@ -1154,3 +1154,60 @@ fn force_closes_running_preparing_and_paused_cids_before_releasing_close() {
     )));
     assert_eq!(manager.view().program(preparing.cid).unwrap().phase, Phase::Terminated);
 }
+
+
+#[test]
+fn final_capacity_manager_commits_and_replays_past_standard_count() {
+    use poc_viewer_gfr::LogCapacity;
+    let fixture = Fixture::new(0);
+    let mut standard = fixture.manager();
+    let build_long = || {
+        Manager::with_capacity(
+            standard.view().binding().clone(),
+            fixture.config.clone(),
+            VerifiedGenesis {
+                descriptor: fixture.genesis.clone(),
+                source_ref: hash(230),
+            },
+            LogCapacity::LONG,
+        )
+        .unwrap()
+    };
+    let mut long = build_long();
+    let mut replayed = build_long();
+    for q in 0..4_097 {
+        let replay = fixture.record(q, espresso(q, vec![], vec![]));
+        if q < 2_048 {
+            commit(&mut standard, replay.clone(), q);
+        } else if q == 2_048 {
+            assert!(matches!(
+                standard.plan(replay.clone(), q),
+                Err(ManagerError::Capacity {
+                    kind: CapacityKind::Records,
+                    limit: 2_048
+                })
+            ));
+            assert_eq!(standard.view().next_source_seq(), 2_048);
+        }
+        commit(&mut long, replay.clone(), q);
+        commit(&mut replayed, replay, q);
+    }
+    assert_eq!(long.view().next_source_seq(), 4_097);
+    assert_eq!(long.view().records(), replayed.view().records());
+    assert_eq!(long.view().cursor(), replayed.view().cursor());
+    assert!(matches!(
+        long.plan(
+            fixture.record(4_096, espresso(4_096, vec![], vec![])),
+            4_097
+        ),
+        Ok(PlanOutcome::Unchanged(_))
+    ));
+    assert!(matches!(
+        long.plan(
+            fixture.record(4_096, espresso(4_097, vec![], vec![])),
+            4_097
+        ),
+        Err(ManagerError::SourceConflict)
+    ));
+    assert_eq!(long.view().next_source_seq(), 4_097);
+}

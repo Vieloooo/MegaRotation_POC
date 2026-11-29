@@ -397,3 +397,44 @@ fn pe14_an_unverified_stopped_task_cannot_record_until_offer_is_verified() {
         Err(PublisherError::SubmissionUnavailable(Phase::Recorded))
     ));
 }
+
+
+#[test]
+fn final_capacity_publisher_long_create_commit_open_keeps_standard_encoding() {
+    let evidence = EvidenceDirectory::new("long-publisher");
+    let standard_path = evidence.path.join("standard");
+    let long_path = evidence.path.join("long");
+    let mut standard = create(&standard_path);
+    let mut long = Publisher::create_with_capacity(
+        &long_path,
+        binding(),
+        NonCryptographicFixture,
+        NonCryptographicFixture,
+        LogCapacity::LONG,
+    )
+    .unwrap();
+    for publisher in [&mut standard, &mut long] {
+        publisher
+            .offer(FixtureResult::valid(KEY), &FixtureInputs::default())
+            .unwrap();
+        let attempt = publisher.prepare_attempt(&KEY, TickUs(1)).unwrap();
+        publisher
+            .mark_dispatched(&attempt.stable_id, b"receipt".to_vec())
+            .unwrap();
+    }
+    assert_eq!(
+        std::fs::read(standard_path.join("state.snapshot")).unwrap(),
+        std::fs::read(long_path.join("state.snapshot")).unwrap()
+    );
+    drop(long);
+    let long = Publisher::open_with_capacity(
+        &long_path,
+        binding(),
+        NonCryptographicFixture,
+        NonCryptographicFixture,
+        LogCapacity::LONG,
+    )
+    .unwrap();
+    assert_eq!(standard.generation(), long.generation());
+    assert_eq!(standard.task(&KEY), long.task(&KEY));
+}

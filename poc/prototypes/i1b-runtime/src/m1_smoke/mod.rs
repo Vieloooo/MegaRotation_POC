@@ -58,6 +58,14 @@ pub fn run(args: &[String]) -> M1Result<()> {
         {
             force_suite::runtime::two_cid(PathBuf::from(output), true)
         }
+        [mode, pid, output, expected] if mode == "--force-suite-long-worker" => {
+            worker::run_force_suite_long(
+                Pid::new(pid.parse()?)?,
+                PathBuf::from(output),
+                serde_json::from_str(expected)?,
+            )?;
+            Ok(())
+        }
         [mode, pid, output] if mode == "--force-suite-worker" => {
             worker::run_force_suite(Pid::new(pid.parse()?)?, PathBuf::from(output))?;
             Ok(())

@@ -360,3 +360,254 @@ impl SubmissionVerifier for KnownSubmission {
         }
     }
 }
+
+
+#[test]
+fn final_capacity_gfr_high_prefix_and_stop_restore() {
+    use sim_espresso::LogCapacity;
+    use std::io::Write as _;
+    let (setup, _, result) = fixture();
+    let mut l1 = FixtureL1Reader::new(L1_SOURCE.to_vec(), setup.l1().reader()).unwrap();
+    let mut finalizer = setup.l1().finalizer();
+    let header = &reg_a_l1_fixture().rows[0];
+    let genesis = finalizer
+        .finalize(&header.header, header.finalized_at_us)
+        .unwrap();
+    l1.deliver_header(&genesis, header.finalized_at_us).unwrap();
+    l1.deliver_empty_control(&genesis, header.finalized_at_us)
+        .unwrap();
+    let metadata = RegionalMetadata::new(setup.config(), &l1).unwrap();
+    let plan = OnePlan(result.descriptor);
+    let services = ReplayServices {
+        config: setup.config(),
+        plan: &plan,
+        metadata: &metadata,
+        dep: setup.dep(),
+        finality: None,
+    };
+    let capacity = LogCapacity::LONG;
+    let mut log = SimEspresso::with_capacity(
+        SOURCE.to_vec(),
+        TimestampPolicy::Fixed { theta_us: 0 },
+        capacity,
+    )
+    .unwrap();
+    let mut reader =
+        ReaderState::with_capacity(SOURCE.to_vec(), READER.to_vec(), capacity).unwrap();
+    let mut missing = None;
+    for q in 0..=8_193 {
+        log.propose(TickUs(q), false, vec![]).unwrap();
+        let row = log.finalize(q, TickUs(q)).unwrap().clone();
+        if q == 4_095 {
+            missing = Some(row);
+        } else {
+            reader.receive_block(SOURCE, row, TickUs(q)).unwrap();
+        }
+    }
+    let bound = |q| ReplayPosition {
+        key_us: 0,
+        kind: ReplayKind::Espresso,
+        index: ReplayIndex::Espresso(q),
+    };
+    let input = InitInput::Genesis {
+        config: setup.config().clone(),
+        genesis: setup.genesis().clone(),
+        parameters: B_PARAMETERS,
+        expected_verification: synthetic_profile(),
+    };
+    let reads = ReplayReads {
+        espresso: &reader,
+        l1: &l1,
+    };
+    let initial = init(&input, &reads, &services).unwrap().state.unwrap();
+    let wait = advance_global(&initial, &reads, &services, Some(&bound(4_096)));
+    assert!(matches!(wait.status, ReplayStatus::Wait { .. }));
+    assert_eq!(wait.state.public_state().pc, Some(bound(4_094)));
+    reader
+        .receive_block(SOURCE, missing.unwrap(), TickUs(9_000))
+        .unwrap();
+    let reads = ReplayReads {
+        espresso: &reader,
+        l1: &l1,
+    };
+    let replayed = advance_global(&wait.state, &reads, &services, Some(&bound(4_096)));
+    assert_eq!(replayed.status, ReplayStatus::Ready);
+    assert_eq!(replayed.state.public_state().pc, Some(bound(4_096)));
+    assert_eq!(replayed.state.checkpoint().cuts.espresso.len(), 4_097);
+    let restored = init(
+        &InitInput::Checkpoint(replayed.state.checkpoint()),
+        &reads,
+        &services,
+    )
+    .unwrap()
+    .state
+    .unwrap();
+    assert_eq!(restored, replayed.state);
+    let continued = advance_global(&restored, &reads, &services, Some(&bound(8_193)));
+    assert_eq!(continued.status, ReplayStatus::Ready);
+    assert_eq!(continued.state.public_state().records.len(), 8_194);
+    assert_eq!(continued.state.public_state().pc, Some(bound(8_193)));
+
+    let mut short = StopLedger::new(binding(&setup)).unwrap();
+    let mut long = StopLedger::with_capacity(binding(&setup), capacity).unwrap();
+    for index in 0..4_096 {
+        let record = RecordDelivery::from_replay(&restored, index).unwrap();
+        let plan = long.plan_record(&record).unwrap();
+        let prior = short.plan_record(&record).unwrap();
+        assert_eq!(prior.candidate_hash(), plan.candidate_hash());
+        let hash = prior.candidate_hash();
+        short
+            .confirm(prior, RECEIPT, &SyntheticReceipt(hash))
+            .unwrap();
+        let hash = plan.candidate_hash();
+        long.confirm(plan, RECEIPT, &SyntheticReceipt(hash))
+            .unwrap();
+    }
+    let record = RecordDelivery::from_replay(&restored, 4_096).unwrap();
+    assert!(matches!(
+        short.plan_record(&record),
+        Err(BridgeError::Capacity)
+    ));
+    let plan = long.plan_record(&record).unwrap();
+    struct FileOwner(std::path::PathBuf);
+    impl DurableCommitPort for FileOwner {
+        fn verify_commit(&self, hash: Hash32, receipt: &[u8]) -> Result<(), BridgeError> {
+            if receipt != self.0.as_os_str().as_encoded_bytes()
+                || std::fs::read(&self.0)
+                    .ok()
+                    .and_then(|bytes| bytes.get(..32).map(|head| head.to_vec()))
+                    .as_deref()
+                    != Some(hash.as_bytes().as_slice())
+            {
+                return Err(BridgeError::SourceMismatch);
+            }
+            Ok(())
+        }
+    }
+    let snapshot = plan.candidate_bytes().to_vec();
+    let path = std::env::temp_dir().join(format!("long-stop-receipt-{}", std::process::id()));
+    let owner = FileOwner(path.clone());
+    let mut file = std::fs::File::options()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(plan.candidate_hash().as_bytes()).unwrap();
+    file.write_all(&snapshot).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let receipt = path.as_os_str().as_encoded_bytes();
+    assert!(
+        StopLedger::restore_with_capacity(binding(&setup), &snapshot, b"other", &owner, capacity)
+            .is_err()
+    );
+    long.confirm(plan, receipt, &owner).unwrap();
+    assert!(matches!(
+        StopLedger::restore(binding(&setup), &snapshot, receipt, &owner),
+        Err(BridgeError::Capacity)
+    ));
+    let recovered =
+        StopLedger::restore_with_capacity(binding(&setup), &snapshot, receipt, &owner, capacity)
+            .unwrap();
+    assert_eq!(
+        recovered.plan_record(&record).unwrap().candidate_bytes(),
+        snapshot
+    );
+    let next = RecordDelivery::from_replay(&continued.state, 4_097).unwrap();
+    assert_eq!(
+        recovered.plan_record(&next).unwrap().candidate_hash(),
+        long.plan_record(&next).unwrap().candidate_hash()
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn final_capacity_custody_retains_all_attempts_beyond_old_bytes() {
+    use sim_espresso::LogCapacity;
+    let (_, _, mut result) = fixture();
+    result.final_proof = vec![7; 32_000];
+    let result = BridgeResult::new(result).unwrap();
+    // Structural custody fixture. The known-submission port attests these exact
+    // bytes here; production cryptographic verification is covered separately.
+    let payload: std::sync::Arc<[sim_espresso::LogMessage]> =
+        publication_messages(&result, SOURCE).unwrap().into();
+    let binding = CustodyBinding {
+        run: RUN,
+        config: CONFIG,
+        source_id: SOURCE.to_vec(),
+        owner_reference: b"capacity fixture".to_vec(),
+    };
+    let mut standard = AttemptCustody::new(binding.clone()).unwrap();
+    let mut long = AttemptCustody::with_capacity(binding, LogCapacity::LONG).unwrap();
+    let mut old_full = false;
+    let mut log = SimEspresso::new(
+        SOURCE.to_vec(),
+        TimestampPolicy::Offset {
+            offset_us: 0,
+            quantum_us: 1,
+        },
+    )
+    .unwrap();
+    for q in 0..36u64 {
+        let id = poc_publisher::AttemptId {
+            namespace: b"fixture-publisher".to_vec(),
+            task_number: 1,
+            attempt_number: q + 1,
+        };
+        let submission = poc_publisher::Submission {
+            key: result.key(),
+            stable_id: id.clone(),
+            exact_payload: payload.clone(),
+            created_tick: TickUs(q),
+        };
+        let known = KnownSubmission(submission.clone());
+        let selection = (0..payload.len())
+            .map(|ordinal| ScheduledMessage {
+                stable_id: id.clone(),
+                ordinal: ordinal as u32,
+                repeat: false,
+            })
+            .collect::<Vec<_>>();
+        let intent = Hash32::new([q as u8; 32]);
+        assert_eq!(log.propose(TickUs(q), true, payload.to_vec()).unwrap().q, q);
+        let finalized = log.finalize(q, TickUs(q)).unwrap().clone();
+        let admit = long.plan_admit(submission.clone(), &known).unwrap();
+        let admitted = admit.candidate_hash();
+        long.confirm(admit, RECEIPT, &SyntheticReceipt(admitted))
+            .unwrap();
+        let proposal = long.plan_propose(intent, q, &selection).unwrap();
+        let proposed = proposal.candidate_hash();
+        long.confirm(proposal, RECEIPT, &SyntheticReceipt(proposed))
+            .unwrap();
+        let finalization = long.plan_finalize(&finalized).unwrap();
+        let finalized_hash = finalization.candidate_hash();
+        if !old_full {
+            let committed = (|| -> Result<(), BridgeError> {
+                let admit = standard.plan_admit(submission, &known)?;
+                assert_eq!(admitted, admit.candidate_hash());
+                standard.confirm(admit, RECEIPT, &SyntheticReceipt(admitted))?;
+                let proposal = standard.plan_propose(intent, q, &selection)?;
+                assert_eq!(proposed, proposal.candidate_hash());
+                standard.confirm(proposal, RECEIPT, &SyntheticReceipt(proposed))?;
+                let finalize = standard.plan_finalize(&finalized)?;
+                assert_eq!(finalized_hash, finalize.candidate_hash());
+                standard.confirm(finalize, RECEIPT, &SyntheticReceipt(finalized_hash))
+            })();
+            match committed {
+                Ok(()) => {}
+                Err(BridgeError::Capacity) => old_full = true,
+                Err(error) => panic!("unexpected custody rejection: {error:?}"),
+            }
+        }
+        if q == 35 {
+            assert!(finalization.candidate_bytes().len() > 1024 * 1024);
+        }
+        long.confirm(finalization, RECEIPT, &SyntheticReceipt(finalized_hash))
+            .unwrap();
+        assert!(matches!(
+            long.plan_finalize(&finalized).unwrap().operation(),
+            CustodyOperation::AlreadyCommitted
+        ));
+    }
+    assert!(old_full);
+}

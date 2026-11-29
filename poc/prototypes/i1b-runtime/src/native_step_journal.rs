@@ -35,6 +35,16 @@ struct ParsedRecord {
     m1_dispatch: Option<M1Dispatch>,
 }
 const FRAME_LIMIT: usize = 16 * 1024 * 1024;
+const LONG_INSTALL_RECORD_LIMIT: usize = 32 * 1024 * 1024;
+pub(crate) const LONG_M1_INSTALL_FRAME_LIMIT: usize = 4 * 1024 * 1024;
+
+fn check_record_limit(bytes: usize, long_install: bool) -> Result<()> {
+    let limit = if long_install { LONG_INSTALL_RECORD_LIMIT } else { FRAME_LIMIT };
+    if bytes > limit {
+        return Err(Error("root step record exceeds bound"));
+    }
+    Ok(())
+}
 
 #[derive(Deserialize, Serialize)]
 struct M1Dispatch {
@@ -406,6 +416,7 @@ impl StepJournal {
 
     pub(crate) fn commit_m1(
         &mut self, grant: Grant, ack: Ack, cid: Id, install_hash: Id, frame: Vec<u8>,
+        long_install: bool,
     ) -> Result<Ack> {
         if self.cached_m1(&grant, cid, &frame)?.is_some()
             || ack.binding != grant.binding
@@ -414,6 +425,16 @@ impl StepJournal {
             || ack.grant_hash != grant.grant_hash
         {
             return Err(Error("invalid M1 Ack commitment"));
+        }
+        if long_install
+            && !(frame.len() <= LONG_M1_INSTALL_FRAME_LIMIT
+                && frame.first() == Some(&1) && frame.get(1..33) == Some(cid.as_slice())
+                && matches!(grant.input.as_ref().and_then(|input| input.kind.as_ref()),
+                    Some(crate::native_wire::input::Kind::DriveReady(_)))
+                && ack.effects.iter().any(|effect| matches!(&effect.kind,
+                    Some(effect::Kind::Lifecycle(item)) if item.cid == cid && item.event == "prepared")))
+        {
+            return Err(Error("long root record requires a verified M1 installation"));
         }
         let step = grant.logical_step_id;
         let event = grant.event_id;
@@ -435,7 +456,7 @@ impl StepJournal {
             None
         };
         let dispatch = M1Dispatch { cid, install_hash, frame };
-        let ack = self.commit_record(grant, ack, Some(&dispatch))?;
+        let ack = self.commit_record(grant, ack, Some(&dispatch), long_install)?;
         self.m1_dispatches.insert(step, dispatch);
         self.m1_events.insert(event);
         if let Some(proof) = proof {
@@ -445,10 +466,10 @@ impl StepJournal {
     }
 
     pub fn commit(&mut self, grant: Grant, ack: Ack) -> Result<Ack> {
-        self.commit_record(grant, ack, None)
+        self.commit_record(grant, ack, None, false)
     }
 
-    fn commit_record(&mut self, grant: Grant, mut ack: Ack, m1_dispatch: Option<&M1Dispatch>) -> Result<Ack> {
+    fn commit_record(&mut self, grant: Grant, mut ack: Ack, m1_dispatch: Option<&M1Dispatch>, long_install: bool) -> Result<Ack> {
         let sequence = self
             .sequence
             .checked_add(1)
@@ -466,9 +487,7 @@ impl StepJournal {
         };
         let bytes =
             serde_json::to_vec(&record).map_err(|_| Error("root step record encode failure"))?;
-        if bytes.len() > FRAME_LIMIT {
-            return Err(Error("root step record exceeds bound"));
-        }
+        check_record_limit(bytes.len(), long_install)?;
         let len = bytes.len() as u64;
         let hash = hash_parts(b"I1b/root-step-record/v1", &[&bytes]);
         io(self.file.write_all(&len.to_be_bytes()))?;
@@ -680,5 +699,112 @@ mod tests {
         assert_eq!(outer_len(&result, u64::MAX), wire::MAX_FRAME);
         drop(journal);
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod final_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn final_capacity_root_record_uses_install_limit_only_for_verified_install_mode() {
+        assert!(check_record_limit(FRAME_LIMIT, false).is_ok());
+        assert!(check_record_limit(FRAME_LIMIT + 1, false).is_err());
+        assert!(check_record_limit(FRAME_LIMIT + 1, true).is_ok());
+        assert!(check_record_limit(LONG_INSTALL_RECORD_LIMIT, true).is_ok());
+        assert!(check_record_limit(LONG_INSTALL_RECORD_LIMIT + 1, true).is_err());
+    }
+
+    #[test]
+    fn final_capacity_root_commit_seals_verified_install_and_caches_exact_input() {
+        use crate::native_wire::{Empty, Input, Lifecycle, input};
+        let (cfg, _) = Resolved::generate("healthy", 42).unwrap();
+        let path = (0..u64::MAX)
+            .map(|i| {
+                std::env::temp_dir().join(format!("long-install-root-{}-{i}", std::process::id(),))
+            })
+            .find(|path| fs::create_dir(path).is_ok())
+            .unwrap();
+        let mut steps = StepJournal::create(&path, &cfg, 0).unwrap();
+        let mut grant = Grant {
+            binding: Some(cfg.binding(0)),
+            logical_step_id: 1,
+            event_id: 1,
+            input: Some(Input {
+                kind: Some(input::Kind::DriveReady(Empty {})),
+            }),
+            ..Default::default()
+        };
+        grant.grant_hash = wire::grant_hash(&grant).to_vec();
+        let canonical = grant.encode_to_vec();
+        let mut frame = vec![1];
+        frame.extend_from_slice(&cfg.cid);
+        frame.extend_from_slice(&(canonical.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&canonical);
+        // Synthetic high-byte payload isolates the root encoder and does not
+        // stand in for a verified Install JSON or an actual worker transition.
+        frame.resize(LONG_M1_INSTALL_FRAME_LIMIT, 255);
+        let mut ack = Ack {
+            binding: grant.binding.clone(),
+            logical_step_id: 1,
+            event_id: 1,
+            grant_hash: grant.grant_hash.clone(),
+            ..Default::default()
+        };
+        assert!(
+            steps
+                .commit_m1(
+                    grant.clone(),
+                    ack.clone(),
+                    cfg.cid,
+                    [7; 32],
+                    frame.clone(),
+                    true
+                )
+                .is_err()
+        );
+        ack.effects.push(crate::native_wire::Effect {
+            kind: Some(effect::Kind::Lifecycle(Lifecycle {
+                cid: cfg.cid.to_vec(),
+                event: "prepared".into(),
+                reason: "fixture".into(),
+            })),
+        });
+        assert!(
+            steps
+                .commit_m1(
+                    grant.clone(),
+                    ack.clone(),
+                    cfg.cid,
+                    [7; 32],
+                    frame.clone(),
+                    false
+                )
+                .is_err()
+        );
+        assert_eq!(steps.sequence, 0);
+        let sealed = steps
+            .commit_m1(grant.clone(), ack, cfg.cid, [7; 32], frame.clone(), true)
+            .unwrap();
+        assert_eq!(
+            steps.cached_m1(&grant, cfg.cid, &frame).unwrap(),
+            Some(sealed.clone())
+        );
+        *frame.last_mut().unwrap() ^= 1;
+        assert!(steps.cached_m1(&grant, cfg.cid, &frame).is_err());
+        let stored = fs::read(path.join("root-step")).unwrap();
+        let size = u64::from_be_bytes(stored[..8].try_into().unwrap()) as usize;
+        assert!(size > FRAME_LIMIT && size <= LONG_INSTALL_RECORD_LIMIT);
+        assert_eq!(
+            u64::from_be_bytes(stored[8..16].try_into().unwrap()),
+            !(size as u64)
+        );
+        assert_eq!(
+            hash_parts(b"I1b/root-step-record/v1", &[&stored[16..16 + size]]).as_slice(),
+            sealed.durable_step_hash.as_slice()
+        );
+        drop(steps);
+        fs::remove_dir_all(path).unwrap();
     }
 }

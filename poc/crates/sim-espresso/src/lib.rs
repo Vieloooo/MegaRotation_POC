@@ -264,10 +264,22 @@ impl SimEspresso {
         Ok((q as u64, retained_bytes, theta))
     }
 
-    pub fn finalize(&mut self, q: u64, tick: TickUs) -> Result<&FinalizedBlock, LogError> {
+    /// The exact finalization an owner can validate before its own commit.
+    pub fn preview_finalize(&self, q: u64, tick: TickUs) -> Result<FinalizedBlock, LogError> {
+        self.check_finalize(q, tick)?;
+        if let Some(old) = self.finalized(q) {
+            return Ok(old.clone());
+        }
+        Ok(FinalizedBlock {
+            proposal: self.proposed.front().expect("known proposal").clone(),
+            finalized_at_us: tick,
+        })
+    }
+
+    fn check_finalize(&self, q: u64, tick: TickUs) -> Result<(), LogError> {
         let next_q = self.finalized.len() as u64;
         if q < next_q {
-            return Ok(&self.finalized[q as usize]);
+            return Ok(());
         }
         if q >= next_q + self.proposed.len() as u64 {
             return Err(LogError::UnknownProposal { q });
@@ -275,7 +287,14 @@ impl SimEspresso {
         if q != next_q {
             return Err(LogError::FinalizeOutOfOrder { next_q });
         }
-        self.check_tick(tick)?;
+        self.check_tick(tick)
+    }
+
+    pub fn finalize(&mut self, q: u64, tick: TickUs) -> Result<&FinalizedBlock, LogError> {
+        self.check_finalize(q, tick)?;
+        if q < self.finalized.len() as u64 {
+            return Ok(&self.finalized[q as usize]);
+        }
         let proposal = self.proposed.pop_front().expect("known proposal");
         self.finalized.push(FinalizedBlock {
             proposal,

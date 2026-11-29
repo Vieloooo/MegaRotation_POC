@@ -22,7 +22,8 @@ pub use publications::{
     interval_unexpired, public_completeness,
 };
 pub use reader::FixtureL1Reader;
-pub use replay::{advance_global, init};
+pub use replay::{advance_global, init, replay_record_limit};
+pub use sim_espresso::LogCapacity;
 pub use state::{
     GlobalCheckpoint, InitInput, InitResult, PublicReplayState, ReplayResult, ReplayState,
     SupportingCuts, chain, responsibility,

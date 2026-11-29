@@ -10,7 +10,7 @@ use sim_espresso::{
 
 use crate::{
     Attempt, AttemptId, AttemptState, LifecycleReason, MissingInput, PublicStop, PublicationTask,
-    RecordedAt, Snapshot, StateCodec, StoreBinding, StoreError, store::MAX_SNAPSHOT_BYTES,
+    RecordedAt, Snapshot, StateCodec, StoreBinding, StoreError, store::SnapshotLimit,
 };
 
 const HEADER_BYTES: usize = 14;
@@ -38,6 +38,7 @@ pub(crate) fn encode_snapshot<K, R>(
     codec: &impl StateCodec<K, R>,
     binding: &StoreBinding,
     snapshot: &Snapshot<K, R>,
+    limit: SnapshotLimit,
 ) -> Result<Vec<u8>, StoreError>
 where
     K: Ord,
@@ -45,7 +46,7 @@ where
     if snapshot.tasks.len() > MAX_TASKS {
         return Err(StoreError::Capacity);
     }
-    let mut out = Encoder(Vec::new());
+    let mut out = Encoder(Vec::new(), limit);
     for value in [
         &binding.namespace,
         &binding.configuration,
@@ -137,10 +138,9 @@ where
                 out.u64(deadline.0);
             }
         }
-        if out.0.len() > MAX_SNAPSHOT_BYTES - HEADER_BYTES {
-            return Err(StoreError::Capacity);
-        }
+        limit.check_write(HEADER_BYTES + out.0.len())?;
     }
+    limit.check_write(HEADER_BYTES + out.0.len())?;
     let body = out.0;
     let mut envelope = Vec::with_capacity(HEADER_BYTES + body.len());
     envelope.extend_from_slice(b"PESP");
@@ -155,11 +155,12 @@ pub(crate) fn decode_snapshot<K, R>(
     codec: &impl StateCodec<K, R>,
     binding: &StoreBinding,
     bytes: &[u8],
+    limit: SnapshotLimit,
 ) -> Result<Snapshot<K, R>, StoreError>
 where
     K: Ord + Clone,
 {
-    if bytes.len() > MAX_SNAPSHOT_BYTES {
+    if bytes.len() > limit.bytes {
         return Err(StoreError::Capacity);
     }
     let mut envelope = Decoder(bytes);
@@ -430,7 +431,7 @@ fn validate_ref(value: &[u8]) -> Result<(), StoreError> {
     }
 }
 
-struct Encoder(Vec<u8>);
+struct Encoder(Vec<u8>, SnapshotLimit);
 
 impl Encoder {
     fn tag(&mut self, value: u8) {
@@ -444,9 +445,12 @@ impl Encoder {
     }
 
     fn bytes(&mut self, bytes: &[u8], max: usize) -> Result<(), StoreError> {
-        if bytes.len() > max || self.0.len() + bytes.len() + 4 > MAX_SNAPSHOT_BYTES - HEADER_BYTES {
+        if bytes.len() > max {
             return Err(StoreError::Capacity);
         }
+        let actual = self.0.len().checked_add(bytes.len()).and_then(|n| n.checked_add(4 + HEADER_BYTES))
+            .ok_or(StoreError::Capacity)?;
+        self.1.check_write(actual)?;
         self.u32(bytes.len() as u32);
         self.0.extend_from_slice(bytes);
         Ok(())
@@ -520,4 +524,67 @@ const fn crc_table() -> [u32; 256] {
         index += 1;
     }
     table
+}
+
+
+#[cfg(test)]
+mod final_capacity_tests {
+    use super::*;
+
+    struct UnitCodec;
+
+    impl StateCodec<u8, u8> for UnitCodec {
+        fn encode_key(&self, key: &u8) -> Vec<u8> {
+            vec![*key]
+        }
+        fn decode_key(&self, bytes: &[u8]) -> Result<u8, crate::CodecError> {
+            Ok(bytes[0])
+        }
+        fn encode_result(&self, result: &u8) -> Vec<u8> {
+            vec![*result]
+        }
+        fn decode_result(&self, bytes: &[u8]) -> Result<u8, crate::CodecError> {
+            Ok(bytes[0])
+        }
+    }
+
+    #[test]
+    fn final_capacity_publisher_codec_checks_envelope_bytes_at_boundary() {
+        let standard = SnapshotLimit::for_capacity(sim_espresso::LogCapacity::STANDARD);
+        let long = SnapshotLimit::for_capacity(sim_espresso::LogCapacity::LONG);
+        let binding = StoreBinding {
+            namespace: vec![1],
+            configuration: vec![2],
+            source_id: vec![3],
+            reader_id: vec![4],
+        };
+        let snapshot = Snapshot::<u8, u8> {
+            generation: 0,
+            tasks: BTreeMap::new(),
+        };
+        let old = encode_snapshot(&UnitCodec, &binding, &snapshot, standard).unwrap();
+        let exact = SnapshotLimit {
+            bytes: old.len(),
+            ..long
+        };
+        let smaller = SnapshotLimit {
+            bytes: old.len() - 1,
+            ..long
+        };
+        assert_eq!(
+            encode_snapshot(&UnitCodec, &binding, &snapshot, exact).unwrap(),
+            old
+        );
+        assert!(
+            matches!(encode_snapshot(&UnitCodec,&binding,&snapshot,smaller),
+            Err(StoreError::SnapshotCapacity {limit,actual}) if limit+1==actual && actual==old.len())
+        );
+        assert!(matches!(
+            decode_snapshot(&UnitCodec, &binding, &old, smaller),
+            Err(StoreError::Capacity)
+        ));
+        let reopened = decode_snapshot(&UnitCodec, &binding, &old, exact).unwrap();
+        assert_eq!(reopened.generation, snapshot.generation);
+        assert_eq!(reopened.tasks, snapshot.tasks);
+    }
 }

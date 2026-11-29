@@ -5,11 +5,35 @@ use std::{
 };
 
 use crate::CodecError;
+use sim_espresso::LogCapacity;
 
 const LOCK: &str = "writer.lock";
 const MAIN: &str = "state.snapshot";
 const TEMP: &str = "state.tmp";
-pub(crate) const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) struct SnapshotLimit {
+    pub(crate) bytes: usize,
+    pub(crate) long: bool,
+}
+
+impl SnapshotLimit {
+    pub(crate) fn for_capacity(capacity: LogCapacity) -> Self {
+        let long = capacity == LogCapacity::LONG;
+        Self { bytes: if long { 512 * 1024 * 1024 } else { MAX_SNAPSHOT_BYTES }, long }
+    }
+
+    pub(crate) fn check_write(self, actual: usize) -> Result<(), StoreError> {
+        if actual <= self.bytes {
+            Ok(())
+        } else if self.long {
+            Err(StoreError::SnapshotCapacity { limit: self.bytes, actual })
+        } else {
+            Err(StoreError::Capacity)
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommitStage {
@@ -34,6 +58,7 @@ pub enum StoreError {
     CommitUnknown(io::Error),
     Poisoned,
     Capacity,
+    SnapshotCapacity { limit: usize, actual: usize },
     BindingMismatch,
     BadMagic,
     UnsupportedVersion,
@@ -58,6 +83,7 @@ impl From<CodecError> for StoreError {
 }
 
 pub(crate) struct FileStore {
+    pub(crate) limit: SnapshotLimit,
     path: PathBuf,
     _lock: File,
     poisoned: bool,
@@ -66,9 +92,9 @@ pub(crate) struct FileStore {
 }
 
 impl FileStore {
-    pub fn create(path: &Path) -> Result<Self, StoreError> {
+    pub fn create(path: &Path, limit: SnapshotLimit) -> Result<Self, StoreError> {
         fs::create_dir(path).map_err(|source| io_error(CommitStage::CreateDirectory, source))?;
-        let store = Self::acquire(path, true)?;
+        let store = Self::acquire(path, true, limit)?;
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -79,21 +105,21 @@ impl FileStore {
         Ok(store)
     }
 
-    pub fn open(path: &Path) -> Result<(Self, Vec<u8>), StoreError> {
-        let store = Self::acquire(path, false)?;
+    pub fn open(path: &Path, limit: SnapshotLimit) -> Result<(Self, Vec<u8>), StoreError> {
+        let store = Self::acquire(path, false, limit)?;
         let main = File::open(path.join(MAIN))
             .map_err(|source| io_error(CommitStage::ReadMain, source))?;
         let mut bytes = Vec::new();
-        main.take((MAX_SNAPSHOT_BYTES + 1) as u64)
+        main.take((limit.bytes + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|source| io_error(CommitStage::ReadMain, source))?;
-        if bytes.len() > MAX_SNAPSHOT_BYTES {
+        if bytes.len() > limit.bytes {
             return Err(StoreError::Capacity);
         }
         Ok((store, bytes))
     }
 
-    fn acquire(path: &Path, create: bool) -> Result<Self, StoreError> {
+    fn acquire(path: &Path, create: bool, limit: SnapshotLimit) -> Result<Self, StoreError> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -108,6 +134,7 @@ impl FileStore {
             }
         }
         Ok(Self {
+            limit,
             path: path.to_path_buf(),
             _lock: lock,
             poisoned: false,
@@ -126,9 +153,7 @@ impl FileStore {
 
     pub fn commit(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
         self.check_healthy()?;
-        if bytes.len() > MAX_SNAPSHOT_BYTES {
-            return Err(StoreError::Capacity);
-        }
+        self.limit.check_write(bytes.len())?;
         let dir = File::open(&self.path)
             .map_err(|source| io_error(CommitStage::OpenDirectory, source))?;
         let temp_path = self.path.join(TEMP);
@@ -182,4 +207,47 @@ impl FileStore {
 
 fn io_error(stage: CommitStage, source: io::Error) -> StoreError {
     StoreError::Io { stage, source }
+}
+
+
+#[cfg(test)]
+mod final_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn final_capacity_publisher_store_checks_exact_snapshot_bytes_before_replace() {
+        let path =
+            std::env::temp_dir().join(format!("long-publisher-limit-{}", std::process::id()));
+        let standard = SnapshotLimit::for_capacity(LogCapacity::STANDARD);
+        let long = SnapshotLimit::for_capacity(LogCapacity::LONG);
+        assert_eq!(
+            (standard.bytes, long.bytes),
+            (64 * 1024 * 1024, 512 * 1024 * 1024)
+        );
+        let small = SnapshotLimit { bytes: 32, ..long };
+        let mut writer = FileStore::create(&path, small).unwrap();
+        writer.commit(&[0; 32]).unwrap();
+        assert!(matches!(
+            writer.commit(&[1; 33]),
+            Err(StoreError::SnapshotCapacity {
+                limit: 32,
+                actual: 33
+            })
+        ));
+        drop(writer);
+        assert!(matches!(
+            FileStore::open(
+                &path,
+                SnapshotLimit {
+                    bytes: 31,
+                    ..standard
+                }
+            ),
+            Err(StoreError::Capacity)
+        ));
+        let (reader, bytes) = FileStore::open(&path, small).unwrap();
+        assert_eq!(bytes, vec![0; 32]);
+        drop(reader);
+        fs::remove_dir_all(path).unwrap();
+    }
 }

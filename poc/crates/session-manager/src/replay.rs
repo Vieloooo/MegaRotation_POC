@@ -10,8 +10,8 @@ use poc_viewer_gfr::{
 };
 
 use crate::{
-    AcceptedRecord, BRANCHES, CapacityKind, EFFECTS, EVENTS, LIFECYCLE_BYTES, ManagerError,
-    Planner, RECORDS, SESSIONS, Selection, SessionKey, TerminalCause, Update, WaitReason, VerifiedReplayInput,
+    AcceptedRecord, CapacityKind, EFFECTS, EVENTS, LIFECYCLE_BYTES, ManagerError,
+    Planner, Selection, SessionKey, TerminalCause, Update, WaitReason, VerifiedReplayInput,
     add, bound, room, session_key, validate_descriptor,
 };
 
@@ -31,7 +31,7 @@ impl Planner<'_> {
             return Err(ManagerError::InvalidRecord);
         }
         let ids = self.validate_record(record)?;
-        room(self.state.records.len(), CapacityKind::Records, RECORDS)?;
+        room(self.state.records.len(), CapacityKind::Records, self.limits.records)?;
 
         let mut assignments = Vec::new();
         let mut closes = Vec::new();
@@ -67,7 +67,7 @@ impl Planner<'_> {
                         room(
                             self.state.guards.closed_branches.len(),
                             CapacityKind::Branches,
-                            BRANCHES,
+                            self.limits.branches,
                         )?;
                         self.state.guards.closed_branches.insert(*branch, *reason);
                     }
@@ -239,7 +239,7 @@ impl Planner<'_> {
 
     fn reserve_session(&self, key: SessionKey) -> Result<(), ManagerError> {
         if !self.state.sessions.contains_key(&key) {
-            room(self.state.sessions.len(), CapacityKind::Sessions, SESSIONS)?;
+            room(self.state.sessions.len(), CapacityKind::Sessions, self.limits.sessions)?;
         }
         Ok(())
     }

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use poc_types::domain::{Cid, SessionId};
 
 use crate::{
-    ACTIONS, ActionEntry, ActionId, ActionIntent, ActionKind, ActionReceipt, ActionStatus,
+    ActionEntry, ActionId, ActionIntent, ActionKind, ActionReceipt, ActionStatus,
     CapacityKind, DEPENDENCIES, ManagerError, Phase, Planner, PreparedRef, Program, ReceiptOutcome,
     Selection, State, Update, WaitReason, bound, room, session_key,
 };
@@ -84,7 +84,7 @@ impl Planner<'_> {
         dependencies.sort_unstable();
         dependencies.dedup();
         bound(dependencies.len(), CapacityKind::Dependencies, DEPENDENCIES)?;
-        room(self.state.actions.len(), CapacityKind::Actions, ACTIONS)?;
+        room(self.state.actions.len(), CapacityKind::Actions, self.limits.actions)?;
         let id = ActionId {
             manager_id: self.binding.manager_id,
             worker: self.binding.worker,

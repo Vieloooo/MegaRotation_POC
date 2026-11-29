@@ -32,6 +32,7 @@ pub enum BridgeError {
     InvalidConfig,
     NonNativeProfile,
     Capacity,
+    RetainedCapacity { resource: &'static str, limit: usize, actual: usize },
     InvalidEncoding,
     InvalidResult,
     SourceMismatch,

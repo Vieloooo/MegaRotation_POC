@@ -31,7 +31,7 @@ use super::{
     M1Result, check, checked, governance::{self as gov, Scenario}, l1, problem,
     profile::*,
     public::{EspressoCapacityExceeded, Public, Submitted, initial_descriptor},
-    worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, durable_file},
+    worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, LONG_INSTALL_FRAME, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
         types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
@@ -656,6 +656,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         let finished = l1.finish();
         let stopped = if result.is_ok() && finished.is_ok() { end.stopped.map_or("REJECT", |stop|stop.reason) }
             else if result.as_ref().err().is_some_and(|error| error.is::<EspressoCapacityExceeded>()
+                || (hub.public.ordering_capacity() == sim_espresso::LogCapacity::LONG && long_capacity_error(error.as_ref()))
                 || error.to_string().contains("scheduler bound")) { "RESOURCE_LIMIT" }
             else { "REJECT" };
         let sealed = evidence.seal(stopped);
@@ -783,7 +784,7 @@ impl Hub {
             let dir = self.root.join(format!("worker-{node}"));
             fs::create_dir(&dir)?;
             fs::create_dir(dir.join("manager"))?;
-            let manager = Manager::new(
+            let manager = Manager::with_capacity(
                 ManagerBinding {
                     manager_id: Hash32::new(hash_parts(
                         b"PoC/M1/manager/v1",
@@ -802,13 +803,18 @@ impl Hub {
                         &[&genesis_bytes],
                     )),
                 },
+                self.public.ordering_capacity(),
             )?;
             let mut child = Command::new(&binary);
+            let long = self.long_install();
             child
-                .arg(if self.suite.is_some() { "--force-suite-worker" } else if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
+                .arg(if long { "--force-suite-long-worker" } else if self.suite.is_some() { "--force-suite-worker" } else if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
                 .arg(node.to_string())
-                .arg(&dir)
-                .stdin(Stdio::piped())
+                .arg(&dir);
+            if long {
+                child.arg(serde_json::to_string(&self.suite_binding().expect("bound long suite"))?);
+            }
+            child.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(File::create(dir.join("stderr.log"))?)
                 .kill_on_drop(true);
@@ -894,6 +900,29 @@ impl Hub {
     }
 }
 
+#[derive(Debug)]
+struct LongInstallCapacity { actual: usize }
+
+impl std::fmt::Display for LongInstallCapacity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "long M1 installation frame capacity: {} bytes exceeds {}", self.actual, LONG_INSTALL_FRAME)
+    }
+}
+impl std::error::Error for LongInstallCapacity {}
+
+fn long_capacity_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    use poc_session_manager::{CapacityKind, ManagerError};
+    error.is::<LongInstallCapacity>() || matches!(error.downcast_ref::<poc_viewer_gfr::GfrError>(),
+        Some(poc_viewer_gfr::GfrError::ReplayCapacity { .. }))
+        || matches!(error.downcast_ref::<poc_publication_bridge::BridgeError>(),
+            Some(poc_publication_bridge::BridgeError::RetainedCapacity { .. }))
+        || matches!(error.downcast_ref::<poc_publisher::PublisherError>(),
+            Some(poc_publisher::PublisherError::Store(poc_publisher::StoreError::SnapshotCapacity { .. })))
+        || matches!(error.downcast_ref::<ManagerError>(),
+            Some(ManagerError::Capacity { kind: CapacityKind::Programs | CapacityKind::Sessions |
+                CapacityKind::Branches | CapacityKind::Records | CapacityKind::Actions | CapacityKind::Results, .. }))
+}
+
 fn wall_time_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -910,7 +939,7 @@ impl Hub {
     fn commit_manager(&mut self, node: u32, input: ManagerInput) -> M1Result<()> {
         let worker = &mut self.workers[node as usize];
         let now = worker.last_manager_time_us;
-        let outcome = checked(worker.manager.plan(input, now))?;
+        let outcome = worker.manager.plan(input, now)?;
         let PlanOutcome::Planned(delta) = outcome else {
             return Err(problem(format!(
                 "M1 Manager unchanged or waited: {outcome:?}"
@@ -1082,6 +1111,10 @@ impl Hub {
                         inputs: self.public.inputs.clone(),
                         suite_run: self.suite_binding(),
                     })? };
+                    let hot = self.suite.is_some() && self.workers[node as usize].launched;
+                    if !hot {
+                        self.check_install_frame(frame.len())?;
+                    }
                     // Fsync the exact controlled install input before delivering it.
                     durable_file(
                         &self.root.join(if self.suite.is_some() { format!("worker-{node}/install-grant-{}.json",poc_types::hex(cid.as_bytes())) }
@@ -1097,19 +1130,13 @@ impl Hub {
                         }),
                     )?;
                     self.workers[node as usize].pending_prepare = Some((intent, install));
-                    if self.suite.is_some() && self.workers[node as usize].launched {
-                        let worker = &mut self.workers[node as usize];
-                        let next = worker.next_config.take().ok_or_else(|| problem("Force successor config missing"))?;
-                        check(worker.terminal && next.cid == *cid.as_bytes(), "Force install before worker terminal or wrong cid")?;
-                        worker.config = Some(next);
-                        worker.route_clock = None;
-                        worker.regional = Regional::default();
-                        worker.terminal = false;
-                        worker.local_stop_ack = None;
-                        worker.last_work = None;
+                    if hot {
+                        let worker = &self.workers[node as usize];
+                        check(worker.terminal && worker.next_config.as_ref().is_some_and(|next| next.cid == *cid.as_bytes()),
+                            "Force install before worker terminal or wrong cid")?;
                         self.grant_with_install(node, input::Kind::DriveReady(p::Empty {}), Some(&frame)).await?;
                     } else {
-                        self.send(node, &frame).await?;
+                        self.send_bounded(node, &frame, self.install_frame_limit()).await?;
                         self.workers[node as usize].launched = true;
                         self.schedule(self.now.tick, Event::Grant(node, input::Kind::RequestSample(p::Empty {})))?;
                     }
@@ -1188,9 +1215,28 @@ impl Hub {
         self.suite.as_ref().map(|suite| SuiteRun { run_id: suite.run_id, profile_hash: suite.profile_hash, cutoff_us: suite.end.condition.hard_end_us })
     }
 
+    fn long_install(&self) -> bool {
+        self.suite.is_some() && self.public.ordering_capacity() == sim_espresso::LogCapacity::LONG
+    }
+
+    fn install_frame_limit(&self) -> usize {
+        if self.long_install() { LONG_INSTALL_FRAME } else { wire::MAX_FRAME }
+    }
+
+    fn check_install_frame(&self, bytes: usize) -> M1Result<()> {
+        if self.long_install() && bytes > LONG_INSTALL_FRAME {
+            return Err(Box::new(LongInstallCapacity { actual: bytes }));
+        }
+        check(bytes > 0 && bytes <= self.install_frame_limit(), "M1 outgoing frame bound")
+    }
+
     async fn send(&mut self, node: u32, bytes: &[u8]) -> M1Result<()> {
+        self.send_bounded(node, bytes, wire::MAX_FRAME).await
+    }
+
+    async fn send_bounded(&mut self, node: u32, bytes: &[u8], limit: usize) -> M1Result<()> {
         check(
-            !bytes.is_empty() && bytes.len() <= wire::MAX_FRAME,
+            !bytes.is_empty() && bytes.len() <= limit,
             "M1 outgoing frame bound",
         )?;
         let tx = self.workers[node as usize]
@@ -1220,7 +1266,12 @@ impl Hub {
     }
 
     async fn grant_with_install(&mut self, node: u32, kind: input::Kind, install: Option<&[u8]>) -> M1Result<p::Ack> {
-        let cfg = self.cfg(node)?;
+        let cfg = if install.is_some() {
+            check(self.suite.is_some() && matches!(kind, input::Kind::DriveReady(_)), "invalid Force installation Grant kind")?;
+            self.workers[node as usize].next_config.clone().ok_or_else(|| problem("Force successor config missing"))?
+        } else {
+            self.cfg(node)?
+        };
         if self.next_step == 0 && let Some(suite) = &self.suite && let Some(delay) = suite.evidence.paused_grant_us()? {
             tokio::time::sleep(Duration::from_micros(delay)).await;
         }
@@ -1244,6 +1295,19 @@ impl Hub {
         };
         grant.grant_hash = wire::grant_hash(&grant).to_vec();
         let bytes = grant.encode_to_vec();
+        if let Some(install) = install {
+            check(bytes.len() <= wire::MAX_FRAME, "M1 embedded Grant frame bound")?;
+            let size = 37usize.checked_add(bytes.len()).and_then(|size| size.checked_add(install.len()))
+                .ok_or_else(|| problem("M1 installation frame length overflow"))?;
+            self.check_install_frame(size)?;
+            let worker = &mut self.workers[node as usize];
+            worker.config = worker.next_config.take();
+            worker.route_clock = None;
+            worker.regional = Regional::default();
+            worker.terminal = false;
+            worker.local_stop_ack = None;
+            worker.last_work = None;
+        }
         let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
         let mut detail = json!({
@@ -1265,7 +1329,11 @@ impl Hub {
             frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
             frame.extend_from_slice(&bytes);
             if let Some(install) = install { frame.extend_from_slice(install); }
-            self.send(node, &frame).await?;
+            if install.is_some() {
+                self.send_bounded(node, &frame, self.install_frame_limit()).await?;
+            } else {
+                self.send(node, &frame).await?;
+            }
         } else { self.send(node, &bytes).await?; }
         let rx = &mut self.workers[node as usize].rx;
         let bytes = tokio::time::timeout(WATCHDOG, async {
@@ -3758,6 +3826,22 @@ mod g4_tests {
     use super::*;
     use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
     use commonware_codec::Encode;
+
+    #[test]
+    fn final_capacity_hub_classifies_retention_without_relabeling_bad_evidence() {
+        use poc_publication_bridge::BridgeError;
+        use poc_publisher::{PublisherError, StoreError};
+        use poc_session_manager::{CapacityKind, ManagerError};
+        assert!(long_capacity_error(&BridgeError::RetainedCapacity {
+            resource:"StopLedger snapshots", limit:4, actual:5,
+        }));
+        assert!(long_capacity_error(&PublisherError::Store(StoreError::SnapshotCapacity{limit:4,actual:5})));
+        assert!(long_capacity_error(&ManagerError::Capacity {kind:CapacityKind::Records,limit:20_481}));
+        assert!(!long_capacity_error(&ManagerError::Capacity {kind:CapacityKind::Events,limit:64}));
+        assert!(!long_capacity_error(&BridgeError::Capacity));
+        assert!(!long_capacity_error(&BridgeError::InvalidResult));
+        assert!(!long_capacity_error(&PublisherError::Store(StoreError::Checksum)));
+    }
 
     #[test]
     fn g5_ready_releases_original_route_to_first_real_worker_ingress() {

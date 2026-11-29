@@ -26,7 +26,7 @@ pub(crate) struct Launch {
     pub suite_run: Option<SuiteRun>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SuiteRun {
     pub run_id: Id,
@@ -41,7 +41,13 @@ impl SuiteRun {
     }
 }
 
+pub(super) const LONG_INSTALL_FRAME: usize = crate::native_step_journal::LONG_M1_INSTALL_FRAME_LIMIT;
+
 pub(super) fn frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>> {
+    read_frame(reader, false, false)
+}
+
+fn read_frame(reader: &mut impl Read, long: bool, cold_launch: bool) -> Result<Option<Vec<u8>>> {
     let mut len = [0u8; 4];
     let count = reader.read(&mut len[..1]).map_err(io_error)?;
     if count == 0 {
@@ -49,11 +55,22 @@ pub(super) fn frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>> {
     }
     reader.read_exact(&mut len[1..]).map_err(io_error)?;
     let len = u32::from_be_bytes(len) as usize;
-    if len == 0 || len > MAX_FRAME {
+    if len == 0 || len > if long { LONG_INSTALL_FRAME } else { MAX_FRAME } {
         return Err(Error("invalid M1 worker frame length"));
     }
+    let mut tag = [0];
+    let prefix = if len > MAX_FRAME && !cold_launch {
+        reader.read_exact(&mut tag).map_err(io_error)?;
+        if tag[0] != FORCE_INSTALL {
+            return Err(Error("oversized non-install M1 worker frame"));
+        }
+        1
+    } else {
+        0
+    };
     let mut bytes = vec![0; len];
-    reader.read_exact(&mut bytes).map_err(io_error)?;
+    bytes[..prefix].copy_from_slice(&tag[..prefix]);
+    reader.read_exact(&mut bytes[prefix..]).map_err(io_error)?;
     Ok(Some(bytes))
 }
 
@@ -79,21 +96,34 @@ fn io_error(_: std::io::Error) -> Error {
 pub(super) const IDLE_RETIRE: &[u8] = b"PoC/M3/idle-retire/v1";
 
 pub(crate) fn run(pid: Pid, root: PathBuf, auto_force: bool) -> Result<()> {
-    run_worker(pid, root, auto_force, false)
+    run_worker(pid, root, auto_force, false, None)
 }
 
 pub(super) fn run_force_suite(pid: Pid, root: PathBuf) -> Result<()> {
-    run_worker(pid, root, false, true)
+    run_worker(pid, root, false, true, None)
 }
 
-fn run_worker(pid: Pid, root: PathBuf, auto_force: bool, force_suite: bool) -> Result<()> {
+pub(super) fn run_force_suite_long(pid: Pid, root: PathBuf, expected: SuiteRun) -> Result<()> {
+    run_worker(pid, root, false, true, Some(expected))
+}
+
+fn run_worker(
+    pid: Pid, root: PathBuf, auto_force: bool, force_suite: bool, expected_long: Option<SuiteRun>,
+) -> Result<()> {
+    let long_install = expected_long.is_some();
     let mut input = std::io::stdin();
-    let frame_bytes = frame(&mut input)?.ok_or(Error("M1 worker exited before assigned"))?;
+    let frame_bytes = read_frame(&mut input, long_install, true)?
+        .ok_or(Error("M1 worker exited before assigned"))?;
     if (auto_force || force_suite) && frame_bytes == IDLE_RETIRE {
         return durable_file(&root.join("idle-retire.bin"), &frame_bytes);
     }
     let launch: Launch =
         serde_json::from_slice(&frame_bytes).map_err(|_| Error("invalid M1 Launch"))?;
+    if let Some(expected) = expected_long
+        && launch.suite_run.as_ref() != Some(&expected)
+    {
+        return Err(Error("long M1 Launch does not match its controlled run"));
+    }
     let plans = launch.inputs.plans()?;
     let mut cfg = Resolved::normal(&plans, &launch.install.descriptor)?;
     if let Some(run) = &launch.suite_run { run.bind(&mut cfg); }
@@ -131,6 +161,7 @@ fn run_worker(pid: Pid, root: PathBuf, auto_force: bool, force_suite: bool) -> R
                     pid,
                     root,
                     steps,
+                    long_install,
                 }
                 .run(driver, &mut input, &mut output)
                 .await;
@@ -174,6 +205,9 @@ impl<'a> ForceDispatch<'a> {
         let (cid, rest) = rest.split_at_checked(32)?;
         let (len, rest) = rest.split_at_checked(4)?;
         let len = u32::from_be_bytes(len.try_into().ok()?) as usize;
+        if len > MAX_FRAME {
+            return None;
+        }
         let (grant_bytes, install) = rest.split_at_checked(len)?;
         let grant = Grant::decode(grant_bytes).ok()?;
         let install = match kind {
@@ -203,6 +237,7 @@ struct ForceSuiteWorker {
     pid: Pid,
     root: PathBuf,
     steps: StepJournal,
+    long_install: bool,
 }
 
 enum ForceReply {
@@ -218,7 +253,7 @@ impl ForceSuiteWorker {
         input: &mut impl Read,
         output: &mut impl Write,
     ) -> Result<()> {
-        while let Some(bytes) = frame(input)? {
+        while let Some(bytes) = read_frame(input, self.long_install, false)? {
             let reply = self.dispatch(driver, bytes).await?;
             let bytes = match reply {
                 ForceReply::Ack(ack) => {
@@ -313,6 +348,7 @@ impl ForceSuiteWorker {
             cid,
             self.install_hash,
             bytes,
+            false,
         )?))
     }
 
@@ -391,7 +427,7 @@ impl ForceSuiteWorker {
         driver.switch_m1_witness(terminal, policy, &self.root.join(format!("witness-{key}")))?;
         let ack = replica.step(driver, &grant).await?;
         let hash = install_hash(&bytes);
-        let ack = self.steps.commit_m1(grant, ack, cid, hash, dispatch)?;
+        let ack = self.steps.commit_m1(grant, ack, cid, hash, dispatch, self.long_install)?;
         self.installed.insert(cid);
         self.replica = Some(replica);
         self.cid = cid;
@@ -418,4 +454,70 @@ pub(crate) fn durable_file(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|directory| directory.sync_all())
         .map_err(io_error)?;
     Ok(())
+}
+
+
+#[cfg(test)]
+mod final_capacity_tests {
+    use super::*;
+
+    fn packet(payload: &[u8]) -> Vec<u8> {
+        [(payload.len() as u32).to_be_bytes().as_slice(), payload].concat()
+    }
+
+    #[test]
+    fn final_capacity_worker_keeps_install_and_ordinary_frame_bounds_separate() {
+        let mut launch = vec![b' '; LONG_INSTALL_FRAME];
+        launch[0] = b'{';
+        assert_eq!(
+            read_frame(&mut packet(&launch).as_slice(), true, true)
+                .unwrap()
+                .unwrap(),
+            launch
+        );
+        assert!(frame(&mut packet(&launch[..MAX_FRAME + 1]).as_slice()).is_err());
+        assert!(
+            read_frame(
+                &mut ((LONG_INSTALL_FRAME + 1) as u32).to_be_bytes().as_slice(),
+                true,
+                true
+            )
+            .is_err()
+        );
+
+        let grant = Grant {
+            input: Some(crate::native_wire::Input {
+                kind: Some(input::Kind::DriveReady(crate::native_wire::Empty {})),
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let mut install = vec![FORCE_INSTALL];
+        install.extend_from_slice(&[3; 32]);
+        install.extend_from_slice(&(grant.len() as u32).to_be_bytes());
+        install.extend_from_slice(&grant);
+        install.resize(LONG_INSTALL_FRAME, b' ');
+        let mut ordinary = packet(&install[..MAX_FRAME + 1]);
+        ordinary[4] = FORCE_STEP;
+        let mut input = ordinary.as_slice();
+        assert!(read_frame(&mut input, true, false).is_err());
+        assert_eq!(input.len(), ordinary.len() - 5);
+        let hot = read_frame(&mut packet(&install).as_slice(), true, false)
+            .unwrap()
+            .unwrap();
+        assert!(ForceDispatch::parse(&hot).unwrap().install.is_some());
+        assert!(frame(&mut packet(&install[..MAX_FRAME + 1]).as_slice()).is_err());
+        let mut bad = hot;
+        bad[33..37].copy_from_slice(&((MAX_FRAME + 1) as u32).to_be_bytes());
+        assert!(ForceDispatch::parse(&bad).is_none());
+        assert!(
+            read_frame(
+                &mut ((LONG_INSTALL_FRAME + 1) as u32).to_be_bytes().as_slice(),
+                true,
+                false
+            )
+            .is_err()
+        );
+        assert!(write_frame(&mut Vec::new(), &launch[..MAX_FRAME + 1]).is_err());
+    }
 }

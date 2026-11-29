@@ -433,19 +433,20 @@ impl Public {
             parameters,
             SOURCE.to_vec(),
         ))?;
-        checked(Publisher::create(
+        Publisher::create_with_capacity(
             root.join("publisher"),
             store_binding.clone(),
             publisher,
             BridgeStateCodec,
-        ))?;
-        let custody = checked(AttemptCustody::new(CustodyBinding {
+            capacity,
+        )?;
+        let custody = AttemptCustody::with_capacity(CustodyBinding {
             run: suite.map_or(native.run_id, |(run_id, _, _)| run_id),
             config: native.config_hash,
             source_id: SOURCE.to_vec(),
             owner_reference: OWNER.to_vec(),
-        }))?;
-        let stops = checked(StopLedger::new(StopLedgerBinding {
+        }, capacity)?;
+        let stops = StopLedger::with_capacity(StopLedgerBinding {
             config: config.clone(),
             expected: verification.clone(),
             parameters: parameters,
@@ -453,7 +454,7 @@ impl Public {
             l1_source: reader_l1.source_id().to_vec(),
             publisher_reader: READER.to_vec(),
             owner_reference: OWNER.to_vec(),
-        }))?;
+        }, capacity)?;
         for (name, bytes) in [
             ("config.bin", config.encode_checked()?),
             ("registry.bin", inputs.registry.encode_checked()?),
@@ -612,6 +613,18 @@ impl Public {
         Ok(q)
     }
 
+    fn open_publisher(&self) -> M1Result<Publisher<NativePublicationVerifier, BridgeStateCodec>> {
+        Ok(Publisher::open_with_capacity(
+            self.root.join("publisher"),
+            self.store_binding.clone(),
+            NativePublicationVerifier::new(
+                self.inputs.config.clone(), self.verification.clone(), self.parameters, SOURCE.to_vec(),
+            )?,
+            BridgeStateCodec,
+            self.ordering_capacity(),
+        )?)
+    }
+
     pub fn propose(&mut self, result: BridgeResult, tick: u64) -> M1Result<Submitted> {
         check(
             checked(self.stops.permit_dispatch(&result))?,
@@ -620,17 +633,7 @@ impl Public {
         if self.anvil_l1.is_none() {
             self.inputs.deliver_l1(&self.setup, &mut self.l1, tick)?;
         }
-        let mut publisher = checked(Publisher::open(
-            self.root.join("publisher"),
-            self.store_binding.clone(),
-            checked(NativePublicationVerifier::new(
-                self.inputs.config.clone(),
-                self.verification.clone(),
-                self.parameters,
-                SOURCE.to_vec(),
-            ))?,
-            BridgeStateCodec,
-        ))?;
+        let mut publisher = self.open_publisher()?;
         let context = Context {
             replay: &self.replay,
             finality: &self.finality,
@@ -646,13 +649,10 @@ impl Public {
             l1: public_l1(&self.anvil_l1, &self.l1),
             dep: self.setup.dep(),
         };
-        checked(publisher.offer(result.clone(), &inputs))?;
-        let submission = checked(publisher.prepare_attempt(&key, TickUs(tick)))?;
+        publisher.offer(result.clone(), &inputs)?;
+        let submission = publisher.prepare_attempt(&key, TickUs(tick))?;
         let q = self.next_proposal(tick, submission.exact_payload.as_ref())?;
-        let plan = checked(
-            self.custody
-                .plan_admit(submission.clone(), &ExactSubmission(&submission)),
-        )?;
+        let plan = self.custody.plan_admit(submission.clone(), &ExactSubmission(&submission))?;
         let hash = plan.candidate_hash();
         let receipt = Self::persist(
             &self.root,
@@ -663,7 +663,6 @@ impl Public {
         )?;
         checked(self.custody.confirm(plan, hash.as_bytes(), &receipt))?;
         let dispatch_ref = hash.as_bytes().to_vec();
-        checked(publisher.mark_dispatched(&submission.stable_id, dispatch_ref.clone()))?;
         let intent = Hash32::new(crate::hash_parts(
             b"PoC/M1/public-propose/v1",
             &[&q.to_be_bytes(), &dispatch_ref],
@@ -675,7 +674,7 @@ impl Public {
                 repeat: false,
             })
             .collect::<Vec<_>>();
-        let plan = checked(self.custody.plan_propose(intent, q, &schedule))?;
+        let plan = self.custody.plan_propose(intent, q, &schedule)?;
         let CustodyOperation::Propose { messages, .. } = plan.operation() else {
             return Err(super::problem("missing fresh custody propose"));
         };
@@ -684,6 +683,7 @@ impl Public {
             messages.as_slice() == submission.exact_payload.as_ref(),
             "proposal changed Publisher bytes",
         )?;
+        publisher.mark_dispatched(&submission.stable_id, dispatch_ref.clone())?;
         let hash = plan.candidate_hash();
         let receipt = Self::persist(
             &self.root,
@@ -727,7 +727,7 @@ impl Public {
         let result = (|| {
             let q = self.next_proposal(tick, &[])?;
             let intent = Hash32::new(crate::hash_parts(b"PoC/M3/Espresso heartbeat/v1", &[&q.to_be_bytes()]));
-            let plan = checked(self.custody.plan_propose(intent, q, &[]))?;
+            let plan = self.custody.plan_propose(intent, q, &[])?;
             let hash = plan.candidate_hash();
             let receipt = Self::persist(&self.root, &mut self.next_commit, "propose", hash, plan.candidate_bytes())?;
             checked(self.custody.confirm(plan, hash.as_bytes(), &receipt))?;
@@ -747,11 +747,12 @@ impl Public {
     }
 
     fn finalize_row(&mut self, q: u64, tick: u64) -> M1Result<(FinalizedBlock, Hash32)> {
-        let block = checked(self.espresso.finalize(q, TickUs(tick)))?.clone();
-        let plan = checked(self.custody.plan_finalize(&block))?;
+        let block = checked(self.espresso.preview_finalize(q, TickUs(tick)))?;
+        let plan = self.custody.plan_finalize(&block)?;
         let hash = plan.candidate_hash();
         let receipt = Self::persist(&self.root, &mut self.next_commit, "finalize", hash, plan.candidate_bytes())?;
         checked(self.custody.confirm(plan, hash.as_bytes(), &receipt))?;
+        check(checked(self.espresso.finalize(q, TickUs(tick)))? == &block, "Espresso finalization changed after preflight")?;
         let bytes = checked(sim_espresso::encode_finalized(SOURCE, &block))?;
         durable_file(&self.root.join("espresso").join(format!("{q:04}.bin")), &bytes)?;
         receive_ordering(&mut self.reader, block.clone(), tick)?;
@@ -766,7 +767,7 @@ impl Public {
         through: &ReplayPosition,
     ) -> M1Result<ReplayResult> {
         let metadata = RegionalMetadata::new(&self.inputs.config, l1)?;
-        Ok(gfr::advance_global(state,
+        let replay = gfr::advance_global(state,
             &ReplayReads { espresso: reader, l1 },
             &ReplayServices {
                 config: &self.inputs.config,
@@ -780,7 +781,11 @@ impl Public {
                 }),
             },
             Some(through),
-        ))
+        );
+        if let ReplayStatus::Reject(error @ gfr::GfrError::ReplayCapacity { .. }) = &replay.status {
+            return Err(Box::new(error.clone()));
+        }
+        Ok(replay)
     }
 
     pub fn finalize(&mut self, submitted: Submitted, tick: u64) -> M1Result<Value> {
@@ -788,23 +793,13 @@ impl Public {
         if self.anvil_l1.is_none() {
             self.inputs.deliver_l1(&self.setup, &mut self.l1, tick)?;
         }
-        let mut publisher = checked(Publisher::open(
-            self.root.join("publisher"),
-            self.store_binding.clone(),
-            checked(NativePublicationVerifier::new(
-                self.inputs.config.clone(),
-                self.verification.clone(),
-                self.parameters,
-                SOURCE.to_vec(),
-            ))?,
-            BridgeStateCodec,
-        ))?;
-        checked(publisher.mark_service_acknowledged(
+        let mut publisher = self.open_publisher()?;
+        publisher.mark_service_acknowledged(
             &submitted.submission.stable_id,
             &submitted.dispatch_ref,
             &block.proposal.messages,
             hash.as_bytes().to_vec(),
-        ))?;
+        )?;
         let context = Context {
             replay: &self.replay,
             finality: &self.finality,
@@ -821,7 +816,7 @@ impl Public {
         };
         let key = submitted.result.key();
         let prefix = checked(self.reader.require_prefix_through(submitted.q))?;
-        let status = checked(publisher.confirm_recorded(&key, &prefix, &inputs))?;
+        let status = publisher.confirm_recorded(&key, &prefix, &inputs)?;
         let ConfirmOutcome::Recorded { receipt, .. } = status else {
             return Err(super::problem(format!(
                 "M1 Publisher not Recorded: {status:?}"
@@ -862,22 +857,38 @@ impl Public {
             result.status == ReplayStatus::Ready || (self.auto && matches!(result.status, ReplayStatus::Wait { .. })),
             format!("M1 replay failed: {:?}", result.status),
         )?;
-        self.replay = result.state;
-        let mut records = Vec::new();
-        for index in old_records..self.replay.public_state().records.len() {
-            let record = checked(RecordDelivery::from_replay(&self.replay, index))?;
-            let plan = checked(self.stops.plan_record(&record))?;
-            let hash = plan.candidate_hash();
-            let receipt = Self::persist(
-                &self.root,
-                &mut self.next_commit,
-                "stop-record",
-                hash,
-                plan.candidate_bytes(),
-            )?;
-            checked(self.stops.confirm(plan, hash.as_bytes(), &receipt))?;
-            records.push((index as u64, record));
+        let next = result.state;
+        let mut records: Vec<(u64, RecordDelivery)> = Vec::new();
+        for index in old_records..next.public_state().records.len() {
+            let committed = (|| -> M1Result<RecordDelivery> {
+                let record = RecordDelivery::from_replay(&next, index)?;
+                let plan = self.stops.plan_record(&record)?;
+                let hash = plan.candidate_hash();
+                let receipt = Self::persist(
+                    &self.root,
+                    &mut self.next_commit,
+                    "stop-record",
+                    hash,
+                    plan.candidate_bytes(),
+                )?;
+                self.stops.confirm(plan, hash.as_bytes(), &receipt)?;
+                Ok(record)
+            })();
+            match committed {
+                Ok(record) => records.push((index as u64, record)),
+                Err(error) => {
+                    if let Some((_, last)) = records.last() {
+                        let through = &last.record().position;
+                        let prefix = self.advance_reader(&self.replay, &self.reader, self.public_l1(), through)?;
+                        check(prefix.state.public_state().pc.as_ref() == Some(through),
+                            "confirmed StopLedger prefix could not be replayed")?;
+                        self.replay = prefix.state;
+                    }
+                    return Err(error);
+                }
+            }
         }
+        self.replay = next;
         Ok((old_entries, records))
     }
 }
