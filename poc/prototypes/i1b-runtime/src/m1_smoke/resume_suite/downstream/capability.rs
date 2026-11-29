@@ -213,6 +213,10 @@ impl LiveDelivery {
             return Ok(());
         }
         let batch = self.port.batch.as_mut().expect("live batching");
+        if batch.held_boundary().is_some() {
+            out.missing.push("batcher_boundary_held_for_restart".into());
+            return Ok(());
+        }
         let (Some(batcher), Some(certifier)) = (
             matching_cursor(&batch.batcher, &driver.l1_prefix)?,
             matching_cursor(&batch.certifier, &driver.l1_prefix)?,

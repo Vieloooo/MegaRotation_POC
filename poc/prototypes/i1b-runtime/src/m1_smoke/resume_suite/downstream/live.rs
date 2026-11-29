@@ -6,11 +6,13 @@ use super::{
     ArtifactStore, Capabilities, Downstream, DownstreamConfig, GReplay, GRow, RowAcceptance,
     validate_delivery,
 };
+pub use crate::m1_smoke::force_suite::delivery::{BatcherBoundaryPhase, BatcherBoundaryTarget};
 use crate::m1_smoke::{check, problem};
 use batch_services::{
     accepted_view::{CurrentCursor, ReadError},
     transaction::LegacyTerms,
 };
+use l1_adapter::{Command, Reply};
 use poc_core::fixture::ValidatedDepFixture;
 use poc_derivation::{Derivation, DerivationConfig, VerifiedInputs};
 use poc_publication_bridge::RecordDelivery;
@@ -21,7 +23,10 @@ use poc_viewer_gfr::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[path = "capability.rs"]
 pub mod capability;
@@ -70,6 +75,16 @@ pub enum BatchFeedback {
     BatcherRunning(bool),
     CertifierRunning(bool),
     DaWritable(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BatcherBoundary {
+    pub target: BatcherBoundaryTarget,
+    pub pid: u32,
+    pub job_id: Option<Hash32>,
+    pub tx_hash: Option<Hash32>,
+    pub nonce: u64,
+    pub evidence_ref: FileRef,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -199,6 +214,118 @@ impl LiveDelivery {
         self.started = true;
         self.invalidate_capabilities();
         Ok(opened)
+    }
+
+    /// Arm one X02 observation before the named range reaches the selected step.
+    pub fn arm_batcher_boundary(
+        &mut self,
+        at: Delivery,
+        target: BatcherBoundaryTarget,
+    ) -> PortResult<()> {
+        validate_delivery(at)?;
+        check(
+            self.started && target.first_height != 0,
+            "X02 requires a started Batcher and a positive height",
+        )?;
+        self.port
+            .batch
+            .as_mut()
+            .expect("live batching")
+            .arm_boundary(at, target)
+    }
+
+    /// Available after the exact step; the original job is held until explicit continuation.
+    pub fn batcher_boundary(&self) -> Option<&BatcherBoundary> {
+        self.port
+            .batch
+            .as_ref()?
+            .boundary
+            .as_ref()?
+            .reached
+            .as_ref()
+            .and_then(|hit| hit.output.as_ref())
+    }
+
+    /// Offer the actual Submit or Mine result from the single driver before its named deliveries.
+    pub fn observe_batcher_l1_boundary(
+        &mut self,
+        at: Delivery,
+        command: &Command,
+        reply: &Reply,
+        command_ref: &FileRef,
+        rpc_ref: &FileRef,
+    ) -> PortResult<Option<BatcherBoundary>> {
+        validate_delivery(at)?;
+        let batch = self.port.batch.as_mut().expect("live batching");
+        let Some(target) = batch.pending_boundary() else {
+            batch.persist_boundary(&self.store)?;
+            return Ok(None);
+        };
+        let (Some(outbox), Some(enqueue)) = (&batch.outbox, &batch.enqueue) else {
+            return Ok(None);
+        };
+        let armed_at = batch
+            .boundary
+            .as_ref()
+            .expect("armed X02 boundary")
+            .armed_at;
+        if reply.reference_us < armed_at.delivered_tick_us
+            || reply.reference_us != at.delivered_tick_us
+        {
+            return Ok(None);
+        }
+        let command_name = format!("{:08}-command.json", command.id);
+        let rpc_name = format!("{:08}-rpc.json", command.id);
+        let command_path = Path::new(&command_ref.path);
+        let rpc_path = Path::new(&rpc_ref.path);
+        check(
+            command_path.parent() == rpc_path.parent()
+                && command_path.file_name().and_then(|part| part.to_str())
+                    == Some(command_name.as_str())
+                && rpc_path.file_name().and_then(|part| part.to_str()) == Some(rpc_name.as_str()),
+            "X02 driver archive files do not bind the same command ID",
+        )?;
+        let archived: Value = serde_json::from_slice(&self.store.read(command_ref)?)?;
+        check(
+            archived == json!({"command":command,"reply":reply}),
+            "X02 driver archive differs from the observed command and reply",
+        )?;
+        let rpc: Vec<Value> = serde_json::from_slice(&self.store.read(rpc_ref)?)?;
+        let Some(evidence) = batch.delivery.driver_boundary(
+            target,
+            command,
+            reply,
+            at.delivered_tick_us,
+            &batch.batcher.prefix,
+            &rpc,
+            [command_ref, rpc_ref],
+        )?
+        else {
+            return Ok(None);
+        };
+        check(
+            evidence.job_id == Some(outbox.job_id)
+                && evidence.tx_hash == Some(enqueue.tx_hash)
+                && evidence.tx_hash == Some(outbox.tx_hash)
+                && evidence.nonce == outbox.nonce,
+            "X02 driver step differs from the released outbox",
+        )?;
+        let reached = batch.reach_boundary(at, evidence, &self.store)?;
+        self.invalidate_capabilities();
+        Ok(Some(reached))
+    }
+
+    /// Resume normal polling after the matched process has exited and reopened its original journal.
+    pub fn resume_batcher_boundary(&mut self, at: Delivery) -> PortResult<FileRef> {
+        validate_delivery(at)?;
+        let reference = self
+            .port
+            .batch
+            .as_mut()
+            .expect("live batching")
+            .resume_boundary(at, &self.store)?;
+        self.invalidate_capabilities();
+        Ok(reference)
     }
 
     /// Freeze this reader immediately before the exact verified CursorSet.
@@ -664,6 +791,7 @@ impl LiveDelivery {
                 )],
             });
         }
+        batch.persist_boundary(&self.store)?;
         let mut gaps = [&batch.batcher, &batch.certifier]
             .into_iter()
             .zip([BatchService::Batcher, BatchService::Certifier])
@@ -709,6 +837,7 @@ impl LiveDelivery {
         let batch = self.port.batch.as_ref().expect("live batching");
         if prior_reservation != batch.delivery.reserved_terms()
             || prior_raw != batch.outbox.as_ref().map(|tx| tx.tx_hash)
+            || self.batcher_boundary().is_some()
         {
             self.invalidate_capabilities();
         }

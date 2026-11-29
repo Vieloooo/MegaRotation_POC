@@ -14,7 +14,9 @@ use super::{PortResult, api::*};
 use crate::m1_smoke::{
     check, checked,
     force_suite::{
-        delivery::{Delivery as BatchDelivery, PreparedBatch},
+        delivery::{
+            BatchPreparation, BatcherBoundaryEvidence, Delivery as BatchDelivery, PreparedBatch,
+        },
         delivery_source::SOURCE_ID,
         types::L1EnqueueStatus,
     },
@@ -27,6 +29,7 @@ use batch_services::{
     transaction::LegacyTerms,
 };
 use l1_adapter::Config;
+use live::{BatcherBoundary, BatcherBoundaryPhase, BatcherBoundaryTarget};
 use poc_core::fixture::ValidatedDepFixture;
 use poc_derivation::{Derivation, DerivationConfig, VerifiedInputs};
 use poc_types::domain::{DepFixture, PublicConfig};
@@ -372,11 +375,8 @@ impl DownstreamPort for Downstream {
                 )?)])
             }
             DeliveryInput::BatcherRunning(running) => {
-                let receipt = batch.delivery.set_batcher_running(running)?;
-                Ok(vec![DownstreamOutput::Evidence(self.artifacts.record(
-                    "batcher-process",
-                    &json!({"delivery":at,"available":running,"process":receipt}),
-                )?)])
+                let reference = batch.change_process(at, running, &self.artifacts)?;
+                Ok(vec![DownstreamOutput::Evidence(reference)])
             }
             DeliveryInput::CertifierRunning(running) => {
                 batch.delivery.set_certifier_available(running);
@@ -424,6 +424,49 @@ struct BatchPort {
     l1_genesis: Hash32,
     outbox: Option<PreparedBatch>,
     enqueue: Option<L1EnqueueReceipt>,
+    boundary: Option<BatchBoundaryGate>,
+}
+
+struct BatchBoundaryGate {
+    target: BatcherBoundaryTarget,
+    armed_at: Delivery,
+    reached: Option<BatchBoundaryHit>,
+}
+
+struct BatchBoundaryHit {
+    output: Option<BatcherBoundary>,
+    at: Delivery,
+    evidence: BatcherBoundaryEvidence,
+    enqueue: Option<L1EnqueueReceipt>,
+    stopped: Option<BoundaryProcess>,
+    reopened: Option<BoundaryProcess>,
+}
+
+struct BoundaryProcess {
+    at: Delivery,
+    receipt: Value,
+    reference: Option<FileRef>,
+}
+
+impl BoundaryProcess {
+    fn record(&mut self, store: &ArtifactStore, running: bool) -> PortResult<FileRef> {
+        if self.reference.is_none() {
+            self.reference = Some(store.record(
+                "batcher-process",
+                &json!({"delivery":self.at,
+                "available":running,"process":self.receipt}),
+            )?);
+        }
+        Ok(self
+            .reference
+            .as_ref()
+            .expect("archived Batcher transition")
+            .clone())
+    }
+}
+
+fn boundary_order(at: Delivery) -> (u64, u64, u64) {
+    (at.delivered_tick_us, at.causal_wave, at.event_id)
 }
 
 impl BatchPort {
@@ -452,7 +495,191 @@ impl BatchPort {
             certifier_g: config.certifier_g,
             outbox: None,
             enqueue: None,
+            boundary: None,
         })
+    }
+
+    fn arm_boundary(&mut self, at: Delivery, target: BatcherBoundaryTarget) -> PortResult<()> {
+        if let Some(gate) = &self.boundary {
+            return check(
+                gate.target == target,
+                "another X02 boundary is already armed",
+            );
+        }
+        self.boundary = Some(BatchBoundaryGate {
+            target,
+            armed_at: at,
+            reached: None,
+        });
+        Ok(())
+    }
+
+    fn pending_boundary(&self) -> Option<BatcherBoundaryTarget> {
+        self.boundary
+            .as_ref()
+            .filter(|gate| gate.reached.is_none())
+            .map(|gate| gate.target)
+    }
+
+    fn held_boundary(&self) -> Option<&BatchBoundaryHit> {
+        self.boundary.as_ref()?.reached.as_ref()
+    }
+
+    fn reach_boundary(
+        &mut self,
+        at: Delivery,
+        evidence: BatcherBoundaryEvidence,
+        store: &ArtifactStore,
+    ) -> PortResult<BatcherBoundary> {
+        let gate = self.boundary.as_mut().expect("armed X02 boundary");
+        check(
+            gate.reached.is_none() && boundary_order(at) > boundary_order(gate.armed_at),
+            "X02 boundary was already reached or predates its request",
+        )?;
+        gate.reached = Some(BatchBoundaryHit {
+            output: None,
+            at,
+            evidence,
+            enqueue: self.enqueue.clone(),
+            stopped: None,
+            reopened: None,
+        });
+        Ok(self
+            .persist_boundary(store)?
+            .expect("newly reached X02 boundary")
+            .clone())
+    }
+
+    fn persist_boundary(&mut self, store: &ArtifactStore) -> PortResult<Option<&BatcherBoundary>> {
+        let Some(gate) = self.boundary.as_mut() else {
+            return Ok(None);
+        };
+        let Some(hit) = gate.reached.as_mut() else {
+            return Ok(None);
+        };
+        if hit.output.is_none() {
+            let evidence = &hit.evidence;
+            let journal_ref =
+                store.record_bytes("x02-batcher-journal", "json", &evidence.journal_bytes)?;
+            let reference = store.record("x02-batcher-boundary", &json!({"armed_at":gate.armed_at,
+                "delivery":hit.at,"target":gate.target,"batcher":evidence,"journal_ref":journal_ref,"enqueue":hit.enqueue}))?;
+            hit.output = Some(BatcherBoundary {
+                target: gate.target,
+                pid: evidence.pid,
+                job_id: evidence.job_id,
+                tx_hash: evidence.tx_hash,
+                nonce: evidence.nonce,
+                evidence_ref: reference,
+            });
+        }
+        Ok(hit.output.as_ref())
+    }
+
+    fn change_process(
+        &mut self,
+        at: Delivery,
+        running: bool,
+        store: &ArtifactStore,
+    ) -> PortResult<FileRef> {
+        let Some(hit) = self
+            .boundary
+            .as_mut()
+            .and_then(|gate| gate.reached.as_mut())
+        else {
+            let receipt = self.delivery.set_batcher_running(running)?;
+            return store.record(
+                "batcher-process",
+                &json!({"delivery":at,"available":running,"process":receipt}),
+            );
+        };
+        check(
+            hit.output.is_some(),
+            "X02 boundary evidence is not yet durable",
+        )?;
+        let after = if running {
+            let stopped = hit
+                .stopped
+                .as_mut()
+                .ok_or_else(|| problem("X02 requires exit before reopen"))?;
+            stopped.record(store, false)?;
+            stopped.at
+        } else {
+            check(
+                hit.reopened.is_none(),
+                "X02 must continue before another exit",
+            )?;
+            hit.at
+        };
+        check(
+            boundary_order(at) > boundary_order(after),
+            "X02 process action is out of order",
+        )?;
+        let slot = if running {
+            &mut hit.reopened
+        } else {
+            &mut hit.stopped
+        };
+        if let Some(saved) = slot {
+            return saved.record(store, running);
+        }
+        let receipt = self.delivery.set_batcher_running(running)?;
+        match receipt["event"].as_str() {
+            Some("exited") if !running => {
+                check(
+                    receipt["pid"] == hit.evidence.pid
+                        && receipt["journal_hash"] == json!(hit.evidence.journal_hash)
+                        && receipt["stopped_by_request"] == true,
+                    "X02 exit differs from the matched live child and journal",
+                )?;
+            }
+            Some("opened") if running => {
+                check(
+                    receipt["pid"]
+                        .as_u64()
+                        .is_some_and(|pid| pid != u64::from(hit.evidence.pid))
+                        && receipt["journal_hash"] == json!(hit.evidence.journal_hash),
+                    "X02 child did not reopen the matched journal after exit",
+                )?;
+            }
+            _ => {
+                return Err(problem(
+                    "X02 process did not perform the requested transition",
+                ));
+            }
+        }
+        slot.insert(BoundaryProcess {
+            at,
+            receipt,
+            reference: None,
+        })
+        .record(store, running)
+    }
+
+    fn resume_boundary(&mut self, at: Delivery, store: &ArtifactStore) -> PortResult<FileRef> {
+        let hit = self
+            .held_boundary()
+            .ok_or_else(|| problem("no reached X02 boundary"))?;
+        let (Some(stopped), Some(reopened)) = (&hit.stopped, &hit.reopened) else {
+            return Err(problem(
+                "X02 resume requires the verified child exit and reopen",
+            ));
+        };
+        check(
+            boundary_order(at) > boundary_order(reopened.at),
+            "X02 continuation must follow reopen",
+        )?;
+        let (Some(stopped), Some(reopened)) = (&stopped.reference, &reopened.reference) else {
+            return Err(problem(
+                "X02 process transition evidence has not been archived",
+            ));
+        };
+        let reference = store.record(
+            "x02-batcher-continued",
+            &json!({"delivery":at,
+            "boundary":hit.output.as_ref().expect("recorded X02 boundary").evidence_ref,"stopped":stopped,"opened":reopened}),
+        )?;
+        self.boundary = None;
+        Ok(reference)
     }
 
     fn feed(&mut self, name: &str) -> PortResult<&mut ServiceFeed> {
@@ -531,6 +758,9 @@ impl BatchPort {
         at: Delivery,
         store: &ArtifactStore,
     ) -> PortResult<Option<DownstreamOutput>> {
+        if self.held_boundary().is_some() {
+            return Ok(None);
+        }
         match self.delivery.reconcile(at.event_id, &self.batcher.prefix) {
             Ok(Some(terminal)) => {
                 let reference = store.record("batch-terminal", &json!({
@@ -553,6 +783,20 @@ impl BatchPort {
         store: &ArtifactStore,
     ) -> PortResult<Vec<DownstreamOutput>> {
         let mut output = Vec::new();
+        if self.held_boundary().is_some() {
+            return Ok(vec![DownstreamOutput::Wait(Wait {
+                reader: self.batcher_g,
+                next_gfr_position: None,
+                l1_position: None,
+                missing: vec!["batcher_boundary_held_for_restart".into()],
+            })]);
+        }
+        if let Some(gate) = &self.boundary {
+            check(
+                boundary_order(at) > boundary_order(gate.armed_at),
+                "X02 poll predates its arm",
+            )?;
+        }
         if let Some(terminal) = self.reconcile_outbox(at, store)? {
             return Ok(vec![terminal]);
         }
@@ -573,7 +817,10 @@ impl BatchPort {
         let Some(terms) = self.delivery.reserved_terms().or(self.terms) else {
             return Ok(output);
         };
-        match self.delivery.prepare(
+        let target = self.pending_boundary().filter(|target| {
+            target.phase != BatcherBoundaryPhase::SignedUnsent || self.outbox.is_none()
+        });
+        match self.delivery.prepare_until(
             at.event_id,
             at.delivered_tick_us,
             batch_cursor,
@@ -581,8 +828,13 @@ impl BatchPort {
             &sources[&self.batcher_g].source,
             &sources[&self.certifier_g].source,
             terms,
+            target,
         ) {
-            Ok(Some(batch)) => {
+            Ok(BatchPreparation::Boundary(evidence)) => {
+                let hit = self.reach_boundary(at, evidence, store)?;
+                output.push(DownstreamOutput::Evidence(hit.evidence_ref));
+            }
+            Ok(BatchPreparation::Progress(Some(batch))) => {
                 if batch.prev_written_at != batch_cursor.written_at() {
                     self.outbox = Some(batch);
                     output.push(DownstreamOutput::Evidence(store.record(
@@ -611,7 +863,7 @@ impl BatchPort {
                 }
                 self.outbox = Some(batch);
             }
-            Ok(None) => {}
+            Ok(BatchPreparation::Progress(None)) => {}
             Err(ReadError::Wait(reason)) => {
                 output.push(DownstreamOutput::Wait(Wait {
                     reader: self.batcher_g,
