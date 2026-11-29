@@ -4,12 +4,12 @@
   "host_id": "remote-ssh-discovered:xuelab_jump",
   "code_base": "3fbf7a672271068d2e2a4cd7f8af465f521a6abc",
   "doc_base": "c8a923427f7778fef7885f4af2cc53f73ab308aa",
-  "phase": "E2 formal run complete, archival limit exceeded; P1 running; revised actual-window stop and missing batch stream in new candidate",
+  "phase": "Corrected end-to-end E2 on b813a51 executing; E2-pause, P1 and B1 dispatched; directed T11 component evidence accepted",
   "monitor": {
     "interval_minutes": 20,
     "timezone": "Asia/Shanghai",
     "mode": "independent 20-minute status snapshots; idle coordinator wake enabled",
-    "last_event": "2026-11-30T04:55:52.557075+08:00",
+    "last_event": "2026-11-30T05:47:13.153489+08:00",
     "enabled": true,
     "worker_pid": 1400200,
     "live_file": ".build/commander-jobs/resume-suite-20261130/coordinator/monitor-live.json",
@@ -32,14 +32,14 @@
   },
   "jobs": {
     "RS01": {
-      "state": "remaining_Hub_fault_routes_and_N64",
+      "state": "corrected unified candidate and regressions",
       "thread_id": "01a2283b-860d-7503-b3fc-6f22252fa770",
       "worktree": "/home/jy/.codex/worktrees/42df/megaroation_poc",
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T04:55:42.182933+08:00",
-      "next_check_at": "2026-11-30T05:15:42.182933+08:00",
+      "last_checked_at": "2026-11-30T05:35:45.706135+08:00",
+      "next_check_at": "2026-11-30T05:55:45.706135+08:00",
       "start": "2026-11-30T00:55:19+08:00",
       "created_via": "codex exec --worktree; persisted thread.started and turn.started",
       "settings_evidence": {
@@ -82,7 +82,9 @@
         "events": 71229
       },
       "completed_fix_ref": "47549a3adf0f2fe1ed6e3f18a55343ce8fe93e3d",
-      "work_in_progress": "1e1d846"
+      "work_in_progress": "1e1d846",
+      "last_native_lib": "83 passed, 4 ignored, 0 failed",
+      "native_lib_log": ".build/commander-jobs/resume-suite-20261130/rs01/check-propagated-422c266/native-lib.log"
     },
     "RS02": {
       "state": "remaining_component_governance_boundaries",
@@ -91,8 +93,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T04:52:11.627408+08:00",
-      "next_check_at": "2026-11-30T05:12:11.627408+08:00",
+      "last_checked_at": "2026-11-30T05:32:14.839010+08:00",
+      "next_check_at": "2026-11-30T05:52:14.839010+08:00",
       "start": "2026-11-30T01:11:57+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -123,8 +125,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T04:52:11.627408+08:00",
-      "next_check_at": "2026-11-30T05:12:11.627408+08:00",
+      "last_checked_at": "2026-11-30T05:32:14.839010+08:00",
+      "next_check_at": "2026-11-30T05:52:14.839010+08:00",
       "start": "2026-11-30T01:11:53+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -166,8 +168,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T04:52:21.972349+08:00",
-      "next_check_at": "2026-11-30T05:12:21.972349+08:00",
+      "last_checked_at": "2026-11-30T05:32:25.293277+08:00",
+      "next_check_at": "2026-11-30T05:52:25.293277+08:00",
       "start": "2026-11-30T01:12:00+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -191,8 +193,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T04:55:52.557075+08:00",
-      "next_check_at": "2026-11-30T05:15:52.557075+08:00",
+      "last_checked_at": "2026-11-30T05:35:56.039805+08:00",
+      "next_check_at": "2026-11-30T05:55:56.039805+08:00",
       "start": "2026-11-30T00:55:33+08:00",
       "created_via": "codex exec --worktree; persisted thread.started and turn.started",
       "settings_evidence": {
@@ -209,27 +211,28 @@
       "review": "schema and declared examples validated; five 11-height traces independently recomputed",
       "last_checkpoint_at": "2026-11-30T01:05:47+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
-      "checker_candidate": "e3aa439600bc0918612639b4e14a5800b668e486",
+      "checker_candidate": "5716f5053424f8c65145a781b4adcef0753c6c4f",
       "component_evidence": "coordinator reran seven lightweight tests, all passed; complete native case verdict still open",
       "evidence": ".build/commander-jobs/resume-suite-20261130/coordinator/6795931-rs04-checkpoints.json",
       "pending": "first integrated E2 archive for full independent replay",
       "boundary_index": "9d2ab6cc1c5d1565dc733e930af52c801fffe5d4",
       "boundary_arms": {
-        "verified_at_required_layer": 26,
+        "verified_at_required_layer": 27,
         "partial": 20,
-        "no_original": 6
+        "no_original": 5
       },
-      "independent_prefix": ".build/commander-jobs/resume-suite-20261130/rs05/live-e2/formal-e2-55d95c8/attempt-01/prefix-000037564/review.json"
+      "independent_prefix": ".build/commander-jobs/resume-suite-20261130/rs05/live-e2/formal-e2-55d95c8/attempt-01/prefix-000037564/review.json",
+      "last_verified_T11": ".build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/short_acceptance.json"
     },
     "RS06": {
-      "state": "formal_P1_in_progress_preparing_next_corpus",
+      "state": "running_formal_E2_pair_P1_B1",
       "thread_id": "01a22858-569d-7d42-9355-28bd6cf714d5",
       "worktree": "/home/jy/.codex/worktrees/8b71/megaroation_poc",
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T04:47:01.334997+08:00",
-      "next_check_at": "2026-11-30T05:07:01.334997+08:00",
+      "last_checked_at": "2026-11-30T05:47:13.153489+08:00",
+      "next_check_at": "2026-11-30T06:07:13.153489+08:00",
       "start": "2026-11-30T01:26:47+08:00",
       "depends_on": "afcb41ad68ef38ce88122904c9258cbba021471e",
       "settings_evidence": {
@@ -249,21 +252,36 @@
       "accepted_pair_helper": "a2a6185bf8cf121e78c57bb4d849fd70729f7526",
       "accepted_boundary_source": "c0edee63a5dcfac8ad9961d404a72d5d59de42da",
       "runtime_accounting": "1848450e12133ccb8786d51970e803edccf2705c",
-      "corpus_cases": 43,
+      "corpus_cases": 45,
       "positioned_input": "7c1697297f55fd64563c21ec58a03a0eb08825d9",
       "directed_binding": "ce854483346d228cca156ffef6cc10efb6bf449b",
       "resource_estimate": ".build/commander-jobs/resume-suite-20261130/rs06/resource-55d95c8/resource-estimate.json",
       "wall_limit_seconds": 4800,
-      "release_under_test": "47549a3adf0f2fe1ed6e3f18a55343ce8fe93e3d",
+      "release_under_test": "b813a511c86530e03d7a4b56f7b8f3a9f4eeabd2",
       "next_stop": "both_d_verify_next_regular",
       "next_corpus_definition": "success cases from actual h-prime through h-prime + 11; original signed inputs kept intact"
     }
   },
   "release_sha": null,
-  "integration_sha": "b762bef1b2ba6ec7ba006f173c7fc9c4cc9f7a46",
+  "integration_sha": "7df0a4533a41f699d36a0d860347377ee734b3fa",
   "interface_release_sha": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
   "formal_case_passes": [],
   "release_under_test": {
+    "commit": "b813a511c86530e03d7a4b56f7b8f3a9f4eeabd2",
+    "scope": [
+      "E2",
+      "E2 650 ms pair",
+      "P1",
+      "B1"
+    ],
+    "review_card_sha256": "b2a709e3088a57776d8a130678b0cf2cd6c52ab9d1df2948a04b2c2a93be2938",
+    "m1_sha256": "d483ad1520392d15df36fa84317c7c3d23057a3ee8da2dbb3b74fd942f67de78",
+    "batcher_sha256": "caf3e5560a73d8d8e7ee28b1f08fbb67b988e2aadffb9ca540c2807f62b9809e",
+    "current_e2_attempt": ".build/commander-jobs/resume-suite-20261130/rs06/formal-b813a51-E2-20261129T213827356533502Z-002",
+    "stop": "both_d_verify_next_regular",
+    "status": "E2 EXECUTING; pair/P1/B1 dispatched"
+  },
+  "prior_release": {
     "commit": "47549a3adf0f2fe1ed6e3f18a55343ce8fe93e3d",
     "scope": [
       "E2",
@@ -273,7 +291,7 @@
     "batcher_sha256": "fa77c9c8a2dce1bd7a8a614151a2c96cda1f377a59ab224dcdecd4fd15f04087",
     "review_card_sha256": "52fe608b6ac3e795dcdf8bc1425ef12815c08d6be28f9ae2eaafb3be1091db53",
     "current_e2_attempt": ".build/commander-jobs/resume-suite-20261130/rs06/formal-47549a3-E2-20261129T200627150759796Z-001",
-    "status": "E2 SEALED, P1 EXECUTING",
+    "status": "E2 and P1 sealed, native complete, archive caps exceeded",
     "verified_behavior_prefix": ".build/commander-jobs/resume-suite-20261130/coordinator/47549a3-corrected-E2-prefix.json",
     "verified_window": ".build/commander-jobs/resume-suite-20261130/coordinator/47549a3-e2-timeline.json",
     "p1_attempt": ".build/commander-jobs/resume-suite-20261130/rs06/formal-47549a3-P1-20261129T203925621018687Z-001",
@@ -283,6 +301,8 @@
     "e2_original_checker": "FAIL: flat position absent in nested raw cut",
     "e2_independent_checker": "INCONCLUSIVE: original archive was marked truncated; missing batches pair stream",
     "e2_manifest_sha256": "fa83b1ffde3dfd2fdc9dfe7b5634366b4f7296bd491532296248b1d7113eba12",
-    "e2_p1_prefix": ".build/commander-jobs/resume-suite-20261130/coordinator/47549a3-E2-P1-prefix.json"
+    "e2_p1_prefix": ".build/commander-jobs/resume-suite-20261130/coordinator/47549a3-E2-P1-prefix.json",
+    "p1_state": "original runner FAIL due raw layout; latest independent INCONCLUSIVE truncated",
+    "p1_indexed_bytes": 1371519295
   }
 }
