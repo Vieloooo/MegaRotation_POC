@@ -24,3 +24,17 @@ flock --close /tmp/megaroation-poc-heavy.lock cargo test --locked --offline \\
 ```
 
 归档测试另用 `-- --ignored --nocapture` 仅执行 `rs02_boundary_x06_native_final_subject_from_archive` 并给出 `RS02_R2_ORIGINAL`。Rust 持久观察及 outbox 由 `RS04_EVIDENCE` 绑定为新目录，Python codec 使用 `RS04_PYTHON`。独立合约负测命令及固定输入放在同一数据目录的运行脚本。每次试验保留实际 stdout/stderr、首个失败信息或明确通过、自动摘要和原件路径。
+
+## 实际结果与首差
+
+- Rust `0ede0cc612304e068a571adc2fe8855657a943bc` 在独立源码覆盖中通过 7 个 RS04/请求 guard 向量，另单独通过同 subject 原生 Final 归档验签。原件为数据盘 `governance-rust.794XXa`。T05 两臂各将编号 1、序号 1 的两签提案销记，再商定并放行编号 2、序号 2；随后的成功收录和 finalized 回馈为组件模型。X04 两个独立签名服务停止时只有 signer 0 签且零放行，单人停机时两个不同服务实际签署，同一 outbox 在重开后保持原字节和 nonce。
+- Anvil `4c3fdda926a2305112600054a134f170ccaefa61` 在 b32、b33、b34 实际收录三个错误 RESUME，收据状态均为 0、日志为空，真实 Inbox cursor 和治理序号保持。原件为 `governance-boundary-evidence.jQfqqr/anvil`。测试源在上述两个提交之间保持同一 Python 文件。独立复核重解异常签名包、原交易以及实际具名读者位置。
+- 首次 `cb7bfae` 的 Rust 少引入回执类型，Anvil 测试误用另一 fixture caller 产生不同域。修复后 `4c3fdda` 首差分别为 X04 的 `PUBLISHER_PATH_NOT_READY` 和 T05 继任签署人 0 只累积两个新 q。两项都是向量输入：实送 X04 路径，且两位继任者从已见最大 q 之后逐步推进。最终测试全过。早期日志和原件目录保留，不从失败日志推断生产 reducer 缺陷。
+- 供 RS05 使用的数据盘索引为 `governance-boundaries-result.json`。X06 的冻结原请求、三票拒绝和原四票公开可单列为组件证据。签后实际参与故障与其公开截止未在本次同组整机执行，继续标未验收。
+
+```sh
+flock --close -w 1800 /tmp/megaroation-poc-heavy.lock bash "$RS02_JOB/replay-governance-candidate.sh" 4c3fdda926a2305112600054a134f170ccaefa61
+flock --close -w 1800 /tmp/megaroation-poc-heavy.lock bash "$RS02_JOB/recheck-governance-rust.sh" 0ede0cc612304e068a571adc2fe8855657a943bc
+```
+
+第一条同时保留中间 Rust 首差和三笔 Anvil 回滚。第二条验证 Rust 矩阵最终版本。两个命令都按该目录的固定工具和先前原件运行。
