@@ -72,7 +72,7 @@ pub(crate) fn sign(key: &PrivateKey, request: &ProbeRequest) -> Vec<u8> {
 
 /// Check the complete issued challenge set against the frozen registration and
 /// run scope, then independently authenticate each received reply.
-pub(super) fn verify_round(
+pub(crate) fn verify_round(
     run_id: Hash32,
     config_hash: Hash32,
     origin_us: u64,

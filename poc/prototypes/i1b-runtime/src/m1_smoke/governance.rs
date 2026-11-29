@@ -7,6 +7,9 @@ use sim_espresso::{FinalizedLogReader, PublicTimeUs, ReaderState};
 
 use super::{M1Result, checked, l1, m5, profile::{SECOND, SOURCE}, public::Public};
 
+#[path = "resume_suite/governance/mod.rs"]
+pub(crate) mod resume;
+
 pub(super) const OUTAGE: u64 = 11_250_000;
 pub(super) const HEARTBEAT: u64 = 250_000;
 pub(super) const POLL: u64 = 100_000;
