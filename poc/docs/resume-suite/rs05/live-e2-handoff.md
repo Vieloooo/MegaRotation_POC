@@ -10,7 +10,8 @@
 | seq 6 的首个 signer0 决策、seq 13 signer1 Clock | 签署人实际 Clock 和 PELG 位于不可变 `live_signer_observation.input_receipts` 下，外层原始 `governance_evidence` 的接收方是 Hub。复查须从该层回到具名收件原件。原 PELG q0 在 signer0 seq 1325 送达 10,001,000µs，seq 1339 内排序观察是 10,001,001µs。原物件身份一致，两个时刻分列。 |
 | seq 2009 原生 h1、seq 2051 第一条具名 G append | 原生 H3RS、Ack 和 q5 的物件绑定初核成立。g_append 的 outcome 保存物理 hash、cid 和首完整位置。正式 G/D 对照还需要同一 reader、同一 G 重放位置的实际 `native_hash` 与执行后 `post_state_root` 或可核验的原始逐高行引用。请 RS01 确认可直接关联的原件，或在 outcome 中补这两项。 |
 | seq 3377 d_a、seq 3396 d_b 读 b6 | `d_snapshot COMMITTED` 提交的是尚未打开 DA 时的原 h0 快照。原始等待为 `trace.jsonl` seq 2866/2891 的 `ResumeDeliveryWait`，位置 `(6,0,0)`。seq 3385/3397 的具名 DA 送达后，两个 D 到 h1。验证端核对不完整输入时的原前缀；若专门验 WAIT 位置，需封存旧 trace 或补具名 v1 WAIT、接受位置和对应快照引用。 |
-| 待实收的 g_replace | 冻结生产编码在 raw GRecord 的 `effects[]` 和 `events[]` 中保存 reset 与实际 anchor，outcome 可为空。验证端依原始控制位置和同 reader 已核 D cut 解释该效果。请保留逐读者实际 cut 的 FileRef 和取得该 cut 的实际坐标，便于验证停在原位及恢复后的第一次应用。 |
+| seq 32663 / 32720 g_replace | 旧编码在 raw GRecord 的 `effects[]` 和 `events[]` 中保存 reset 与实际 anchor。修订编码的 `outcome_ref.cut` 提供 `source_reader,cut_ref,receipt_ref,produced,delivered,verified`，外层提供 `l1_position,target_height,cut_digest,native_hash,post_state_root,applied`。请封存同一读者的 `d_cut`、`g_cut_delivery` 和原交易收据，checker 将其绑定到实际历史切面及 G apply。 |
+| seq 27221 之后的旧 control_release | 修订编码需封存每个首次释放的 `driver.command_reply_ref`、`rpc_ref`、队列凭据，以及每个 `l1_reconcile` 的 `release_ref`、`command_id` 和 `driver_observation_ref`。若首个提交回复未知，保留同命令 ID 的查询 sidecar 与实际 RPC 回复，原始发送与查询分开。 |
 
 这里的观察只覆盖各截点已经提交的事件。未发生的释放、恢复窗口或终端结果由随后到达的原件判定。
 
@@ -31,7 +32,15 @@
 - **错时覆盖缺口**。原始 `Enter` trace seq 33480、33484、33488、33492、33496 分别对应 pid 14、13、11、10、12，五者 Hub tick 均为 74.001500 s。各自 local time 不同，第四名到达仍满足 500 ms。原行保存在快照 `recovered-enter.jsonl`，SHA-256 `feef3055c2f58f7b22be861ac55aae3768fa312960abc6940226dd6d0ccc1550`。修订后的候选需保留同一 cid 上独立错时的原生 `started` Ack 和旧 trace 对照。
 - **四人 Final 与首块协议进展分别成立**。原生 h69/b33 在 seq 36737 / 79.068 s 由 pid 11、14、10、12 满足 4/5，首块接独立 h68 锚且执行了普通交易。A 的原始 q234 在 seq 36779 / 79.074 s 接纳 G，独立执行的 native hash 为 `77a5a0153b1977063670db936a4685c416fe58b4dd5a0254fecd8147a84ae838`，与权威实际 G 行一致。79.074 s 是实测，仍在首块时间预算内。该截点双 D 尚在 h68。
 
-该前缀的证明范围包括一笔有效控制、实际切面、A/B 激活、第一份新 Final 与权威 G 采纳。完整恢复窗、首批/后继交付的实际收据及正式封存由后续前缀或新 attempt 核验。
+## 恢复窗与参考偏差
+
+`prefix-000050344` 截 seq 50344 / 93.771001 s，35,477,847 字节，SHA-256 `e02ad2eabe4cae9240647de3b3c548b6a076bb3fafe5b9fee96c8e06726227ae`。独立重放 signer0 和 signer1 各自原始的 HALT/D 越过、Clock/PELG、路径、两人区间求解和发送前复检。两人的 HALT 原行分别为 seq 8960/9033，D 首次越过为 seq 27116/27148，签署为 63.510502/63.520502 s，复检后 63.530502 s 广播。唯一目标 h68，实际 b32 一笔。
+
+逐高核验 h69–78 及下一会话首个 regular h79 的原生 Final、原始 PELG 和权威 G 执行状态。双 D 从各自 L1/DA 达到 h81，h69 至 h79 的 origin、原生哈希和执行后状态根与权威 G 一致。h79 归 R0、`r=1`，G seq 46074，双 D 采用真实 b45/tx0/log0 批次，origin 为 b42。旧候选 GFR-B 可核至相同实际 h68 切面、cid 与具名公开输入，具名执行后状态缺项起点仍为 seq 2058。该缺项先保留为证据不足。
+
+首个 G 接纳 79.074 s（参考 79.280 s），首批实际在 b40（参考 b41），距 G 接纳 0.926 s，符合 6 s 预算。D-A/B 首次独立执行 h69 在 81.500/81.510 s（双读者参考终点 83.510 s）。五个 R2 Hub Enter 同 tick 仍是现场错时覆盖缺口。冻结专项 §7 要求按实际位置核对协议守卫，参考调度的偏差单列。
+
+本表基于未封存的旧候选前缀。后续 `prefix-000067199` 到 seq 67199 / 109.007500 s，SHA-256 `5571ecebb0ee26464c13909051ff60415e1c42cc629cf1b1cce15032470fc3df`，由 Authority 目标与调用选择子从原 driver RPC 独立枚举治理发送，仍只见命令 1236。独立原件和逐高值见 [RS05 前缀报告](/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/live-e2/formal-e2-55d95c8/attempt-01/prefix-000067199/review.json)。修订候选的错时覆盖及真实封存终点待其新命名运行。
 
 ## T11 定向臂
 

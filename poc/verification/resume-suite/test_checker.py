@@ -12,14 +12,15 @@ import unittest
 
 from jsonschema import Draft202012Validator
 
-from archive import Archive, HERE, REPO, decode, digest, event_row, position
+from archive import Archive, Event, HERE, REPO, decode, digest, event_row, position
 from authorization import request_slot
 from check import check
 from d_inputs import advance
 from prefixes import projection
-from replay import pelg
+from replay import WIRE, g_cut_projection, pelg
 from rules import GState, Results, motion, recovery_reason, target_height
-from suite import Case, FREEZE_US, cross_progress, directed_t11, frozen_g, long_coverage, long_schedule, terminal
+from suite import Case, FREEZE_US, cross_progress, directed_t11, e2_enter_coverage, frozen_g
+from suite import long_coverage, long_schedule, terminal, window
 
 SAMPLES = REPO / "poc/docs/resume-suite/rs01/interface-samples"
 
@@ -83,6 +84,53 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(report["status"], "FAIL")
         self.assertEqual(report["first_difference"]["check_id"], "T10/G-cut")
         self.assertEqual(report["first_difference"]["at"]["position"]["index"], [33, 1, 1])
+
+    def test_native_g_reset_binds_source_and_position(self):
+        marker = {"block":32, "tx":0, "log":0}
+        resume = {**marker, "log":1}
+        raw_pos = "0001" + (74_000_000).to_bytes(8, "big").hex() + "01" + "".join(
+            resume[k].to_bytes(8, "big").hex() for k in ("block", "tx", "log"))
+        delivery = {"delivered_tick_us":74_001_000}
+        cut = self.put("nested-cut.json", {"resume_position":resume, "cursor_set_position":marker,
+                       "target_height":68, "target_anchor":{"anchor":{"block":{"height":68,"origin":32}},
+                       "native_hash":[1]*32}, "evidence":{"cursor_set_rpc_log_index":0,"resume_rpc_log_index":1}})
+        archive = Archive(self.root)
+        cd = WIRE.domain_hash("PoC/Derivation/ResumeCutCheckpoint/v1", archive.ref(cut).raw)
+        record = self.put("native-reset.json", {"reader":"gfr_a","position":raw_pos,"effects":[
+            {"kind":"reset","cut_ref":cut,"cut_digest":cd,"resume_position":resume,"target_height":68}]})
+        witness = {"source_reader":"d_a","cut_ref":cut,"produced":{"delivered_tick_us":65_500_000},
+                   "delivered":{"delivered_tick_us":65_600_000},"verified":{"delivered_tick_us":65_700_000}}
+        evidence = {"l1_position":resume,"target_height":68,"cut_digest":cd,"cut":witness,
+                    "native_hash":[1]*32,"post_state_root":[2]*32,"applied":delivery}
+        event = Event({"recipient":"gfr_a","delivery":delivery,"l1_position":resume}, {}, archive.ref(record),
+                      outcome=archive.ref(self.put("nested-witness.json", evidence)), position=position(raw_pos))
+        projection, _ = g_cut_projection(archive, event)
+        self.assertEqual((projection["target_height"], projection["actual_origin"]), (68, 32))
+        witness["source_reader"] = "d_b"
+        event.outcome = archive.ref(self.put("wrong-witness.json", evidence))
+        with self.assertRaisesRegex(ValueError, "named G apply and cut identity"):
+            g_cut_projection(archive, event)
+
+    def test_recovery_timely_four_final_does_not_cover_stagger(self):
+        facts = Results()
+        for h in range(69, 80):
+            row = {"native_hash":f"h{h}","post_state_root":f"s{h}","metadata":[h,(h+10)*1_000_000,33],
+                   "kept":["transfer"],"cause":["batch",[40,0,0]],"tick_us":(h+10)*1_000_000,
+                   "cid":"first" if h<79 else "regular","session":[1,int(h==79)]}
+            for role in ("gfr_a","gfr_b"):
+                facts.g_verified[role,h] = row
+        for role in ("d_a","d_b"):
+            facts.d_frontiers[role] = SimpleNamespace(by_height={h:facts.g_verified["gfr_a",h] for h in range(69,80)})
+        case = Case(facts, {"case_id":"E2"})
+        for pid in range(10, 15):
+            facts.native_enter["first"][pid] = {"tick_us":74_001_500}
+        resume = SimpleNamespace(target=68, act_us=74_000_000)
+        window(case, 69, 79, resume)
+        e2_enter_coverage(case, resume)
+        self.assertEqual([g["check_id"] for g in facts.gaps], ["case/R2-enter-stagger"])
+        self.assertIn("case/R2-fourth-enter", facts.passed)
+        self.assertIn("case/regular", facts.passed)
+        self.assertFalse(facts.differences)
 
     def test_missing_ack_and_does_not_credit_truncated_case(self):
         self.add("regional_result", "publisher", self.put("region.bin", b"H3RS"))
@@ -217,6 +265,7 @@ class CheckerTest(unittest.TestCase):
         scenario = decode((self.root / self.manifest["scenario"]["path"]).read_bytes())
         scenario["case_id"] = "E1"
         scenario["end"]["hard_end_us"] = 16_000_000
+        self.manifest["last_tick_us"] = 16_000_000
         self.manifest["scenario"] = self.put("e1.signature.json", scenario)
         profile = decode((self.root / scenario["profile"]["path"]).read_bytes())
         self.rows = self.rows[:1]

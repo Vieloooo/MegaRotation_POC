@@ -222,7 +222,7 @@ def signing_history(checkpoint, history, event, observations, results):
     results.signing_frontier = event.tick
 
 
-def reader_inputs(archive, decision, signer, seq, at, evidence, publications, results, profile, keys, run):
+def reader_inputs(archive, decision, signer, seq, at, evidence, publications, results, profile, keys, run, nonce):
     reader = f"signer{signer}"
     observation = decision["observation"]
     if signer_number(observation["signer_id"]) != signer:
@@ -239,7 +239,8 @@ def reader_inputs(archive, decision, signer, seq, at, evidence, publications, re
     dh = [d.by_height[h]["native_hash"] for h in sorted(d.by_height)]
     if [hex_value(row["native_hash"]) for row in claimed] != dh:
         raise ValueError("signer D prefix differs from independently re-executed original")
-    if observation["delivered_event"].get("source") == "live-signer":
+    live = observation["delivered_event"].get("source") == "live-signer"
+    if live:
         original_g = decode(archive.ref(observation["g_head_ref"]).raw)
         if [hex_value(h) for h in original_g["hashes"]] != g.hashes:
             raise ValueError("signer G projection differs from independently re-executed original")
@@ -319,7 +320,23 @@ def reader_inputs(archive, decision, signer, seq, at, evidence, publications, re
     if not eligible_count:
         raise ValueError("no fresh eligible recovered region round")
     budget = decision["budget"]
-    delivered_at(evidence, budget["commitment_ref"], reader, seq)
+    if live:
+        original = decode(archive.ref(observation["delivered_event"]["raw_ref"]).raw)
+        budget_ref = observation["submission_budget_ref"]
+        if (original["budget_ref"] != budget_ref or decode(archive.ref(budget_ref).raw) != budget):
+            raise ValueError("signer budget differs from its original committed observation")
+        quote = decode(archive.ref(budget["commitment_ref"]).raw)
+        at_quote = quote["quote_tick_us"]
+        mined = max((height for height,tick in results.l1_mined.items() if tick <= at_quote),default=0)
+        finalized = max((height for height,tick in results.l1_finalized.items() if tick <= at_quote),default=0)
+        if (quote["recipient"] != reader or quote["lane"] != "governance" or quote["nonce"] != nonce
+                or quote["included_height"] != mined or quote["finalized_height"] != finalized
+                or quote["inclusion_interval_s"] != [budget["inclusion_min_s"],budget["inclusion_max_s"]]
+                or quote["inclusion_interval_s"] != [slot*quote["slot_seconds"] for slot in quote["inclusion_slots"]]
+                or not at_quote == budget["as_of_tick_us"] <= at <= budget["broadcast_by_us"]):
+            raise ValueError("actual signer driver quote disagrees with canonical mined/finalized frontier or nonce")
+    else:
+        delivered_at(evidence, budget["commitment_ref"], reader, seq)
     lower, upper = (budget[key] * 1_000_000 for key in ("inclusion_min_s", "inclusion_max_s"))
     h = len(g[2]) - 1
     b_hi, window = upper // 2_000_000, profile["sequence_window_blocks"]
@@ -344,10 +361,71 @@ def reader_inputs(archive, decision, signer, seq, at, evidence, publications, re
             "g_seq": g.seq, "g_source": g.source, "d_seq": d.event_seq, "d_source": d.source}
 
 
-def verify_releases(events, results, archive, publications, profile, materials):
+def release_submission(archive, event, release):
+    driver = release["driver"]
+    observation = decode(archive.ref(driver["command_reply_ref"]).raw)
+    command, reply = observation["command"], observation["reply"]
+    receipt = driver["queue_receipt"]
+    tx_hash = "0x" + hex_value(release["tx_hash"])
+    raw = archive.ref(release["raw_tx_ref"])
+    rpc = decode(archive.ref(driver["rpc_ref"]).raw)
+    writes = [r for r in rpc if r["request"]["method"] == "eth_sendRawTransaction"]
+    if (release["delivery"] != event.row["delivery"] or release["release_seq"] != event.row["delivery"]["event_id"]
+            or driver["command_reply_ref"] != event.row["committed_ack_ref"]
+            or command["id"] != driver["command_id"] or reply["id"] != command["id"]
+            or command["op"] != "submit" or hex_bytes(command["raw"]) != raw.raw
+            or reply["reference_us"] != event.tick or hex_value(receipt["tx_hash"]) != hex_value(tx_hash)
+            or len(writes) != 1 or writes[0]["request"]["params"] != [command["raw"]]):
+        raise ValueError("control release does not bind one original driver submit")
+    if receipt["status"] == "queued" and (
+            reply["status"] != "ready" or reply["result"]["submitted_tx_hash"] != tx_hash
+            or (writes[0].get("response") or {}).get("result") != tx_hash):
+        raise ValueError("driver queued a different original transaction")
+    if receipt["status"] not in {"queued", "unknown"}:
+        raise ValueError("unrecognized original control queue status")
+    return command, reply, receipt
+
+
+def reconcile_submission(archive, event, observed, original, command, reply, previous):
+    value = decode(event.raw.raw)
+    driver = value["driver"]
+    current = driver["queue_receipt"]
+    if (value["delivery"] != event.row["delivery"] or value["release_ref"] != observed.row["raw_ref"]
+            or value["release_seq"] != original["release_seq"] or value["command_id"] != command["id"]
+            or value["nonce"] != original["nonce"] or value["raw_tx_ref"] != original["raw_tx_ref"]
+            or hex_value(value["tx_hash"]) != hex_value(original["tx_hash"])
+            or value["previous_status"] != previous["status"]
+            or current["queue_seq"] != previous["queue_seq"] or current["tx_hash"] != previous["tx_hash"]
+            or driver["driver_observation_ref"] != event.row["committed_ack_ref"]):
+        raise ValueError("reconcile changed the original control transaction or queue history")
+    source = decode(archive.ref(driver["driver_observation_ref"]).raw)
+    if source["command"] != command or source["reply"]["id"] != command["id"]:
+        raise ValueError("reconcile used a different driver command")
+    tx_hash = "0x" + hex_value(original["tx_hash"])
+    if driver["original_command_reapplied"]:
+        rpc = [row for row in source["rpc"] if row["request"]["method"] == "eth_getTransactionByHash"]
+        if (reply["status"] != "wait" or previous["status"] != "unknown" or len(rpc) != 1
+                or len(source["rpc"]) != len(rpc) or rpc[0]["request"]["params"] != [tx_hash]):
+            raise ValueError("unknown submit reconciliation did not use the exact original hash lookup")
+        resolved = (rpc[0].get("response") or {}).get("result")
+        if current["status"] == "queued" and (not isinstance(resolved, dict) or resolved["hash"] != tx_hash):
+            raise ValueError("no actual original transaction lookup for confirmed reconciliation")
+    elif (driver["driver_observation_ref"] != original["driver"]["command_reply_ref"]
+          or source["reply"] != reply):
+        raise ValueError("known submit reconciliation did not reuse original reply")
+    if (source["reply"]["reference_us"] > event.tick or
+            current["status"] not in {"queued", "unknown"} or
+            (current["status"] == "queued" and (source["reply"]["status"] != "ready"
+              or source["reply"]["result"]["submitted_tx_hash"] != tx_hash))):
+        raise ValueError("reconcile time or expected submit result differs")
+    return current
+
+
+def verify_releases(events, results, archive, publications, profile, materials, sealed_end=None):
     delivered = defaultdict(dict)
     observations = {}
     owners = {}
+    submissions = {}
     keys = None
     prior_slot = None
     observed = set()
@@ -395,20 +473,41 @@ def verify_releases(events, results, archive, publications, profile, materials):
         if kind in {"control_slot_checkpoint", "governance_frontier"}:
             original = decode(event.raw.raw)
             try:
+                tick = original["state"]["last_tick"] if kind == "governance_frontier" else event.tick
+                if not uint(tick) or tick > event.tick:
+                    raise ValueError("checkpoint commit is after its observed delivery")
                 prior_slot, persisted_releases = request_slot(original, event.row["run_id"], profile["config_ref"],
-                                                              event.tick, prior_slot)
+                                                              tick, prior_slot)
                 signing_history(original, prior_slot, event, observations, results)
                 results.ok(event, "governance/shared-slot", "governance")
                 if kind == "governance_frontier":
                     if set(persisted_releases) != set(owners):
                         raise ValueError("controlled releases and durable request history do not agree")
-                    results.release_frontier = event.tick
+                    if sealed_end == event.tick and event is events[-1]:
+                        results.release_frontier = event.tick
+                    else:
+                        results.signing_frontier = None
             except (KeyError, TypeError) as error:
                 results.add(event, "INCONCLUSIVE", "governance/shared-slot", "governance",
                             "original RS04 persistent checkpoint format", None, str(error), event.raw)
             except ValueError as error:
                 results.add(event, "FAIL", "governance/shared-slot", "governance",
                             "one all-control slot and immutable original releases", None, str(error), event.raw)
+        if kind == "l1_reconcile":
+            try:
+                key = "0x" + hex_value(decode(event.raw.raw)["tx_hash"])
+                if key not in submissions:
+                    raise FileNotFoundError("original release and driver submit for reconciliation")
+                observed, original, command, reply, previous = submissions[key]
+                current = reconcile_submission(archive, event, observed, original, command, reply, previous)
+                submissions[key] = observed, original, command, reply, current
+                results.ok(event, "governance/original-reconcile", "governance")
+            except (OSError, KeyError) as error:
+                results.add(event, "INCONCLUSIVE", "governance/original-reconcile", "governance",
+                            "original driver command and observation", None, str(error), event.raw)
+            except (ValueError, TypeError) as error:
+                results.add(event, "FAIL", "governance/original-reconcile", "governance",
+                            "reconciliation only observes original transaction", None, str(error), event.raw)
         if kind not in {"governance_release", "control_release"}:
             continue
         release = decode(event.raw.raw)
@@ -429,10 +528,15 @@ def verify_releases(events, results, archive, publications, profile, materials):
                     or release["nonce"] != intent["signed"]["nonce"]):
                 raise ValueError("same nonce and released transaction bytes differ")
             if tx_hash in owners:
-                if owners[tx_hash] != raw.sha256:
-                    raise ValueError("reconcile replaced original transaction")
+                if owners[tx_hash] != (raw.sha256, release["nonce"], raw_intent["sha256"]):
+                    raise ValueError("reconcile replaced original transaction, nonce or request")
+                if "driver" in release:
+                    raise ValueError("new release envelope repeats an original driver submit")
                 continue
-            owners[tx_hash] = raw.sha256
+            if "driver" in release:
+                command, reply, queue = release_submission(archive, event, release)
+                submissions[tx_hash] = event, release, command, reply, queue
+            owners[tx_hash] = raw.sha256, release["nonce"], raw_intent["sha256"]
             results.control_releases[tx_hash] = {"tick_us": event.tick, "original": event.raw.loc()}
             if "target_beta" in intent["request"]:
                 raise FileNotFoundError("Force release requires its separately replayed Force eligibility witness")
@@ -465,7 +569,7 @@ def verify_releases(events, results, archive, publications, profile, materials):
                                  default=-1)
                     reasons.append(reader_inputs(archive, witness["decision"], signer, at_seq, ts,
                                                  delivered, publications, results, profile, keys,
-                                                 bytes.fromhex(event.row["run_id"])))
+                                                 bytes.fromhex(event.row["run_id"]),release["nonce"]))
             eligible = intent["eligible_at"]
             if not 0 <= event.tick - eligible <= 120_000:
                 raise ValueError("broadcast exceeded 120 ms from both signer eligibility")
