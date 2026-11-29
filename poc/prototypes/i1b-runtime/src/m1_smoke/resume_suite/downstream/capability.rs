@@ -592,7 +592,14 @@ impl LiveDelivery {
         {
             let own =
                 self.port.readers[&reader].old_batch_drain_inputs(&drain.block, &drain.accepted);
-            if let Some((source_ref, da_ref)) = own
+            let named = self
+                .port
+                .batch
+                .as_ref()
+                .and_then(|batch| batch.old_batch_drain.as_ref())
+                .and_then(|scope| scope.named_da(reader, drain.accepted.position()));
+            if let (Some((source_ref, installed)), Some((da_ref, da_delivery_ref))) = (own, named)
+                && installed.sha256 == da_ref.sha256
                 && super::material(self.port.inputs[&reader].as_ref(), source_ref)?
                 && super::material(self.port.inputs[&reader].as_ref(), da_ref)?
             {
@@ -600,7 +607,8 @@ impl LiveDelivery {
                 drain.accepted.load_payload(Some(&bytes))?;
                 work = Some(self.store.record("old-batch-drain-reader", &json!({"delivery":at,"reader":reader,
                     "scope_ref":drain.evidence,"pending_bound_ref":sample.work,"l1_source_ref":source_ref,
-                    "da_body_ref":da_ref,"position":drain.accepted.position(),"prefix":l1.block}))?);
+                    "da_body_ref":da_ref,"da_delivery_ref":da_delivery_ref,
+                    "position":drain.accepted.position(),"prefix":l1.block}))?);
             } else {
                 missing.push("old_batch_drain_named_receipt_or_da_missing".into());
                 upper = None;

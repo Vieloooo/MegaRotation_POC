@@ -15,7 +15,7 @@ use batch_services::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Deserialize)]
 struct BoundaryPlan {
@@ -50,8 +50,10 @@ pub(crate) struct OldBatchDrain {
     prev: CurrentCursor,
     branch: u64,
     selected: Option<Selected>,
+    enqueue: Option<L1EnqueueReceipt>,
     release: Option<FileRef>,
     terminal: Option<(JobTerminal, FileRef)>,
+    named_da: BTreeMap<(ReaderId, L1Position), (FileRef, FileRef)>,
 }
 
 struct Selected {
@@ -135,13 +137,18 @@ impl LiveDelivery {
             prev: prev.clone(),
             branch,
             selected: None,
+            enqueue: None,
             release: None,
             terminal: None,
+            named_da: BTreeMap::new(),
         };
         if let Some(outbox) = &batch.outbox
             && outbox.prev_written_at == prev.written_at()
         {
             drain.note_prepared(at, outbox, source, &self.store)?;
+            if let Some(receipt) = &batch.enqueue {
+                drain.note_enqueue(receipt);
+            }
         }
         batch.old_batch_drain = Some(drain);
         self.invalidate_capabilities();
@@ -162,6 +169,9 @@ impl LiveDelivery {
         let Some(selected) = &drain.selected else {
             return Ok(None);
         };
+        if drain.release.as_ref() == Some(&release_ref) {
+            return Ok(Some(release_ref));
+        }
         if !super::material(&self.store, &release_ref)? {
             return Ok(None);
         }
@@ -169,7 +179,7 @@ impl LiveDelivery {
         if release["tx_hash"] != json!(selected.tx) {
             return Ok(None);
         }
-        let receipt = batch
+        let receipt = drain
             .enqueue
             .as_ref()
             .filter(|receipt| receipt.tx_hash == selected.tx)
@@ -211,6 +221,37 @@ impl LiveDelivery {
 }
 
 impl OldBatchDrain {
+    pub(crate) fn note_enqueue(&mut self, receipt: &L1EnqueueReceipt) {
+        if self.enqueue.is_none()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|selected| selected.tx == receipt.tx_hash)
+        {
+            self.enqueue = Some(receipt.clone());
+        }
+    }
+
+    pub(crate) fn note_da(&mut self, request: &super::DaRequest, body: FileRef, delivery: FileRef) {
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.commitment == request.commitment)
+        {
+            self.named_da
+                .entry((request.reader, request.position))
+                .or_insert((body, delivery));
+        }
+    }
+
+    pub(crate) fn named_da(
+        &self,
+        reader: ReaderId,
+        position: L1Position,
+    ) -> Option<&(FileRef, FileRef)> {
+        self.named_da.get(&(reader, position))
+    }
+
     pub(crate) fn can_prepare(
         &self,
         cursor: &CurrentCursor,
