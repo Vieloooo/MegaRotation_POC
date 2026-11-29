@@ -13,6 +13,7 @@ import unittest
 from jsonschema import Draft202012Validator
 
 from archive import Archive, HERE, REPO, decode, digest
+from authorization import request_slot
 from check import check
 from d_inputs import advance
 from prefixes import projection
@@ -192,6 +193,24 @@ class CheckerTest(unittest.TestCase):
         long_schedule(scenario, Case(results, {}))
         self.assertEqual(results.passed, {"long/schedule"})
         self.assertFalse(results.differences)
+
+    def test_force_and_resume_share_one_persisted_slot(self):
+        run, cfg = "01" * 32, "02" * 32
+        force = {"payload": {"request_id": 1, "control_seq": 1, "target_beta": 0},
+                 "stage": "PROPOSED", "released": False}
+        resume = {"payload": {"request_id": 2, "control_seq": 2, "target_height": 68},
+                  "stage": "PROPOSED", "released": False}
+        state = {"last_tick": 8, "requests": {"active": 1, "history": {"1": force}}, "outbox": None}
+        checkpoint = {"binding": {"run_id": run, "config_hash": cfg}, "state": state}
+        history, releases = request_slot(checkpoint, run, cfg, 8)
+        self.assertEqual(releases, {})
+        changed = deepcopy(checkpoint)
+        changed["state"]["requests"]["history"]["2"] = resume
+        with self.assertRaises(ValueError):
+            request_slot(changed, run, cfg, 8, history)
+        changed["state"]["requests"]["history"]["1"]["stage"] = {"ABANDONED": "EXPIRED"}
+        changed["state"]["requests"]["active"] = 2
+        request_slot(changed, run, cfg, 8, history)
 
 
 if __name__ == "__main__":

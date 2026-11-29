@@ -124,6 +124,50 @@ def probe_round(raw, observed, keys, run, config):
     return len(counted)
 
 
+def request_slot(checkpoint, run_id, config_ref, tick, prior=None):
+    """Read the original RS04 persistent checkpoint, shared by Force and RESUME."""
+    binding, state = checkpoint["binding"], checkpoint["state"]
+    if (hex_value(binding["run_id"]), hex_value(binding["config_hash"]), state["last_tick"]) != (
+            run_id, config_ref, tick):
+        raise ValueError("governance checkpoint has another binding or commit tick")
+    slot = state["requests"]
+    terminal = {"ABANDONED", "APPLIED", "FAILED", "NOOP"}
+    pending, released, old_id, old_control = [], {}, -1, -1
+    for key, value in sorted(slot["history"].items(), key=lambda item: int(item[0])):
+        request = value["payload"]
+        stage = value["stage"] if isinstance(value["stage"], str) else next(iter(value["stage"]))
+        if (int(key) != request["request_id"] or request["request_id"] <= old_id
+                or request["control_seq"] <= old_control
+                or ("target_height" in request) == ("target_beta" in request)):
+            raise ValueError("shared control slot sequence or request identity changed")
+        old_id, old_control = request["request_id"], request["control_seq"]
+        if stage not in terminal:
+            pending.append(request["request_id"])
+        if value["released"]:
+            tx = value["prepared"]
+            if tx is None:
+                raise ValueError("released slot lacks original prepared transaction")
+            hash_ = "0x" + hex_value(tx["hash"])
+            if hash_ in released or tx["nonce"] in released.values():
+                raise ValueError("different requests reused one released transaction or nonce")
+            released[hash_] = tx["nonce"]
+        if prior is not None and key in prior:
+            original = prior[key]
+            if request != original["payload"] or (original["released"] and (
+                    not value["released"] or original["prepared"] != value["prepared"])):
+                raise ValueError("prior slot was replaced or rebound after release")
+    active = slot["active"]
+    if pending != ([] if active is None else [active]) or prior is not None and not prior.keys() <= slot["history"].keys():
+        raise ValueError("Force and RESUME do not share a single persistent slot")
+    outbox = state["outbox"]
+    active_request = slot["history"].get(str(active))
+    active_released = active_request is not None and active_request["released"]
+    if bool(outbox) != active_released or outbox and released.get(
+            "0x" + hex_value(outbox["tx_hash"])) != outbox["nonce"]:
+        raise ValueError("active request/outbox identities differ")
+    return slot["history"], released
+
+
 def reader_inputs(archive, decision, signer, seq, at, evidence, publications, results, profile, keys, run):
     reader = f"signer{signer}"
     observation = decision["observation"]
@@ -246,16 +290,28 @@ def verify_releases(events, results, archive, publications, profile, materials):
     delivered = defaultdict(dict)
     owners = {}
     keys = None
+    prior_slot = None
     for event in events:
         if event.row["outcome"] != "COMMITTED" or event.raw is None:
             continue
         delivered[event.reader].setdefault(event.raw.sha256, event)
         kind = event.row["kind"]
-        if kind == "governance_frontier":
+        if kind in {"control_slot_checkpoint", "governance_frontier"}:
             original = decode(event.raw.raw)
-            if (original.get("run_id") == event.row["run_id"] and original.get("through_tick_us") == event.tick
-                    and original.get("releases") == list(owners)):
-                results.release_frontier = event.tick
+            try:
+                prior_slot, persisted_releases = request_slot(original, event.row["run_id"], profile["config_ref"],
+                                                              event.tick, prior_slot)
+                results.ok(event, "governance/shared-slot", "governance")
+                if kind == "governance_frontier":
+                    if set(persisted_releases) != set(owners):
+                        raise ValueError("controlled releases and durable request history do not agree")
+                    results.release_frontier = event.tick
+            except (KeyError, TypeError) as error:
+                results.add(event, "INCONCLUSIVE", "governance/shared-slot", "governance",
+                            "original RS04 persistent checkpoint format", None, str(error), event.raw)
+            except ValueError as error:
+                results.add(event, "FAIL", "governance/shared-slot", "governance",
+                            "one all-control slot and immutable original releases", None, str(error), event.raw)
         if kind not in {"governance_release", "control_release"}:
             continue
         release = decode(event.raw.raw)
@@ -265,6 +321,8 @@ def verify_releases(events, results, archive, publications, profile, materials):
             continue  # v1 lightweight observation vector, handled by rules.py.
         try:
             intent = decode(archive.ref(raw_intent).raw)
+            if "target_beta" in intent["request"]:
+                raise FileNotFoundError("Force release requires its separately replayed Force eligibility witness")
             by_signer, raw, committee = independently_signed(archive, intent, raw_tx)
             tx_hash = intent["signed"]["hash"]
             if (hex_value(release["tx_hash"]) != tx_hash.removeprefix("0x")
