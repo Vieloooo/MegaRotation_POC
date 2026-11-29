@@ -757,9 +757,10 @@ def _check_k3(archive, report, facts, events, applied, assignments, headers, rec
     first = delivery._one(applied, "applied K3 Force before terminal")
     assignments_after = [event for _, _, event in assignments]
     need(first["predecessor"] in assignments_after, "Force predecessor not bound to actual assignment")
+    h14 = facts["frozen"]["g"].get(14)
     observed = {"pre_force_physical_heights": first["contributions"], "anchor_height": first["descriptor"]["anchor"]["block"]["height"],
                 "session": first["expected"]["session"], "source_region": first["expected"]["source_region"], "target": first["expected"]["region"],
-                "window": first["expected"]["window"], "actual_h14": g.get(14, {}).get("kind")}
+                "window": first["expected"]["window"], "actual_h14": h14["kind"] if h14 is not None else None}
     facts["controls"]["actual_first_force"] = observed
     assertions += [{"id": "ACTUAL_PREDECESSOR_FORCE_RULE", "verdict": "PASS", "original": first["record"]["loc"],
                     "detail": "actual predecessor contribution determines r; receipt, window and target agree"},

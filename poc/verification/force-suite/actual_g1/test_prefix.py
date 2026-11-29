@@ -7,6 +7,7 @@ import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from intake import Archive, Missing, Rejected, _local_decoder, digest
 
@@ -43,6 +44,35 @@ def row_vector(parent, metadata, credits, transfers=()):
 
 
 class PrefixPreparation(unittest.TestCase):
+    def test_k3_force_observation_uses_the_independently_frozen_row(self):
+        adapter = _local_decoder("frozen_delivery")
+        predecessor = {"loc": {"seq": 10}}
+        cases = [
+            ("PHYSICAL", [14], 14, 2, "PASS"),
+            ("PADDING", [], 1, 1, "FAIL"),
+            (None, [], 1, 1, "FAIL"),
+        ]
+        for kind, contributions, anchor, r, verdict in cases:
+            with self.subTest(kind=kind):
+                frozen_rows = {} if kind is None else {14: {"kind": kind}}
+                facts = {"controls": {}, "frozen": {"g": frozen_rows}, "espresso": {}}
+                report = {"checked_prefix": facts, "protocol_assertions": []}
+                force = {"predecessor": predecessor, "contributions": contributions,
+                         "descriptor": {"anchor": {"block": {"height": anchor}}},
+                         "expected": {"session": {"beta": 1, "r": r}, "source_region": 1,
+                                      "region": 2, "window": {"h_min": 20, "h_max": 29}},
+                         "record": {"loc": {"seq": 20}}}
+                with patch.object(adapter, "_slow", return_value={"comparison": {"seq": 30}}):
+                    adapter._check_k3(None, report, facts, [], [force], [(None, None, predecessor)],
+                                      {}, {}, {}, {"genesis": {}}, prefix)
+                actual, coverage, slow = report["protocol_assertions"]
+                self.assertEqual(actual["verdict"], "PASS")
+                self.assertEqual(coverage["verdict"], verdict)
+                self.assertEqual(coverage["observed"]["actual_h14"], kind)
+                self.assertEqual(slow["verdict"], "PASS")
+                if verdict == "FAIL":
+                    self.assertIs(report["first_difference"], coverage)
+
     def test_tick_freeze_includes_every_same_tick_replay_record(self):
         first = recording(0, 5, 7, (1, 18))
         later_wave = recording(1, 7, 8, (19, 20))

@@ -10,7 +10,7 @@ import re
 import sys
 from types import SimpleNamespace
 
-from common import digest as sha256, hex_bytes, json_value, need, read
+from common import Missing, digest as sha256, hex_bytes, json_value, need, read
 from evidence import HASH, uint
 
 SUITE = Path(__file__).resolve().parent.parent
