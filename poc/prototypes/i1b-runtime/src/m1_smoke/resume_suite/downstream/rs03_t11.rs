@@ -36,7 +36,6 @@ use poc_types::domain::{
 };
 use poc_viewer_gfr::{GlobalSource, Missing, ReplayEffect, ReplayStatus, Tail};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sim_espresso::{LogCapacity, SimEspresso, TickUs, TimestampPolicy};
 use std::{
     collections::BTreeMap,
@@ -457,13 +456,11 @@ impl Fixture {
         let nonce = self.l1.next_nonce;
         let mut port = self.l1.signing.borrow_mut();
         let signatures = (0..2)
-            .map(|signer| {
-                port_value(port.step(json!({"op":"sign","signer":signer,"request":request}))?)
-            })
+            .map(|signer| port.step(json!({"op":"sign","signer":signer,"request":request})))
             .collect::<PortResult<Vec<_>>>()?;
-        let envelope = port_value(port.step(
+        let envelope = port.step(
             json!({"op":"prepare","request":request,"signatures":signatures,"nonce":nonce}),
-        )?)?;
+        )?;
         assert_eq!(envelope["request"], request);
         let raw = decode_hex(
             value_str(&envelope, "raw")?,
@@ -494,9 +491,9 @@ impl Fixture {
         let id = prepared.request["request_id"]
             .as_u64()
             .ok_or("request id")?;
-        let old = port_value(self.l1.signing.borrow_mut().step(json!({
+        let old = self.l1.signing.borrow_mut().step(json!({
             "op":"get","request_id":id,"digest":prepared.envelope["digest"],
-        }))?)?;
+        }))?;
         check(
             old == prepared.envelope,
             "original signed transaction changed before release",
@@ -541,6 +538,9 @@ impl Fixture {
         assert_eq!(resume["origin"], arm.signed_origin);
         assert_eq!(set["resume"], resume["position"]);
         assert_eq!(resume["set"], set["position"]);
+        assert_eq!(block["cursor_at_end"]["cursor"]["height"], arm.target);
+        assert_eq!(block["last_control_seq"], 1);
+        assert_eq!(block["cursor_at_end"]["written_at"], set["position"]);
         let cut = self.cut.clone().ok_or("named M4 cut missing")?;
         assert_eq!(cut.pair.tx_hash, prepared.tx_hash);
         assert_eq!(cut.pair.resume_recorded.block, arm.slot);
@@ -756,12 +756,6 @@ fn projection(state: &poc_viewer_gfr::PublicReplayState) -> Value {
         "tip_native_hash":state.entries.last().map(|entry|entry.block.native_hash).unwrap_or(state.genesis.native_hash)})
 }
 
-fn port_value(value: Value) -> PortResult<Value> {
-    value
-        .get("value")
-        .cloned()
-        .ok_or_else(|| problem(format!("Authority reply {value}")))
-}
 fn value_str<'a>(value: &'a Value, key: &str) -> PortResult<&'a str> {
     value[key]
         .as_str()
