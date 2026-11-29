@@ -14,6 +14,8 @@ CHECKER = force.REPO / "poc/verification/resume-suite/check.py"
 SAMPLES = force.REPO / "poc/docs/resume-suite/rs01/interface-samples"
 RUNTIME_INDEX = "runtime/capture.json"
 FALLBACK_EVENTS = "runtime/events.jsonl"
+FALLBACK_FAULTS = "runtime/fault-receipts.jsonl"
+NATIVE_FINAL_INPUTS = "runtime/final-inputs.json"
 PAIR_STREAMS = ("frames", "controls", "batches", "g_rows", "d_rows", "fault_receipts")
 RAW_FIELDS = ("raw_ref", "committed_ack_ref", "outcome_ref")
 EVENT_FIELDS = {
@@ -28,6 +30,8 @@ REVIEW_FILES = (
     force.REPO / "poc/docs/contracts/resume-suite-v1.md",
     force.REPO / "poc/docs/milestones/RESUME专项测试规范.md",
     force.REPO / "poc/prototypes/i1b-runtime/Cargo.lock",
+    force.REPO / "poc/prototypes/i1b-runtime/src/m1_smoke/resume_suite/capture.rs",
+    force.REPO / "poc/docs/resume-suite/rs06/capture-api.md",
     CHECKER.parent / "checker.md", CHECKER.parent / "report.schema.json",
     CHECKER.parent / "expectations.md", CHECKER.parent / "check.py",
 )
@@ -176,20 +180,59 @@ def committed_prefix(root, input_path, run_id, max_events, allow_open_tail):
             last = {"seq": seq, "tick_us": tick, "reader": row["recipient"],
                     "public_key_us": row["public_key_us"], "replay_position": row["replay_position"],
                     "l1_position": row["l1_position"]}
-    if complete_bytes < source.stat().st_size:
-        target_name = "evidence/events-complete-rows.jsonl"
-        target = archive_path(root, target_name)
-        target.parent.mkdir(exist_ok=True)
-        with source.open("rb") as src, target.open("xb") as dst:
-            left = complete_bytes
-            while left:
-                block = src.read(min(left, 1 << 20))
-                if not block:
-                    raise InputError("runtime stream changed during prefix copy")
-                dst.write(block)
-                left -= len(block)
-        return file_ref(root, target_name), count, last, file_ref(root, input_path), over_limit
-    return file_ref(root, input_path), count, last, None, over_limit
+    ref, original = framed_prefix(root, input_path, "evidence/events-complete-rows.jsonl", complete_bytes)
+    return ref, count, last, original, over_limit
+
+
+def framed_prefix(root, input_path, target_name, complete_bytes):
+    source = archive_path(root, input_path)
+    original = file_ref(root, input_path)
+    if complete_bytes == source.stat().st_size:
+        return original, None
+    target = archive_path(root, target_name)
+    target.parent.mkdir(exist_ok=True)
+    with source.open("rb") as src, target.open("xb") as dst:
+        left = complete_bytes
+        while left:
+            block = src.read(min(left, 1 << 20))
+            if not block:
+                raise InputError(f"{input_path} changed during prefix copy")
+            dst.write(block)
+            left -= len(block)
+    return file_ref(root, target_name), original
+
+
+def bind_partial_inputs(root, manifest, capture):
+    sidecar = archive_path(root, NATIVE_FINAL_INPUTS)
+    final = capture.get("final_inputs")
+    if sidecar.is_file():
+        side_ref = file_ref(root, NATIVE_FINAL_INPUTS)
+        published = decode(sidecar.read_bytes())
+        if final is not None and final != published:
+            raise InputError("native Final input sidecar differs from terminal capture")
+        final = published
+        manifest["native_final_inputs"] = side_ref
+    if final is not None:
+        if not isinstance(final, dict) or set(final) != {"package_registry", "package_config"}:
+            raise InputError("native Final inputs must bind both package roles")
+        for ref in final.values():
+            checked_ref(root, ref)
+        manifest["final_inputs"] = final
+
+    fault_ref = capture.get("fault_receipts")
+    if fault_ref is not None:
+        checked_ref(root, fault_ref)
+    else:
+        original = archive_path(root, FALLBACK_FAULTS)
+        if original.is_file():
+            complete = sum(len(raw) for _, raw, _ in event_rows(original, allow_open_tail=True))
+            fault_ref, tail = framed_prefix(root, FALLBACK_FAULTS,
+                                            "evidence/fault-receipts-complete-rows.jsonl", complete)
+            if tail is not None:
+                manifest["original_fault_receipts"] = tail
+    if fault_ref is not None:
+        manifest["fault_receipts"] = fault_ref
+        manifest["fault_timing"] = bind_fault_timing(root, manifest)
 
 
 def collect_capture(root, manifest):
@@ -215,6 +258,7 @@ def collect_capture(root, manifest):
         source_name = FALLBACK_EVENTS
     if not archive_path(root, source_name).is_file():
         manifest["pending"].append("EventRecord JSONL")
+        bind_partial_inputs(root, manifest, capture)
         return
     manifest["events"] = file_ref(root, source_name)
     events, count, last, original, over_limit = committed_prefix(
@@ -242,16 +286,15 @@ def collect_capture(root, manifest):
     else:
         manifest["stop_reason"] = capture.get("stop_reason")
     manifest["positions"] = capture.get("last_public_positions")
+    bind_partial_inputs(root, manifest, capture)
     for item in ("native_roots", "final_inputs", "derivation_inputs"):
-        if item not in capture:
+        if item not in capture and item not in manifest:
             manifest["pending"].append(f"runtime evidence adapter: {item}")
-    for field in ("fault_receipts", "frozen_prefix", "calibration"):
+    for field in ("frozen_prefix", "calibration"):
         if field in capture:
             checked_ref(root, capture[field])
             manifest[field] = capture[field]
-    if "fault_receipts" in manifest:
-        manifest["fault_timing"] = bind_fault_timing(root, manifest)
-    for field in ("final_inputs", "derivation_inputs", "pair_streams", "native_roots"):
+    for field in ("derivation_inputs", "pair_streams", "native_roots"):
         if field not in capture:
             continue
         refs = capture[field].values()

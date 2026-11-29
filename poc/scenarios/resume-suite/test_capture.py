@@ -63,5 +63,47 @@ class CaptureTest(unittest.TestCase):
             run.verify_runtime_tools(manifest)
 
 
+    def test_bad_optional_sidecar_keeps_committed_events_for_rs05(self):
+        archive = force.Archive(self.root)
+        ref, scenario, profile, original = bundle.make_interface(archive)
+        rows = bundle.checked_ref(self.root, original).read_bytes()
+        self.root.joinpath("runtime").mkdir()
+        self.root.joinpath(bundle.FALLBACK_EVENTS).write_bytes(rows)
+        self.root.joinpath(bundle.NATIVE_FINAL_INPUTS).write_bytes(b"{}")
+        manifest = {"scenario": ref, "run_id": scenario["run_id"], "pending": [], "termination": None,
+                    "limits": profile["limits"], "end": scenario["end"],
+                    "runtime": {"wall_limited": True, "disk_limited": False, "exit_code": -15}}
+        with self.assertRaisesRegex(ValueError, "must bind both package roles"):
+            bundle.collect_capture(self.root, manifest)
+        self.assertEqual(bundle.checked_ref(self.root, manifest["events"]).read_bytes(), rows)
+        self.assertIsNotNone(manifest["last_tick_us"])
+        self.assertNotIn("runtime_capture", manifest)
+
+    def test_interrupted_capture_binds_native_sidecar_and_keeps_fault_tail(self):
+        self.root.joinpath("runtime").mkdir()
+        archive = force.Archive(self.root)
+        scenario_ref, scenario, _ = bundle.copy_inputs(archive, run.HERE, run.HERE / "cases/E2.json")
+        package = {role: archive.put(role, f"runtime/{role}.json", b"{}\n")
+                   for role in ("package_registry", "package_config")}
+        archive.put("sidecar", bundle.NATIVE_FINAL_INPUTS, force.json_bytes(package))
+        fault = scenario["fault_batches"][0]
+        operations = archive.put("ops", "runtime/operations.json", force.json_bytes(fault["operations"]))
+        receipt = {"run_id": scenario["run_id"], "batch_id": fault["id"], "trigger": fault["trigger"],
+                   "resolved_tick_us": fault["trigger"]["tick_us"], "status": "committed",
+                   "operations_ref": operations, "hit_ref": None, "before_after_ref": None}
+        sealed = force.json_bytes(receipt)
+        tail = sealed + b'{"open":'
+        self.root.joinpath(bundle.FALLBACK_FAULTS).write_bytes(tail)
+        manifest = {"scenario": scenario_ref, "run_id": scenario["run_id"], "pending": []}
+        bundle.bind_partial_inputs(self.root, manifest, {})
+        self.assertEqual(manifest["final_inputs"], package)
+        self.assertEqual(bundle.checked_ref(self.root, manifest["fault_receipts"]).read_bytes(), sealed)
+        self.assertEqual(bundle.checked_ref(self.root, manifest["original_fault_receipts"]).read_bytes(), tail)
+        timings = bundle.decode(bundle.checked_ref(self.root, manifest["fault_timing"]).read_bytes())
+        self.assertEqual([item["native_status"] for item in timings], ["committed", "receipt_missing"])
+        with self.assertRaisesRegex(ValueError, "sidecar differs"):
+            bundle.bind_partial_inputs(self.root, manifest, {"final_inputs": {}})
+
+
 if __name__ == "__main__":
     unittest.main()
