@@ -22,6 +22,7 @@ DELIVERY_SOURCE_PINS = SUITE / "independent/actual-g1-009/source-pins.json"
 FROZEN_PINS = SUITE / "independent/k3-001/input-bindings.json"
 FROZEN_SOURCE_PINS = SUITE / "independent/k3-001/source-pins.json"
 G4_K3_PINS = Path("/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/g4-k3-001/input-bindings.json")
+G5_K3_PINS = G4_K3_PINS.parents[1] / "g5-21cee98/k3-input-bindings.json"
 APPROVED = {
     "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6": (PINS_PATH, PINS_SHA),
     "b417f6d072aa8f1eaf4de92018019728a19fba371127b82875f2671e638e3f14": (
@@ -32,12 +33,16 @@ APPROVED = {
         FROZEN_PINS, "4609d04528cff8df20bdd8e5296fbb2a9bb70590d6d3a95d6473c9b0df06d260"),
     "128cdf18d2570565eae915a97f5d09832fdb86a1ceed363a101f54189efcbac9": (
         G4_K3_PINS, "f6d8552f15f9e58b24439ca0836f40fee929b491ead5d478853b60fc932dc129"),
+    "651b2685b5698bc75dcfbf9d996021edba4ceb4a49b8949cc4d5ef99ed2c136f": (
+        G5_K3_PINS, "128e629f47f6267b6af72f3d76121699c328c23abff69230a79570be6eba8f1f"),
 }
 FROZEN_LEDGERS = {
     "b431a1e815967582a464a2898a055995e93c708a": (
         FROZEN_SOURCE_PINS, "e3f59a93634d6fcd840dcfb4cd26798e660d270e7d829371954bb8e268d162fb"),
     "50a72e8b28fbb0d860163eec4f3ea43aa2b85f7b": (
         G4_K3_PINS.with_name("source-pins.json"), "cb701d6595a8a6cdda7db875ccfd0cbcca755cf7df7b055931f667ec387baab3"),
+    "21cee98d5342a8888ed59498fe4351a751186c92": (
+        G5_K3_PINS.with_name("k3-source-pins.json"), "9038084281d68aa94e05fbdede911bd0c332e6d4d2c4e627a86af6671297c2c6"),
 }
 SHARED = {
     SUITE / "evidence.py": "29bb6223138485df32f5cfaa534a5f3a0a54fcadf48e6d517e070d0cecb0d637",
