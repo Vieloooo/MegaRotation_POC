@@ -1128,6 +1128,7 @@ fn rs04_shared_slot_arbitrates_both_control_kinds() {
         for (q, theta) in [(1, 63_000_000), (2, 63_250_000)] {
             f.pair(q, theta, Facts { d: 1, ..facts });
         }
+        f.refresh_before(63_511_000);
         if !resume_first {
             f.port.host.force_ready = [true; 3];
         }
@@ -1279,4 +1280,40 @@ fn rs04_reader_bound_derived_prefix_required() {
             assert!(f.port.state.requests.active().is_none());
         }
     }
+}
+
+#[test]
+fn rs04_clock_gap_resets_without_intervening_poll() {
+    let public = PublicInputs::fixture().unwrap();
+    let mut f = Fixture::new(&public, "clock-gap", 28);
+    let facts = Facts {
+        publisher: None,
+        ..Facts::halted(64)
+    };
+    no_submit(&f.observe(0, 62_901_000, 1, 62_900_000, facts));
+    no_submit(&f.observe(0, 63_001_000, 2, 63_000_000, facts));
+    assert_eq!(
+        f.decision(0, 63_001_000)["sorting"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    no_submit(&f.install_snapshot(
+        0,
+        FixtureObservation {
+            q: 3,
+            theta: 63_250_000,
+            facts,
+            sampled_at: 63_251_000,
+        },
+    ));
+    assert_eq!(
+        f.decision(0, 63_251_000)["sorting"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(f.decision(0, 63_251_000)["wait"], "ORDERING_NOT_ADVANCING");
 }

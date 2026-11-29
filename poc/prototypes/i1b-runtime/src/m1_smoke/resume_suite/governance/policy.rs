@@ -277,7 +277,7 @@ impl SignerState {
             return Ok(());
         }
         let now_us = at.delivered_tick_us;
-        self.clock =
+        let clock =
             read::<ClockMaterial>(bytes, &observation.clock_sample_and_lease_ref).filter(|clock| {
                 let sample = &clock.sample;
                 let node = 100 + u32::from(signer);
@@ -298,6 +298,16 @@ impl SignerState {
                     && sample.rate_profile == Profile::rate_profile()
                     && clock.received_us <= now_us
             });
+        if self
+            .clock
+            .as_ref()
+            .zip(clock.as_ref())
+            .is_some_and(|(previous, next)| next.received_us >= previous.sample.lease_end_tick_us)
+        {
+            // A new sample cannot retroactively cover a gap in the former lease.
+            self.sorting.clear();
+        }
+        self.clock = clock;
 
         let l1 = observation.l1_verified.as_ref().filter(|tip| {
             observation.l1_advertised.as_ref().is_some_and(|adv| {
