@@ -138,6 +138,13 @@
         "required": ["seq", "tick_us", "command_id", "nonce", "raw_tx_sha256", "source", "reconciliations"]
       }
     },
+    "publisher_evidence": {
+      "type": "object"
+    },
+    "regular_stop_evidence": {
+      "type": "object",
+      "required": ["target", "next_regular", "first_reader_cover", "readers", "slot", "last"]
+    },
     "limitations": {
       "type": "array",
       "items": {
@@ -346,6 +353,7 @@
       "enum": [
         "schedule",
         "regional",
+        "publisher",
         "espresso",
         "governance",
         "l1",
