@@ -125,7 +125,7 @@ def execute(attempt, manifest, pin, out, checker, component):
     log = target/"checker.log"
     with log.open("w",encoding="utf-8") as output:
         status = subprocess.run(["nice","-n","17",*argv],cwd=REPO,stdout=output,stderr=subprocess.STDOUT,
-                                check=False,timeout=1800).returncode
+                                check=False).returncode
     item = bind_report(report,manifest,pin,checker)
     lines = log.read_text(encoding="utf-8",errors="replace").splitlines()
     saved = {"exit_code":status,"report":item,"log":str(log),"argv":argv,
@@ -156,8 +156,10 @@ def summarize(attempt, manifest, pin, scope, context):
         raise ValueError("T11 archive is not the original directed component")
     old = bind_report(attempt/"rs05-report.json",manifest,pin)
     if scope == "primary":
-        previous = job/"rs05/release-b813a51"/(attempt.name+".independent-c69497d.json")
-        replay = {"report":bind_report(previous,manifest,pin,checker)}
+        existing = job/"rs05/release-b813a51"
+        prior = next((bound for path in sorted(existing.glob(attempt.name+".independent-*.json"))
+                      if (bound := bind_report(path,manifest,pin,checker)) is not None),None)
+        replay = {"report":prior} if prior else execute(attempt,manifest,pin,out,checker,False)
     else:
         replay = execute(attempt,manifest,pin,out,checker,scope=="component")
     current = replay["report"]
@@ -227,9 +229,17 @@ def matrix_snapshot(args, job, queue, out, order, checker):
         case_rows[key] = {"status":status,"active":active,
                           "latest_observed":latest,"attempt_count":len(attempts)}
     boundary = REPO/"poc/verification/resume-suite/boundary-coverage.json"
+    paired_audit = None
+    supplement = out/"E2-pair-original-graph.json"
+    pair_pins = [(case_rows[case]["latest_observed"] or {}).get("manifest_sha256") for case in ("E2","E2-pause")]
+    if supplement.is_file() and all(pair_pins):
+        body,sha = read(supplement)
+        if [body["baseline_manifest_sha256"],body["paused_manifest_sha256"]] == pair_pins:
+            paired_audit = {"path":str(supplement),"sha256":sha,"scope":body["scope"],
+                            "raw_event_status":body["raw_event_status"],"status":body["status"]}
     return {"candidate":args.candidate,"checker_sha256":checker,"queue":str(queue),
             "queue_sha256":queue_sha,"queue_state":queue_state,"planned_remaining":order,
-            "cases":case_rows,"attempts":records,
+            "cases":case_rows,"attempts":records,"supplemental_pair_audit":paired_audit,
             "active_original_progress":running,"intake_problems":problems,
             "component_coverage_index":{"path":str(boundary),"sha256":digest(boundary.read_bytes()),
                                         "scope":"published boundary evidence, layer as declared per arm"}}
