@@ -503,6 +503,20 @@ pub(crate) fn prepare_d(
 ) -> PortResult<PreparedD> {
     check_d_stage(&point, old)?;
     let original = validate_ledger(root, at, &point, Engine::D, inputs)?;
+    let cp = validate_d_checkpoint_sources(old, &original)?;
+    let checkpoint_ref = record(root, "d-checkpoint", &cp)?;
+    let seal = Seal {
+        point,
+        engine: Engine::D,
+        checkpoint_at: at,
+        stop: at,
+        sources: inputs.to_vec(),
+        checkpoint_ref,
+    };
+    Ok(PreparedD { seal, typed: cp })
+}
+
+fn validate_d_checkpoint_sources(old: &Derivation, original: &Originals) -> PortResult<Checkpoint> {
     let cp = old.checkpoint();
     let encoded = serde_json::to_value(&cp)?;
     for stamp in encoded["covered"]
@@ -555,16 +569,7 @@ pub(crate) fn prepare_d(
             )?;
         }
     }
-    let checkpoint_ref = record(root, "d-checkpoint", &cp)?;
-    let seal = Seal {
-        point,
-        engine: Engine::D,
-        checkpoint_at: at,
-        stop: at,
-        sources: inputs.to_vec(),
-        checkpoint_ref,
-    };
-    Ok(PreparedD { seal, typed: cp })
+    Ok(cp)
 }
 
 pub(crate) fn retire_d(
@@ -733,8 +738,13 @@ pub(crate) fn verify_d_continued(
         "continued cut belongs to a different restart stage or reader",
     )?;
     require_reopened(root, at, &stopped.seal, &stopped.sealed_ref, reopened_ref)?;
-    validate_ledger(root, at, &stopped.seal.point, Engine::D, ledger)?;
-    let (oracle, encoded, count) = replay_d_genesis(&live.checkpoint(), &inputs)?;
+    check(
+        ledger.starts_with(&stopped.seal.sources),
+        "continued reader ledger dropped or replaced previously committed inputs",
+    )?;
+    let originals = validate_ledger(root, at, &stopped.seal.point, Engine::D, ledger)?;
+    let checkpoint = validate_d_checkpoint_sources(live, &originals)?;
+    let (oracle, encoded, count) = replay_d_genesis(&checkpoint, &inputs)?;
     let position = stopped.seal.point.control()?;
     let actual = ready_d(live.derive_at_resume(position), "reopened D cut")?;
     let expected = ready_d(oracle.derive_at_resume(position), "genesis D cut")?;
@@ -748,7 +758,7 @@ pub(crate) fn verify_d_continued(
             }),
         "continued reader and genesis did not produce the same unique historical cut",
     )?;
-    let checkpoint_ref = record(root, "d-continued-checkpoint", &live.checkpoint())?;
+    let checkpoint_ref = record(root, "d-continued-checkpoint", &checkpoint)?;
     let cut_ref = record(root, "d-cut", &actual)?;
     record(
         root,
