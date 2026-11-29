@@ -3704,11 +3704,11 @@ impl Hub<'_> {
             let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
             let evidence: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(
                 root, &intent.request_or_job_ref)?)?;
-            let request: super::resume_suite::governance::ControlRequest = serde_json::from_value(evidence["request"].clone())?;
+            let request: gov::resume::ControlRequest = serde_json::from_value(evidence["request"].clone())?;
             let class = match request.intent {
-                super::resume_suite::governance::ControlIntent::Resume(request) =>
+                gov::resume::ControlIntent::Resume(request) =>
                     boundary::TxClass::VerifiedResume { target_height: request.target_height },
-                super::resume_suite::governance::ControlIntent::Force(_) => boundary::TxClass::Other,
+                gov::resume::ControlIntent::Force(_) => boundary::TxClass::Other,
             };
             return self.resume_boundary_offer_tx(intent, class);
         }
