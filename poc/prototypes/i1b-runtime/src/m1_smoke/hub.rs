@@ -792,6 +792,7 @@ struct LiveBoundary {
     recorded_reader_hold: bool,
     material_phase: Option<boundary::MaterialPhase>,
     gate_da: bool,
+    gate_ordering: bool,
     reconcile_ordering: bool,
     reconcile_intent: Option<super::resume_suite::api::TxIntent>,
 }
@@ -893,6 +894,7 @@ impl LiveBoundary {
         Ok(Some(Self { selector, receipt_stream, controls: BTreeMap::new(), held_tx: None, batch_sources,
             gfr_b_stream, finalized_l1: BTreeMap::new(), held_reader_inputs: BTreeMap::new(),
             recorded_reader_hold: false, material_phase, gate_da:input.scenario.case_id == "DA-reader-wait",
+            gate_ordering:matches!(input.scenario.case_id.as_str(), "E3b" | "E3b-reconcile"),
             reconcile_ordering:input.scenario.case_id == "E3b-reconcile", reconcile_intent:None }))
     }
 
@@ -4880,15 +4882,61 @@ impl Hub<'_> {
     }
 
     fn resume_upstream_step_at(&mut self, at:ResumeDelivery, input:UpstreamInput) -> M1Result<()> {
+        use super::resume_suite::upstream::{OrderingDecision, OrderingRoute};
         if let UpstreamInput::Regional(result) = &input {
             self.capture_resume_event(at, &format!("worker-{}",result.delivered_by.get()), "publisher",
                 "regional_result", result.ancestry_ref.clone(),None,Some(result.ack_ref.clone()))?;
         }
-        let outputs = self.upstream.as_mut().expect("RESUME upstream").step(&self.public, at, input)?;
+        let terminal_limit = self.resume_requires_next_regular();
+        let boundary = self.live.as_mut().and_then(|live|live.boundary.as_mut())
+            .filter(|boundary|boundary.gate_ordering);
+        let gated = boundary.is_some();
+        let run = self.upstream.as_mut().expect("RESUME upstream");
+        let mut finalized = BTreeMap::new();
+        let outputs = if let Some(boundary) = boundary {
+            let max = run.input.profile.limits.max_events;
+            let counter = &mut self.next_id;
+            let step = run.step_with_ordering_gate(&self.public,at,input,|candidate| {
+                if *counter >= max && terminal_limit { return Err(Box::new(ResumeEventLimit)); }
+                check(*counter < max,"M1 scheduler bound")?;
+                *counter += 1;
+                let offered = ResumeDelivery {event_id:*counter,producer_seq:*counter,..candidate.offered_at};
+                let origin = candidate.origin.unwrap_or(offered);
+                let decision = boundary.observe(offered,boundary::Observation::OrderingOffer {
+                    origin,empty_heartbeat:candidate.empty_heartbeat,raw_ref:&candidate.raw_ref,
+                })?;
+                let route = match decision.route {
+                    boundary::Route::Pass => OrderingRoute::Pass,
+                    boundary::Route::HoldUntilTick {tick_us} => OrderingRoute::HoldUntil(tick_us),
+                    _ => return Err(problem("ordering boundary requires a virtual tick")),
+                };
+                Ok(OrderingDecision {origin,route})
+            })?;
+            for item in step.finalized {
+                check(finalized.insert(item.q,item).is_none(),"duplicate committed ordering finalization");
+            }
+            step.outputs
+        } else {
+            run.step(&self.public,at,input)?
+        };
         for output in outputs {
             match output {
                 UpstreamOutput::WakeAt(tick) => self.resume_poll_at(tick)?,
                 UpstreamOutput::Finalized(row, raw_ref) => {
+                    if gated {
+                        let original = finalized.remove(&row.proposal.q);
+                        if let Some(item) = &original {
+                            check(item.raw_ref == raw_ref && item.theta_us == row.proposal.theta_us.0
+                                && item.message_count == row.proposal.messages.len(),
+                                "finalized gated PELG differs from the actual producer record")?;
+                        }
+                        let observed = self.resume_delivery()?;
+                        self.live.as_mut().expect("live").boundary.as_mut().expect("ordering boundary")
+                            .observe(observed,boundary::Observation::OrderingFinalized {
+                                offer_event_id:original.map(|item|item.origin.event_id),q:row.proposal.q,
+                                theta_us:row.proposal.theta_us.0,message_count:row.proposal.messages.len(),raw_ref:&raw_ref,
+                            })?;
+                    }
                     self.log("ResumeEspressoFinalized", None, json!({"q":row.proposal.q,
                         "theta_us":row.proposal.theta_us.0,"raw_ref":raw_ref}))?;
                     if let Some(run) = self.upstream.as_ref().filter(|run| run.delivery.is_some()) {
@@ -4943,6 +4991,7 @@ impl Hub<'_> {
                 }
             }
         }
+        check(finalized.is_empty(),"gated finalization had no committed producer output")?;
         Ok(())
     }
 

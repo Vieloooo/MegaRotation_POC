@@ -874,6 +874,26 @@ impl UpstreamRuntime {
         delivery: super::api::Delivery,
         input: super::api::UpstreamInput,
     ) -> PortResult<Vec<super::api::UpstreamOutput>> {
+        Ok(self.step_routed(authority, delivery, input, None)?.outputs)
+    }
+
+    pub fn step_with_ordering_gate(
+        &mut self,
+        authority: &Public,
+        delivery: super::api::Delivery,
+        input: super::api::UpstreamInput,
+        mut gate: impl FnMut(super::upstream::OrderingCandidate) -> PortResult<super::upstream::OrderingDecision>,
+    ) -> PortResult<super::upstream::OrderingStep> {
+        self.step_routed(authority, delivery, input, Some(&mut gate))
+    }
+
+    fn step_routed(
+        &mut self,
+        authority: &Public,
+        delivery: super::api::Delivery,
+        input: super::api::UpstreamInput,
+        gate: Option<&mut dyn FnMut(super::upstream::OrderingCandidate) -> PortResult<super::upstream::OrderingDecision>>,
+    ) -> PortResult<super::upstream::OrderingStep> {
         use super::api::{UpstreamInput, UpstreamPort};
         let refs = match &input {
             UpstreamInput::Regional(result) => vec![
@@ -889,9 +909,12 @@ impl UpstreamRuntime {
             refs,
         };
         authority.resume_bridge(&self.publisher_l1, |inputs, stops| {
-            self.upstream
-                .port(&bytes, inputs, stops)
-                .step(delivery, input)
+            let mut port = self.upstream.port(&bytes, inputs, stops);
+            if let Some(gate) = gate {
+                port.step_with_ordering_gate(delivery, input, gate)
+            } else {
+                Ok(super::upstream::OrderingStep { outputs:port.step(delivery,input)?,finalized:Vec::new() })
+            }
         })
     }
 }
