@@ -552,6 +552,7 @@ struct Hub {
     governance_applied: bool,
     contrast_complete: bool,
     resume: bool,
+    resume_probe: bool,
     derived_head: Option<ExecutionAnchor>,
     conflict_seen: bool,
     included_cursor: u64,
@@ -564,15 +565,19 @@ struct Hub {
 }
 
 pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Option<Scenario>, resume:bool, m5: Option<m5::Mode>) -> M1Result<()> {
-    run_mode(root, force, wall_pause_ms, scenario, resume, m5, None).await
+    run_mode(root, force, wall_pause_ms, scenario, resume, m5, None, false).await
 }
 
 pub(crate) async fn run_suite(root: PathBuf, input: RunInput, package: PathBuf) -> M1Result<()> {
-    run_mode(root, true, 0, None, false, None, Some((input, package))).await
+    run_mode(root, true, 0, None, false, None, Some((input, package)), false).await
+}
+
+pub(crate) async fn run_resume_probe(root: PathBuf) -> M1Result<()> {
+    run_mode(root, true, 0, None, true, None, None, true).await
 }
 
 async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Option<Scenario>, resume:bool, m5: Option<m5::Mode>,
-    args: Option<(RunInput, PathBuf)>) -> M1Result<()> {
+    args: Option<(RunInput, PathBuf)>, resume_probe: bool) -> M1Result<()> {
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
     let (public, suite) = if let Some((input, package)) = args {
@@ -636,7 +641,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         submitted_control: None,
         governance_applied: false,
         contrast_complete: false,
-        resume, derived_head:None, conflict_seen:false, included_cursor:0,
+        resume, resume_probe, derived_head:None, conflict_seen:false, included_cursor:0,
         m5, m5_held:None, m5_eligibility:None, m5_solution:None,
         suite,
 
@@ -751,11 +756,12 @@ impl Hub {
             profile.as_object_mut().expect("profile object").remove("force");
         }
         if self.resume {
-            profile["schema"]=json!("M4-D-RESUME-1");
+            profile["schema"]=json!(if self.resume_probe { "RS01-NATIVE-RESUME-PROBE-1" } else { "M4-D-RESUME-1" });
             profile["expiry_us"]=json!(30*SECOND);
             profile["cutoff_us"]=json!(60*SECOND);
             profile["resume"]=json!({"sequence_window_blocks":4,"submit_us":17*SECOND,
                 "target_height":20,"origin":9,"threshold":2,"heartbeat_us":gov::HEARTBEAT});
+            if self.resume_probe { profile["resume"]["stop_height"] = json!(self.stop_height()); }
             profile.as_object_mut().expect("profile").remove("force");
         }
         if let Some(mode)=self.m5 {
@@ -808,7 +814,7 @@ impl Hub {
             let mut child = Command::new(&binary);
             let long = self.long_install();
             child
-                .arg(if long { "--force-suite-long-worker" } else if self.suite.is_some() { "--force-suite-worker" } else if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
+                .arg(if long { "--force-suite-long-worker" } else if self.multi_cid() { "--force-suite-worker" } else if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
                 .arg(node.to_string())
                 .arg(&dir);
             if long {
@@ -876,7 +882,7 @@ impl Hub {
         let mut successful = true;
         for node in 0..self.workers.len() {
             let early_status = self.workers[node].child.try_wait()?;
-            if healthy && (self.scenario.is_some() || self.m5.is_some() || self.suite.is_some()) && early_status.is_none()
+            if healthy && (self.scenario.is_some() || self.m5.is_some() || self.multi_cid()) && early_status.is_none()
                 && !self.workers[node].offline && !self.workers[node].launched
             {
                 self.send(node as u32, IDLE_RETIRE).await?;
@@ -976,6 +982,10 @@ impl Hub {
                 "ClockReady",
                 json!({"generation": generation, "basis_ref": basis_ref}),
             ),
+            ManagerInput::ClockUnsafe { basis_ref } => (
+                "ClockUnsafe",
+                json!({"basis_ref": basis_ref}),
+            ),
             ManagerInput::ObserveTime => ("ObserveTime", json!({"local_time_us":now})),
             ManagerInput::Schedule(session) => ("Schedule", json!({"session": session})),
             ManagerInput::RetainResult {
@@ -1042,6 +1052,7 @@ impl Hub {
         {
             return Ok(());
         }
+        let multi_cid = self.multi_cid();
         loop {
             let worker = &self.workers[node as usize];
             let intent = worker
@@ -1050,7 +1061,7 @@ impl Hub {
                 .into_iter()
                 .find(|intent| match intent.kind {
                     ActionKind::Prepare { .. } => worker.pending_prepare.is_none()
-                        && (self.suite.is_none() || worker.next_config.is_none() || worker.terminal),
+                        && (!multi_cid || worker.next_config.is_none() || worker.terminal),
                     ActionKind::Publish { .. } => false,
                     _ => true,
                 })
@@ -1066,7 +1077,7 @@ impl Hub {
                 } => {
                     check(
                         self.workers[node as usize].config.is_none()
-                            || (self.suite.is_some() && self.workers[node as usize].next_config.is_none()),
+                            || (multi_cid && self.workers[node as usize].next_config.is_none()),
                         "duplicate M1 instance installation",
                     )?;
                     let bytes = descriptor.encode_checked()?;
@@ -1075,7 +1086,7 @@ impl Hub {
                         &[&node.to_be_bytes(), &bytes, provenance_ref.as_bytes()],
                     ));
                     let dir = self.root.join(format!("worker-{node}"));
-                    let file = if self.suite.is_some() { format!("descriptor-{}.bin", poc_types::hex(descriptor.cid.as_bytes())) } else { "descriptor.bin".into() };
+                    let file = if multi_cid { format!("descriptor-{}.bin", poc_types::hex(descriptor.cid.as_bytes())) } else { "descriptor.bin".into() };
                     durable_file(&dir.join(file), &bytes)?;
                     let mut cfg = Resolved::normal(&self.public.finality.0, &descriptor)?;
                     if let Some(run) = self.suite_binding() { run.bind(&mut cfg); }
@@ -1101,23 +1112,25 @@ impl Hub {
                         .ok_or_else(|| problem("unknown Prepare cid"))?
                         .descriptor
                         .clone();
-                    let install =
-                        self.public
-                            .install(descriptor, self.history.clone(), self.now.tick)?;
-                    let frame = if self.workers[node as usize].launched && self.suite.is_some() {
+                    let install = if self.resume_probe {
+                        self.public.install_resume_lineage(descriptor, self.history.clone(), self.now.tick)?
+                    } else {
+                        self.public.install(descriptor, self.history.clone(), self.now.tick)?
+                    };
+                    let frame = if self.workers[node as usize].launched && multi_cid {
                         serde_json::to_vec(&install)?
                     } else { serde_json::to_vec(&Launch {
                         install: install.clone(),
                         inputs: self.public.inputs.clone(),
                         suite_run: self.suite_binding(),
                     })? };
-                    let hot = self.suite.is_some() && self.workers[node as usize].launched;
+                    let hot = multi_cid && self.workers[node as usize].launched;
                     if !hot {
                         self.check_install_frame(frame.len())?;
                     }
                     // Fsync the exact controlled install input before delivering it.
                     durable_file(
-                        &self.root.join(if self.suite.is_some() { format!("worker-{node}/install-grant-{}.json",poc_types::hex(cid.as_bytes())) }
+                        &self.root.join(if multi_cid { format!("worker-{node}/install-grant-{}.json",poc_types::hex(cid.as_bytes())) }
                             else { format!("worker-{node}/install-grant.json") }),
                         &frame,
                     )?;
@@ -1211,8 +1224,17 @@ impl Hub {
             .ok_or_else(|| problem("worker not installed"))
     }
 
+    fn multi_cid(&self) -> bool {
+        self.suite.is_some() || self.resume_probe
+    }
+
     fn suite_binding(&self) -> Option<SuiteRun> {
         self.suite.as_ref().map(|suite| SuiteRun { run_id: suite.run_id, profile_hash: suite.profile_hash, cutoff_us: suite.end.condition.hard_end_us })
+            .or_else(|| self.resume_probe.then(|| SuiteRun {
+                run_id: hash_parts(b"PoC/RS01/native-probe/run/v1", &[self.source.as_bytes()]),
+                profile_hash: hash_parts(b"PoC/RS01/native-probe/profile/v1", &[&SEED.to_be_bytes()]),
+                cutoff_us: 60 * SECOND,
+            }))
     }
 
     fn long_install(&self) -> bool {
@@ -1266,8 +1288,9 @@ impl Hub {
     }
 
     async fn grant_with_install(&mut self, node: u32, kind: input::Kind, install: Option<&[u8]>) -> M1Result<p::Ack> {
+        let multi_cid = self.multi_cid();
         let cfg = if install.is_some() {
-            check(self.suite.is_some() && matches!(kind, input::Kind::DriveReady(_)), "invalid Force installation Grant kind")?;
+            check(multi_cid && matches!(kind, input::Kind::DriveReady(_)), "invalid Force installation Grant kind")?;
             self.workers[node as usize].next_config.clone().ok_or_else(|| problem("Force successor config missing"))?
         } else {
             self.cfg(node)?
@@ -1277,7 +1300,7 @@ impl Hub {
         }
         self.next_step += 1;
         let member = node % 5;
-        let grant_event = if self.suite.is_some() {
+        let grant_event = if multi_cid {
             self.next_id += 1;
             self.next_id
         } else { self.now.id };
@@ -1300,20 +1323,13 @@ impl Hub {
             let size = 37usize.checked_add(bytes.len()).and_then(|size| size.checked_add(install.len()))
                 .ok_or_else(|| problem("M1 installation frame length overflow"))?;
             self.check_install_frame(size)?;
-            let worker = &mut self.workers[node as usize];
-            worker.config = worker.next_config.take();
-            worker.route_clock = None;
-            worker.regional = Regional::default();
-            worker.terminal = false;
-            worker.local_stop_ack = None;
-            worker.last_work = None;
         }
         let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
         let mut detail = json!({
             "logical_step_id":grant.logical_step_id, "grant_hash": grant.grant_hash, "input": kind,
         });
-        if self.suite.is_some() {
+        if multi_cid {
             detail["native_frame"] = json!({"codec":"rotation.native.v1/Grant","version":1,"path":"runtime/frames.bin",
                 "offset":grant_offset,"length":bytes.len(),"event_id":grant.event_id,"cid":poc_types::hex(&cfg.cid),
                 "native_config_hash":poc_types::hex(&cfg.config_hash)});
@@ -1322,7 +1338,7 @@ impl Hub {
             detail["worker_l1_through"] = json!(self.public.ensure_worker_l1_projection(self.now.tick)?);
         }
         self.log("Grant", Some(node), detail)?;
-        if self.suite.is_some() {
+        if multi_cid {
             let mut frame = Vec::with_capacity(37 + bytes.len() + install.map_or(0, |value| value.len()));
             frame.push(if install.is_some() { FORCE_INSTALL } else { FORCE_STEP });
             frame.extend_from_slice(&cfg.cid);
@@ -1348,7 +1364,7 @@ impl Hub {
         .await
         .map_err(|_| problem(format!("worker {node} Ack timeout")))?
         .map_err(|error| problem(format!("worker {node} failed to return Ack: {error}")))?;
-        let bytes = if self.suite.is_some() {
+        let bytes = if multi_cid {
             check(bytes.first() == Some(&FORCE_ACK), format!("Force worker {node} did not commit {:?}, private response {:?}",kind,bytes.first()))?;
             &bytes[1..]
         } else { &bytes };
@@ -1389,6 +1405,17 @@ impl Hub {
                     ),
             format!("worker {node} invalid Ack or root commitment"),
         )?;
+        if install.is_some() {
+            let (pending, material) = worker.pending_prepare.as_ref()
+                .ok_or_else(|| problem("hot installation has no pending Manager preparation"))?;
+            prepared_from_ack(worker.pid, pending, material, &ack)?;
+            worker.config = worker.next_config.take();
+            worker.route_clock = None;
+            worker.regional = Regional::default();
+            worker.terminal = false;
+            worker.local_stop_ack = None;
+            worker.last_work = None;
+        }
         worker.steps += 1;
         let runtime: Vec<Value> = serde_json::from_slice(&ack.runtime_events_json)?;
         if let Some(clock) = runtime.iter().find(|row| row["caller"] == "manager/clock") {
@@ -1410,7 +1437,7 @@ impl Hub {
             "logical_step_id": ack.logical_step_id, "durable_step_sequence": ack.durable_step_sequence,
             "root_hash": ack.durable_step_hash, "effects": ack.effects.len(),
         });
-        if self.suite.is_some() {
+        if multi_cid {
             detail["native_frame"] = json!({"codec":"rotation.native.v1/Ack","version":1,"path":"runtime/frames.bin",
                 "offset":ack_offset,"length":bytes.len(),"event_id":ack.event_id,"cid":poc_types::hex(&cfg.cid)});
             detail["root_step"] = json!({"codec":"I1b/root-step-record/v1","path":format!("runtime/worker-{node}/root-step"),
@@ -1422,19 +1449,32 @@ impl Hub {
                 self.effect(node, &cfg, &ack, effect)?;
             }
         }
-        if (self.m5.is_some() || self.suite.is_some()) && ack.effects.iter().any(|effect| {
-            matches!(&effect.kind,Some(effect::Kind::Lifecycle(e)) if e.event=="terminated" && e.reason=="LocalStop")
-        }) {
+        let local_terminal = ack.effects.iter().find_map(|effect| match &effect.kind {
+            Some(effect::Kind::Lifecycle(event)) if event.event == "terminated"
+                && ((self.m5.is_some() || multi_cid) && event.reason == "LocalStop"
+                    || multi_cid && event.reason == "ClockUnsafe") => Some(event.reason.as_str()),
+            _ => None,
+        });
+        if let Some(reason) = local_terminal {
             let worker=&mut self.workers[node as usize];
-            check(worker.local_stop_ack.is_none() && worker.last_manager_time_us >= u64::try_from(cfg.base.stop)?,
-                "invalid native LocalStop acknowledgement")?;
+            check(worker.local_stop_ack.is_none() && (reason == "ClockUnsafe"
+                || worker.last_manager_time_us >= u64::try_from(cfg.base.stop)?),
+                "invalid native local terminal acknowledgement")?;
             worker.local_stop_ack=Some(ack.clone());
             worker.terminal=true;
             let local=worker.last_manager_time_us;
-            self.log("LocalStopped",Some(node),json!({"cid":Cid::new(Hash32::new(cfg.cid)),
+            let input = if reason == "ClockUnsafe" {
+                worker.local_ready = false;
+                worker.route_clock = None;
+                ManagerInput::ClockUnsafe { basis_ref: root_hash(&ack)? }
+            } else {
+                ManagerInput::ObserveTime
+            };
+            self.log(if reason == "ClockUnsafe" { "ClockUnsafe" } else { "LocalStopped" },
+                Some(node),json!({"cid":Cid::new(Hash32::new(cfg.cid)),
                 "local_time_us":local,"local_stop_us":cfg.base.stop,"ack":ack.durable_step_hash,
                 "logical_step_id":ack.logical_step_id}))?;
-            self.commit_manager(node,ManagerInput::ObserveTime)?;
+            self.commit_manager(node,input)?;
             self.schedule(self.now.tick,Event::Actions(node))?;
         }
         self.maybe_publish(node, &ack)?;
@@ -1450,14 +1490,16 @@ impl Hub {
                 self.commit_manager(
                     node,
                     ManagerInput::ClockReady {
-                        generation: 1,
+                        generation: if multi_cid { sample.sequence } else { 1 },
                         basis_ref: root_hash(&ack)?,
                     },
                 )?;
-                self.schedule(
-                    self.now.tick,
-                    Event::Grant(node, input::Kind::DriveReady(p::Empty {})),
-                )?;
+                let next = if self.workers[node as usize].terminal {
+                    Event::Actions(node)
+                } else {
+                    Event::Grant(node, input::Kind::DriveReady(p::Empty {}))
+                };
+                self.schedule(self.now.tick, next)?;
             }
         }
         if matches!(
@@ -2027,6 +2069,9 @@ impl Hub {
                 "cut_digest":basis.digest,"target":basis.target});
         }
         self.log("GfrReplayRecord", None, detail)?;
+        if self.resume_probe {
+            return self.record_resume_probe(delivery, finalized);
+        }
         if let Some(basis)=delivery.resume_material() {
             let state=self.public.replay.public_state();
             if self.m5.is_some() {
@@ -2188,6 +2233,43 @@ impl Hub {
         Ok(())
     }
 
+    fn record_resume_probe(&mut self, delivery: &RecordDelivery, finalized: Option<&BridgeResult>) -> M1Result<()> {
+        let record = delivery.record();
+        if let Some(basis) = delivery.resume_material() {
+            self.history.clear();
+            self.log("ResumeActivated", None, json!({
+                "position": record.position, "resume_position": basis.position, "set_position": basis.set_position,
+                "record_id": delivery.id(), "cut_digest": basis.digest, "target": basis.target,
+            }))?;
+        }
+        for event in &record.events {
+            let LifecycleBody::SessionAssigned { descriptor } = &event.body else { continue; };
+            let state = self.public.replay.public_state();
+            let anchor = &descriptor.anchor;
+            let derived_or_genesis = anchor == &state.genesis.anchor
+                || state.resumes.values().any(|cut| &cut.target.anchor == anchor);
+            let previous_tip = self.history.last().and_then(|step| step.chain.last())
+                .map(|tip| tip.digest()).transpose()?;
+            if !derived_or_genesis && previous_tip != Some(anchor.block.block_id) {
+                let accepted = match finalized {
+                    Some(value) if value.key().block_hash == anchor.block.block_id => value.clone(),
+                    _ => self.accepted_result(anchor.block.block_id)?,
+                };
+                let prior = accepted.result();
+                self.history.push(AnchorStep {
+                    descriptor: prior.descriptor.clone(), chain: prior.chain.clone(), final_proof: prior.final_proof.clone(),
+                    plan_basis: state.plan_bases.get(&prior.descriptor.cid).map(|basis| basis.encode()),
+                });
+            }
+            let file = self.root.join(format!("descriptor-b{}-r{}.bin", descriptor.plan.session.beta, descriptor.plan.session.r));
+            durable_file(&file, &descriptor.encode_checked()?)?;
+            self.log("SessionAssigned", None, json!({
+                "position": record.position, "record_id": delivery.id(), "descriptor": descriptor,
+            }))?;
+        }
+        Ok(())
+    }
+
     async fn run_inner(&mut self) -> M1Result<()> {
         self.spawn().await?;
         if let Some(suite) = &self.suite {
@@ -2332,15 +2414,15 @@ impl Hub {
                 Event::Grant(node, kind) => {
                     if self.workers[node as usize].offline { continue; }
                     if self.workers[node as usize].terminal
-                        && self.suite.is_none()
+                        && !self.multi_cid()
                         && matches!(kind, input::Kind::RequestSample(_) | input::Kind::Sample(_))
                     {
                         continue;
                     }
-                    if let Some(suite) = &self.suite && let input::Kind::WorkCompleted(work) = &kind {
+                    if self.multi_cid() && let input::Kind::WorkCompleted(work) = &kind {
                         let worker = &self.workers[node as usize];
                         if worker.terminal || worker.config.as_ref().is_none_or(|cfg| work.cid != cfg.cid)
-                            || (work.kind == p::WorkKind::Propose as i32 && !suite.faults.produce(worker.pid.region())) {
+                            || (work.kind == p::WorkKind::Propose as i32 && self.suite.as_ref().is_some_and(|suite| !suite.faults.produce(worker.pid.region()))) {
                             self.log("WorkWithheld",Some(node),json!({"work":work}))?;
                             continue;
                         }
@@ -2348,7 +2430,7 @@ impl Hub {
                     self.grant(node, kind).await?;
                 }
                 Event::Clock(node, request_id) => {
-                    if self.workers[node as usize].offline || (self.suite.is_none() && self.workers[node as usize].terminal) {
+                    if self.workers[node as usize].offline || (!self.multi_cid() && self.workers[node as usize].terminal) {
                         continue;
                     }
                     let cfg = self.cfg(node)?;
@@ -2402,7 +2484,7 @@ impl Hub {
                         check(self.m5_held.replace((node,action,result)).is_none(),"duplicate M5 publication hold")?;
                         continue;
                     }
-                    if self.m5.is_some() && !matches!(&self.public.replay.public_state().tail,
+                    if (self.m5.is_some() || self.resume_probe) && !matches!(&self.public.replay.public_state().tail,
                         poc_viewer_gfr::Tail::Next(d) if d.cid==result.key().cid)
                     {
                         self.log("LatePublicationExcluded",Some(node),json!({"height":result.result().block.metadata.height,
@@ -2753,7 +2835,7 @@ impl Hub {
     }
 
     fn stop_height(&self) -> usize {
-        if self.force && !self.resume { 16 } else { 21 }
+        if self.resume_probe { 31 } else if self.force && !self.resume { 16 } else { 21 }
     }
 
     fn schedule_l1(&mut self) -> M1Result<()> {
@@ -2979,8 +3061,11 @@ impl Hub {
             });
         }
         if self.resume {
-            return state.branch==1 && state.entries.len()==21
-                && matches!(state.entries[20].source,GlobalSource::Regional(key) if state.selected.get(&(1,0)).is_some_and(|d|d.cid==key.cid));
+            let height = self.stop_height();
+            let session = if self.resume_probe { (1, 1) } else { (1, 0) };
+            return state.branch == 1 && state.entries.len() == height
+                && matches!(state.entries[height - 1].source, GlobalSource::Regional(key)
+                    if state.selected.get(&session).is_some_and(|d| d.cid == key.cid));
         }
         match self.scenario {
             None => state.entries.len() == self.stop_height(),

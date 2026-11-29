@@ -30,6 +30,10 @@ pub fn run_m4_driver(args:&[String])->M1Result<()> {m4::run_driver(args)}
 
 pub fn run(args: &[String]) -> M1Result<()> {
     match args {
+        [mode, output_flag, output] if mode == "--resume-suite-native-probe" && output_flag == "--output" => {
+            tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                .block_on(hub::run_resume_probe(PathBuf::from(output)))
+        }
         [mode, scenario_flag, scenario, root_flag, root, output_flag, output]
             if mode == "--resume-suite-check" && scenario_flag == "--scenario"
                 && root_flag == "--input-root" && output_flag == "--output" =>

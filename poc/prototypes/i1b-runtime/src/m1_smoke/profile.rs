@@ -297,8 +297,8 @@ impl ReadyMaterial {
         Self::prepare_with_history(inputs, install, pid, false)
     }
 
-    /// G1 accepts the verified GFR controller's lifecycle chain. Physical
-    /// contributions still need a valid Final and real execution from genesis.
+    /// The controlled worker verifies each physical contribution and its
+    /// execution from the verified genesis or the selected RESUME cut.
     pub fn prepare_with_history(inputs: PublicInputs, install: &Install, pid: Pid, suite: bool) -> Result<Self> {
         let setup = inputs.setup()?;
         let schedules = inputs.plans()?;
@@ -311,13 +311,22 @@ impl ReadyMaterial {
         let basis = install.plan_basis.as_deref().map(HistoricalPlan::decode)
             .transpose().map_err(|_| Error("malformed historical Plan basis"))?;
         let mut anchor = inputs.genesis.clone();
-        if install.descriptor.plan.cause == BoundaryCause::Resume {
+        let resume = install.descriptor.plan.cause == BoundaryCause::Resume;
+        if resume || (suite && install.resume_cut.is_some()) {
             let cut_bytes=install.resume_cut.as_ref().ok_or(Error("missing RESUME cut"))?;
             let cut=super::m4::project_cut(cut_bytes).map_err(|_|Error("malformed RESUME cut"))?;
-            let historical=basis.as_ref().ok_or(Error("missing RESUME Plan basis"))?;
+            let lineage = install.history.first();
+            let lineage_basis = match lineage {
+                Some(step) => step.plan_basis.as_deref().map(HistoricalPlan::decode)
+                    .transpose().map_err(|_| Error("malformed RESUME lineage Plan basis"))?,
+                None => basis,
+            };
+            let historical = lineage_basis.ok_or(Error("missing RESUME Plan basis"))?;
+            let first = lineage.map_or(&install.descriptor, |step| &step.descriptor);
             if Some(cut.digest)!=install.resume_cut_digest || cut.genesis != inputs.genesis || cut.config_ref!=install.descriptor.plan.config_ref
                 || historical.active.force!=cut.position || historical.height!=cut.target.anchor.block.origin
-                || !install.history.is_empty() {
+                || first.anchor != cut.target.anchor || (resume && !install.history.is_empty())
+                || cut.target.anchor.block.block_id != derived_anchor_id(cut.target.anchor.block.height, cut.target.native_hash) {
                 return Err(Error("contradictory RESUME anchor source"));
             }
             // Independently replay the positioned prefix against the fixed local execution inputs.
@@ -344,8 +353,8 @@ impl ReadyMaterial {
         } else if install.resume_cut.is_some() || install.resume_cut_digest.is_some() {
             return Err(Error("RESUME cut on regional Install"));
         }
-        let mut prior_initial = inputs.genesis.anchor.clone();
-        let mut references = vec![inputs.genesis.anchor.clone()];
+        let mut prior_initial = anchor.anchor.clone();
+        let mut references = vec![anchor.anchor.clone()];
         for (r, step) in install.history.iter().enumerate() {
             let tip = step.chain.last().ok_or(Error("M1 empty anchor history"))?;
             let prior_plan = if suite {
