@@ -121,11 +121,11 @@ def ack_effects(events, archive, manifest, results):
             if kind == "native_grant":
                 if bytes(obj["grant_hash"]) != NATIVE.h("I1b/fresh-grant/v1", NATIVE.only_variants(event.raw.raw, {8})):
                     raise ValueError("Grant digest does not bind its wire bytes")
-                grants[key] = obj
+                grants[key] = obj, event.raw.loc()
                 continue
             if key not in grants:
                 raise FileNotFoundError("matching original native Grant")
-            grant = grants[key]
+            grant, grant_source = grants[key]
             if (grant["grant_hash"] != obj["grant_hash"] or grant["binding"] != binding
                     or obj["status"] not in (1, 2) or obj["recovery_receipt"] is not None
                     or bytes(obj["logical_ack_hash"]) != NATIVE.h(
@@ -182,13 +182,22 @@ def ack_effects(events, archive, manifest, results):
                             raise FileNotFoundError("created signature for cache hit")
                         if signatures[signature_key][0] != content:
                             raise ValueError("signature cache hit differs from prior signature")
-                    signatures.setdefault(signature_key, (content, event.row["seq"]))
+                    signatures.setdefault(signature_key, (content, event.row["seq"], at))
             effects[event.raw.sha256] = (event.row["seq"], [record["kind"] for record in obj["effects"]])
             for record in obj["effects"]:
                 lifecycle = record["kind"].get("Lifecycle")
                 if lifecycle and lifecycle["event"] == "started":
                     cid = bytes(lifecycle["cid"]).hex()
-                    results.native_enter[cid].setdefault(pid, {"tick_us":at,"original":event.raw.loc()})
+                    start = step_input.get("Start")
+                    if (obj["status"] != 1 or start is None or hex_value(start["cid"]) != cid):
+                        raise ValueError("native started effect is not an accepted same-CID Start Grant")
+                    results.native_enter[cid].setdefault(pid, {
+                        "tick_us":at, "seq":event.row["seq"], "original":event.raw.loc(),
+                        "event":event.location, "grant":grant_source, "logical_step":grant["logical_step_id"],
+                        "durable_step":seq, "durable_hash":hex_value(obj["durable_step_hash"]),
+                        "genesis_digest":hex_value(start["genesis_digest"]), "epoch":start["epoch"],
+                        "native_config_hash":hex_value(start["native_config_hash"]),
+                    })
             results.ok(event, "Final/durable-ack", "regional")
         except FileNotFoundError as error:
             results.add(event, "INCONCLUSIVE", "Final/durable-ack", "regional", "controlled native output",
@@ -294,6 +303,12 @@ def final_and_public(events, results, public, archive, profile, materials, manif
                             subject.hex(), signed[0][0].hex(), event.raw)
         if backed:
             witnesses[key] = ancestry
+            results.native_finals.setdefault((cid, target["physical"]), {
+                "seq":event.row["seq"], "tick_us":event.tick, "source":event.raw.loc(),
+                "signers":[{"pid":pid, "sign_seq":signatures[pid,bytes.fromhex(cid),context["view"],3][1],
+                            "sign_tick_us":signatures[pid,bytes.fromhex(cid),context["view"],3][2]}
+                           for pid in context["signer_pids"]],
+            })
             for b in chain:
                 physical = WIRE.decode_physical(b, event.raw.relative)
                 verified_bodies[cid, physical["physical"]] = physical, desc, event

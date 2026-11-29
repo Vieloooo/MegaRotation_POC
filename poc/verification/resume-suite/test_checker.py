@@ -19,8 +19,8 @@ from d_inputs import advance
 from prefixes import projection
 from replay import WIRE, g_cut_projection, pelg
 from rules import GState, Results, motion, recovery_reason, target_height
-from suite import Case, FREEZE_US, cross_progress, directed_t11, e2_enter_coverage, frozen_g
-from suite import long_coverage, long_schedule, terminal, window
+from suite import Case, FREEZE_US, cross_progress, directed_t11, frozen_g
+from suite import long_coverage, long_schedule, recovered_enter_coverage, terminal, window
 
 SAMPLES = REPO / "poc/docs/resume-suite/rs01/interface-samples"
 
@@ -116,21 +116,34 @@ class CheckerTest(unittest.TestCase):
         for h in range(69, 80):
             row = {"native_hash":f"h{h}","post_state_root":f"s{h}","metadata":[h,(h+10)*1_000_000,33],
                    "kept":["transfer"],"cause":["batch",[40,0,0]],"tick_us":(h+10)*1_000_000,
-                   "cid":"first" if h<79 else "regular","session":[1,int(h==79)]}
+                   "cid":"first" if h<79 else "regular","session":[1,int(h==79)],"physical_hash":f"p{h}"}
             for role in ("gfr_a","gfr_b"):
                 facts.g_verified[role,h] = row
         for role in ("d_a","d_b"):
             facts.d_frontiers[role] = SimpleNamespace(by_height={h:facts.g_verified["gfr_a",h] for h in range(69,80)})
         case = Case(facts, {"case_id":"E2"})
         for pid in range(10, 15):
-            facts.native_enter["first"][pid] = {"tick_us":74_001_500}
-        resume = SimpleNamespace(target=68, act_us=74_000_000)
+            facts.native_enter["first"][pid] = {"tick_us":74_001_500,"seq":pid,"native_config_hash":"config",
+                                                "genesis_digest":"genesis","epoch":1}
+        facts.native_finals["first","p69"] = {
+            "seq":100,"tick_us":79_070_000,"source":{"artifact":"h69","record":"whole file"},
+            "signers":[{"pid":pid,"sign_seq":pid+50} for pid in range(10,14)],
+        }
+        resume = SimpleNamespace(target=68, act_us=74_000_000, position=(32,0,1))
         window(case, 69, 79, resume)
-        e2_enter_coverage(case, resume)
+        recovered_enter_coverage(case, resume)
         self.assertEqual([g["check_id"] for g in facts.gaps], ["case/R2-enter-stagger"])
         self.assertIn("case/R2-fourth-enter", facts.passed)
+        self.assertIn("case/R2-final-after-enter", facts.passed)
         self.assertIn("case/regular", facts.passed)
         self.assertFalse(facts.differences)
+        facts.gaps.clear()
+        for pid,row in facts.native_enter["first"].items():
+            row["tick_us"] += (pid-10)*3_000
+        recovered_enter_coverage(case, resume)
+        self.assertFalse(facts.gaps or facts.differences)
+        self.assertEqual(facts.recovery_enter["native_active_counts"][-3:],
+                         [(74_007_500,3),(74_010_500,4),(74_013_500,5)])
 
     def test_missing_ack_and_does_not_credit_truncated_case(self):
         self.add("regional_result", "publisher", self.put("region.bin", b"H3RS"))
