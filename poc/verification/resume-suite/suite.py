@@ -294,6 +294,12 @@ def terminal(case, scenario):
         for resume in facts.resumes:
             if name not in STOP_ONLY | {"B1-recovery-b62"} and prefix_ready:
                 window(case, resume.target + 1, resume.target + 11, resume)
+        if len(results.l1_control_sends) > 1:
+            sends = sorted(results.l1_control_sends.values(), key=lambda row: row["command_id"])
+            second = sends[1]
+            case.check(False, "case/one-original-control-send", "l1", "one original driver governance write",
+                       1, sends, {"artifact":f"runtime/l1/{second['command_id']:08}-rpc.json",
+                                  "record":"eth_sendRawTransaction"}, second["tick_us"])
     for resume in facts.resumes:
         release = results.releases.get(resume.tx_hash)
         case.check(True if release else None, "governance/eligible-release", "governance",
@@ -435,16 +441,6 @@ def window(case, start, end, resume):
                     case.check(rows[0]["tick_us"] <= included <= rows[0]["tick_us"] + 6_000_000,
                                "case/first-batch-budget", "l1", "actual first ordinary batch included within 6s",
                                (rows[0]["tick_us"], rows[0]["tick_us"]+6_000_000), included)
-            if case.manifest.get("case_id") == "E2":
-                entries = facts.native_enter[rows[0]["cid"]]
-                times = sorted(r["tick_us"] for r in entries.values())
-                actual = [{"pid":pid, **row} for pid,row in sorted(entries.items())]
-                case.check(None if len(times) < 4 else times[3] <= resume.act_us+500_000,
-                           "case/R2-fourth-enter", "regional", "four original ready participants by the health budget",
-                           resume.act_us+500_000, actual)
-                case.check(True if len(set(times[:4])) == 4 else None,
-                           "case/R2-enter-stagger", "regional", "specified Hub-tick Enter stagger",
-                           "separate virtual Enter ticks", actual)
     if resume is not None:
         early, late = (facts.g_verified["gfr_a", h] for h in (start, end))
         case.check(early["cid"] != late["cid"] and early["session"][0] == late["session"][0]
@@ -456,11 +452,28 @@ def first_batch(facts, height):
     return next((batch for batch in facts.batches if any(row["height"] == height for row in batch.records)), None)
 
 
+def e2_enter_coverage(case, resume):
+    selected = case.results.g_verified.get(("gfr_a", resume.target + 1)) if resume else None
+    entries = case.results.native_enter.get(selected["cid"], {}) if selected else {}
+    actual = [{"pid":pid, **row} for pid,row in sorted(entries.items()) if 10 <= pid <= 14]
+    times = sorted(row["tick_us"] for row in actual)
+    if resume is not None:
+        case.check(None if len(times) < 4 else times[3] <= resume.act_us+500_000,
+                   "case/R2-fourth-enter", "regional", "four original ready participants by the health budget",
+                   resume.act_us+500_000, actual)
+    case.check(True if len(set(times[:4])) == 4 else None,
+               "case/R2-enter-stagger", "regional", "specified Hub-tick Enter stagger",
+               "separate virtual Enter ticks", actual)
+
+
 def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
     name, facts = scenario["case_id"], case.results
     da = facts.d_frontiers.get("d_a")
     receipts = None if da is None else da.resumes
     eq = case.check
+    if name == "E2":
+        resume = receipts[0] if receipts and len(receipts) == 1 else None
+        e2_enter_coverage(case, resume)
     if name in {"E2", "E2-freeze-theta", "E3b", "P1"}:
         cover = min((p["finalized_us"] for p in public.values() if p["key_us"] >= 24_000_000), default=None)
         if cover is not None:
