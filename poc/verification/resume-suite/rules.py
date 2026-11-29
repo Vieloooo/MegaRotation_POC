@@ -56,6 +56,8 @@ class Results:
     control_releases: dict = field(default_factory=dict)
     release_details: dict = field(default_factory=dict)
     batch_releases: dict = field(default_factory=lambda: defaultdict(list))
+    batch_evidence: dict = field(default_factory=dict)
+    l1_batch_context: tuple | None = None
     release_frontier: int | None = None
     control_signatures: dict = field(default_factory=dict)
     signing_frontier: int | None = None

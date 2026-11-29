@@ -11,6 +11,7 @@ from jsonschema import ValidationError
 
 from archive import Archive, HERE, HASH, NEXT_REGULAR_STOP, REPO, decode, digest, event_row, scenario_files, uint
 from authorization import verify_releases
+from batch_evidence import verify_batches
 from capture_adapter import archived_component
 from case_replay import verify_g
 from replay import compare_g_anchors, final_and_public, positioned_g, public_inputs, replay_d
@@ -109,6 +110,7 @@ def make_report(manifest, scenario, manifest_blob, input_sha, argv, results, sco
                         else ["此报告以本次归档的虚拟时间、角色和实际原始证据为限。"]),
         **({"recovery_enter": results.recovery_enter} if results.recovery_enter is not None else {}),
         **({"control_release_evidence": results.release_details} if results.release_details else {}),
+        **({"batch_release_evidence": results.batch_evidence} if results.batch_evidence else {}),
         **({"publisher_evidence": results.publisher_evidence} if results.publisher_evidence is not None else {}),
         **({"regular_stop_evidence": results.regular_stop_evidence} if results.regular_stop_evidence is not None else {}),
         **({"long_rounds": results.long_rounds} if results.long_rounds else {}),
@@ -143,6 +145,21 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
         raise ValueError("termination is unset for an executed run")
     reason = "missing_evidence"
     directed = scenario["case_id"] in DIRECTED_T11
+    if scope == "case" and "rs03_directed_t11" in manifest:
+        from t11_component import verify
+
+        try:
+            verify(archive, manifest, scenario, profile, materials, results)
+        except (OSError, KeyError, subprocess.SubprocessError) as error:
+            results.gaps.append(issue("T11/archived-originals", "schedule", "original directed T11 component",
+                                      "complete raw directed component evidence", str(error), [manifest_blob.loc()]))
+        except (ValueError, TypeError) as error:
+            results.differences.append(issue("T11/archived-originals", "schedule", "original directed T11 component",
+                                             "matching authority, cut and timers", str(error), [manifest_blob.loc()]))
+        report = make_report(manifest, scenario, manifest_blob, input_sha, argv, results, scope, reason)
+        report["limitations"] = ["由已授权定向夹具复核真实 Anvil、具名 D 和生产 GFR 状态机。区域前缀来自注册 Final 夹具。",
+                                 "自动治理 E2 和独立严格 SessionEnd 臂使用各自的原件。"]
+        return report
     try:
         if not manifest.get("events"):
             raise FileNotFoundError("captured events.jsonl")
@@ -172,6 +189,8 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
             ("governance", lambda: governance_checks(events, results, public)),
             ("g", lambda: final_and_public(events, results, public, archive, profile, materials, manifest, helper)),
             ("d", lambda: replay_d(events, results, archive, profile, materials, manifest)),
+            ("l1", lambda: verify_batches(archive,events,results,manifest.get("last_tick_us") if reached else None)
+             if not directed else None),
             ("g", lambda: compare_g_anchors(events, results, archive)),
             ("g", lambda: verify_g(events, results, public, archive, profile, materials, manifest)),
             ("governance", lambda: verify_releases(events, results, archive, public, profile, materials,

@@ -5,12 +5,12 @@ from pathlib import Path
 from subprocess import CalledProcessError, check_output
 
 from archive import Archive, NEXT_REGULAR_STOP, REPO, decode, digest, l1_position, order, position, uint
+from pair_evidence import STREAMS, verify_pause, verify_streams
 from p1_evidence import force_window, publisher_path
 from prefixes import hex_value
 from release_entry import installed_anchor
 from rules import DRIVER_READER, SIGNERS, issue, recovery_reason
 
-STREAMS = ("frames", "controls", "batches", "g_rows", "d_rows", "fault_receipts")
 SHORT_NO_CONTROL = {
     "E1": 2, "E1-freeze-theta": 2, "E3a": 4, "B1-batcher-b30": 3, "B1-batcher-b31": 3,
     "B1-certifier-b30": 3, "B1-certifier-b31": 3, "DA-reader-wait": 2, "E2-one-signer": 1,
@@ -38,13 +38,18 @@ FAULT_START_US = (50, 325, 600, 875, 1150, 1425)
 FREEZE_US = 1_800_000_000
 DRAIN_US = 1_860_000_000
 G_COMMITS = {"g_append", "g_commit", "gfr_resume", "g_replace", "gfr_expire", "g_expire"}
+POSITIONED_RECOVERY = {
+    "B1-t14-fill-wait", "B1-t14-first-child-wait",
+    "B1-x05-before-cut", "B1-x05-after-apply", "B1-x05-after-first-batch",
+    "B1-x02-da-bytes-without-receipt", "B1-x02-included-before-reconcile",
+}
 
 
 def recovery_stop_case(scenario):
     name = scenario["case_id"]
-    full_observation = STOP_ONLY | {"B1-recovery-b62", "B1-cut-reader-delay", "B1-l1-reader-delay",
-                                    "B1-espresso-reader-delay", "E2-l1_mining-wait", "E2-l1_finality-wait"}
-    return name in POSITIVES and name not in full_observation and scenario["end"]["freeze"]["kind"] == "none"
+    full_observation = STOP_ONLY | {"B1-recovery-b62"}
+    return ((name in POSITIVES or name in POSITIONED_RECOVERY) and name not in full_observation
+            and scenario["end"]["freeze"]["kind"] == "none")
 
 
 class Case:
@@ -96,12 +101,12 @@ def capture(archive, manifest, scenario, case):
     entry = catalog["cases"].get(scenario["case_id"])
     if entry is not None:
         scenario_path = corpus / entry["scenario"]
-        if scenario["end"]["stop"] == NEXT_REGULAR_STOP:
+        if manifest.get("candidate_commit") is not None:
             try:
                 frozen = check_output(["git","-C",str(REPO),"show",
                                        f"{manifest['candidate_commit']}:{scenario_path.relative_to(REPO)}"])
             except CalledProcessError as error:
-                raise FileNotFoundError("committed scenario for the evaluated stop-policy candidate") from error
+                raise FileNotFoundError("committed scenario for the evaluated candidate") from error
         else:
             frozen = scenario_path.read_bytes()
         expected = digest(frozen)
@@ -184,6 +189,9 @@ def pair_rows(archive, ref):
 
 def wall_pair(archive, paused, case):
     if paused.get("wall_pause") is None:
+        if (paused.get("case_id") in {"E2", "P1", "B1"} and paused["end"]["stop"] == NEXT_REGULAR_STOP
+                and paused.get("events")):
+            verify_streams(archive,paused,case,"baseline")
         return
     reference = paused.get("paired_baseline")
     receipt = paused.get("wall_pause_receipt")
@@ -197,10 +205,13 @@ def wall_pair(archive, paused, case):
     fields = ("candidate_commit", "binary_sha256", "scenario", "profile", "materials", "run_id", "seeds")
     expected = {key: paused.get(key) for key in fields}
     compatible = {key: normal.get(key) for key in fields} == expected and normal.get("wall_pause") is None
-    if not case.check(compatible and normal.get("execution") == "EXECUTED"
-                      and normal.get("termination") == "complete", "pair/identity", "pair",
+    if not case.check(compatible, "pair/identity", "pair",
                       "same run inputs and binary", expected, {key: normal.get(key) for key in fields},
                       original.loc()):
+        return
+    if any(run.get("execution") != "EXECUTED" or run.get("termination") != "complete" for run in (normal,paused)):
+        case.check(None, "pair/complete-inputs", "pair", "both full sealed runs",
+                   "complete execution", [normal.get("termination"),paused.get("termination")], original.loc())
         return
     observed = archive.ref(receipt)
     row = decode(observed.raw)
@@ -214,6 +225,9 @@ def wall_pair(archive, paused, case):
     if events is None or normal.get("events") is None:
         case.check(None, "pair/events", "pair", "normalized event pair", "both committed event prefixes", None)
         return
+    verify_pause(archive,paused,observed,archive.ref(events),case)
+    verify_streams(other,normal,case,"baseline")
+    verify_streams(archive,paused,case,"paused")
     for left, right in zip_longest(pair_rows(other, normal["events"]), pair_rows(archive, events)):
         if left != right:
             case.check(False, "pair/events", "pair", "first differing virtual event", left, right,
