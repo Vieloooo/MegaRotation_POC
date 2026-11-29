@@ -12,7 +12,7 @@ use batch_services::{
     source::SourceQuery,
     transaction::{LegacyTerms, PreparedTransaction},
 };
-use l1_adapter::{Config, Outcome as L1Outcome, Reply};
+use l1_adapter::{Action, Command, Config, Outcome as L1Outcome, Reply};
 use poc_core::fixture::ValidatedDepFixture;
 use poc_derivation::{
     Checkpoint, Derivation, DerivationCause, DerivationConfig, GatewaySource, Outcome, Wait,
@@ -29,6 +29,47 @@ use std::{
 };
 
 pub(crate) const SEQUENCE_WINDOW: u64 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatcherBoundaryPhase {
+    BeforeAssembly,
+    DaBytesWithoutReceipt,
+    DaDurable,
+    SignedUnsent,
+    BroadcastBeforeReceipt,
+    IncludedBeforeReconcile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct BatcherBoundaryTarget {
+    pub phase: BatcherBoundaryPhase,
+    pub first_height: u64,
+}
+
+impl BatcherBoundaryTarget {
+    fn matches(self, plan: &Plan, phase: BatcherBoundaryPhase) -> bool {
+        self.first_height == plan.first && self.phase == phase
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct BatcherBoundaryEvidence {
+    pub pid: u32,
+    pub journal_sha256: String,
+    pub journal_hash: Hash32,
+    pub job_id: Option<Hash32>,
+    pub tx_hash: Option<Hash32>,
+    pub nonce: u64,
+    pub material: Value,
+    #[serde(skip)]
+    pub journal_bytes: Vec<u8>,
+}
+
+pub(crate) enum BatchPreparation {
+    Progress(Option<PreparedBatch>),
+    Boundary(BatcherBoundaryEvidence),
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Plan {
@@ -456,6 +497,34 @@ impl Delivery {
         cert_source: &CommittedGSource,
         terms: LegacyTerms,
     ) -> Result<Option<PreparedBatch>, ReadError> {
+        match self.prepare_until(
+            event_seq,
+            tick_us,
+            batch_cursor,
+            cert_cursor,
+            batch_source,
+            cert_source,
+            terms,
+            None,
+        )? {
+            BatchPreparation::Progress(batch) => Ok(batch),
+            BatchPreparation::Boundary(_) => unreachable!("ordinary preparation has no boundary"),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_until(
+        &mut self,
+        event_seq: u64,
+        tick_us: u64,
+        batch_cursor: &CurrentCursor,
+        cert_cursor: Option<&CurrentCursor>,
+        batch_source: &CommittedGSource,
+        cert_source: &CommittedGSource,
+        terms: LegacyTerms,
+        target: Option<BatcherBoundaryTarget>,
+    ) -> Result<BatchPreparation, ReadError> {
+        use BatcherBoundaryPhase::*;
         self.check_reader(batch_cursor, &self.batcher_reader)?;
         if !self.batcher.is_available() {
             return Err(pending("Batcher unavailable"));
@@ -464,7 +533,7 @@ impl Delivery {
             let Some((gpos, first, last)) =
                 batch_source.next_range(batch_cursor.cursor().height)?
             else {
-                return Ok(None);
+                return Ok(BatchPreparation::Progress(None));
             };
             self.save_plan(Some(Plan {
                 prev: json!(batch_cursor.cursor()),
@@ -477,6 +546,9 @@ impl Delivery {
             }))?;
         }
         let mut plan = self.plan.clone().expect("selected FIFO range");
+        let selected = target
+            .filter(|point| point.first_height == plan.first)
+            .map(|point| point.phase);
         if let Some(job) = plan.job {
             let job = self
                 .batcher
@@ -492,9 +564,11 @@ impl Delivery {
                 return Err(pending("terminal batch awaits finalized reconciliation"));
             }
             if job.transaction().is_some() {
-                return self
-                    .effect(&plan, job, self.batcher.pending_transaction(job.id())?)
-                    .map(Some);
+                let tx = self.batcher.pending_transaction(job.id())?;
+                let stop = selected == Some(SignedUnsent)
+                    && batch_cursor.written_at() == plan.written_at
+                    && json!(batch_cursor.cursor()) == plan.prev;
+                return self.prepared_effect(&plan, job, tx, batch_cursor, stop, None);
             }
         }
         let prev_height = plan.prev["height"]
@@ -524,15 +598,16 @@ impl Delivery {
                 .is_some_and(|job| job.phase() == JobPhase::Certified)
         {
             // A persisted certification remains usable while the issuer is unavailable.
-            let tx = self
-                .batcher
-                .prepare_transaction(command_id(event_seq, 7)?, id, plan.terms)?;
-            let job = self.batcher.job(id).expect("prepared job remains durable");
-            return self.effect(&plan, job, &tx).map(Some);
+            return self.prepare_signed(event_seq, &plan, batch_cursor, id, selected);
         }
 
         let query = query_for(&plan, batch_cursor);
         let batch_range = batch_source.read(&query)?;
+        if selected == Some(BeforeAssembly) && plan.job.is_none() {
+            return self
+                .boundary(&plan, json!({"cursor":batch_cursor,"next_command":"build"}))
+                .map(BatchPreparation::Boundary);
+        }
         let mut job = self.batcher.build(
             command_id(event_seq, 1)?,
             batch_cursor,
@@ -560,16 +635,52 @@ impl Delivery {
             &format!("{base}/batcher-cursor.json"),
             &json!({"tick_us":tick_us,"cursor":batch_cursor}),
         )?;
+        let mut da_write = None;
         if job.phase() == JobPhase::Built {
             if !self.da_writable {
                 return Err(pending("DA writes are stopped"));
             }
-            let (d, receipt) = self.da.disperse(command_id(event_seq, 2)?, job.payload())?;
+            let write = command_id(event_seq, 2)?;
+            if selected == Some(DaBytesWithoutReceipt)
+                && let Some(digest) = self.da.persist_before_receipt(write, job.payload())?
+            {
+                let read = command_id(event_seq, 4)?;
+                match self.da.retrieve(read, digest) {
+                    Err(ReadError::Wait(reason)) if reason == "DA bytes or receipt missing" => {
+                        return self.boundary(&plan, json!({"cursor":batch_cursor,"da":{"write_command":write,
+                            "read_command":read,"commitment":digest,"payload_sha256":poc_types::hex(&Sha256::digest(job.payload())),
+                            "wait":reason}})).map(BatchPreparation::Boundary);
+                    }
+                    Err(error) => return Err(error),
+                    Ok(_) => {
+                        return Err(invalid("partial DA operation returned a verified object"));
+                    }
+                }
+            }
+            let (d, receipt) = self.da.disperse(write, job.payload())?;
+            da_write = Some(write);
             job = self
                 .batcher
                 .record_da(command_id(event_seq, 3)?, job.id(), d, &receipt)?;
         }
         let d = job.commitment();
+        if selected == Some(DaDurable) && job.phase() == JobPhase::DaReady {
+            let read = command_id(event_seq, 4)?;
+            let object = self.da.retrieve(read, d)?;
+            if object.payload() != job.payload()
+                || object.receipt().as_slice() != job.certification_request()?.da_certificate
+            {
+                return Err(invalid("durable batch DA differs from verified readback"));
+            }
+            return self
+                .boundary(
+                    &plan,
+                    json!({"cursor":batch_cursor,"da":{"write_command":da_write,
+                "read_command":read,"commitment":d,"receipt":hex(object.receipt()),
+                "payload_sha256":poc_types::hex(&Sha256::digest(object.payload()))}}),
+                )
+                .map(BatchPreparation::Boundary);
+        }
 
         let cert_cursor =
             cert_cursor.ok_or_else(|| pending("Certifier finalized cursor unavailable"))?;
@@ -624,15 +735,51 @@ impl Delivery {
         )?;
         self.batcher
             .record_certified(command_id(event_seq, 6)?, job.id(), &certified)?;
-        let tx =
-            self.batcher
-                .prepare_transaction(command_id(event_seq, 7)?, job.id(), plan.terms)?;
-        self.effect(
-            &plan,
-            self.batcher.job(job.id()).expect("durable prepared job"),
+        self.prepare_signed(event_seq, &plan, batch_cursor, job.id(), selected)
+    }
+
+    fn prepare_signed(
+        &mut self,
+        event_seq: u64,
+        plan: &Plan,
+        cursor: &CurrentCursor,
+        id: Hash32,
+        selected: Option<BatcherBoundaryPhase>,
+    ) -> Result<BatchPreparation, ReadError> {
+        let command = command_id(event_seq, 7)?;
+        let tx = self.batcher.prepare_transaction(command, id, plan.terms)?;
+        let job = self.batcher.job(id).expect("durable prepared job");
+        self.prepared_effect(
+            plan,
+            job,
             &tx,
+            cursor,
+            selected == Some(BatcherBoundaryPhase::SignedUnsent),
+            Some(command),
         )
-        .map(Some)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepared_effect(
+        &self,
+        plan: &Plan,
+        job: &BatchJob,
+        tx: &PreparedTransaction,
+        cursor: &CurrentCursor,
+        stop: bool,
+        command: Option<u64>,
+    ) -> Result<BatchPreparation, ReadError> {
+        let batch = self.effect(plan, job, tx)?;
+        if stop {
+            return self
+                .boundary(
+                    plan,
+                    json!({"cursor":cursor,"sign_command":command,
+                "raw_tx_ref":batch.raw_tx_ref,"job_ref":batch.job_ref}),
+                )
+                .map(BatchPreparation::Boundary);
+        }
+        Ok(BatchPreparation::Progress(Some(batch)))
     }
 
     fn check_reader(&self, cursor: &CurrentCursor, reader: &str) -> Result<(), ReadError> {
@@ -677,6 +824,140 @@ impl Delivery {
         })
     }
 
+    fn boundary(&self, plan: &Plan, material: Value) -> Result<BatcherBoundaryEvidence, ReadError> {
+        let BatcherRole::Child(child) = &self.batcher else {
+            return Err(invalid("X02 boundary requires the real Batcher child"));
+        };
+        let pid = child
+            .running_pid()
+            .ok_or_else(|| pending("Batcher process is stopped"))?;
+        let root = self.run.join("delivery");
+        let persisted = read_json::<Option<Plan>>(&root.join("active.json"))?
+            .ok_or_else(|| invalid("X02 boundary lacks the durable active plan"))?;
+        if json!(persisted.as_ref()) != json!(plan) {
+            return Err(invalid("X02 active plan differs from disk"));
+        }
+        let journal = fs::read(root.join("batcher/state.json")).map_err(infrastructure)?;
+        let disk: Value = serde_json::from_slice(&journal).map_err(infrastructure)?;
+        let jobs = disk["jobs"]
+            .as_object()
+            .ok_or_else(|| invalid("invalid Batcher journal jobs"))?;
+        let job = if let Some(id) = plan.job {
+            let job = child
+                .job(id)
+                .ok_or_else(|| invalid("X02 job missing from Batcher child"))?;
+            if jobs.get(&hex(id.as_bytes())) != Some(&json!(job)) || job.terminal().is_some() {
+                return Err(invalid("X02 job already terminal or differs from disk"));
+            }
+            Some(job)
+        } else {
+            if jobs.values().any(|job| {
+                job["terminal"].is_null()
+                    && job["prev"] == plan.prev
+                    && job["gpos"] == json!(plan.gpos)
+            }) {
+                return Err(invalid("selected batch already exists in Batcher journal"));
+            }
+            None
+        };
+        let tx = job.and_then(BatchJob::transaction);
+        if tx.is_some_and(|tx| tx.nonce() != plan.terms.nonce) {
+            return Err(invalid("X02 transaction differs from reserved nonce"));
+        }
+        Ok(BatcherBoundaryEvidence {
+            pid,
+            journal_sha256: poc_types::hex(&Sha256::digest(&journal)),
+            journal_hash: commitment(&journal),
+            job_id: plan.job,
+            tx_hash: tx.map(PreparedTransaction::hash),
+            nonce: plan.terms.nonce,
+            material: json!({"plan":plan,"phase":job.map(BatchJob::phase),
+                "commitment":job.map(BatchJob::commitment),"observed":material}),
+            journal_bytes: journal,
+        })
+    }
+
+    /// The Hub offers its sole driver's original completed step before delivering
+    /// the finalized block to the Batcher service.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn driver_boundary(
+        &self,
+        target: BatcherBoundaryTarget,
+        command: &Command,
+        reply: &Reply,
+        observed_us: u64,
+        prefix: &[FinalizedBlock],
+        rpc: &[Value],
+        [command_ref, rpc_ref]: [&FileRef; 2],
+    ) -> Result<Option<BatcherBoundaryEvidence>, ReadError> {
+        let Some((plan, job, tx)) = self.active_outbox()? else {
+            return Ok(None);
+        };
+        if job.terminal().is_some() {
+            return Ok(None);
+        }
+        if command.id != reply.id || command.id == 0 || reply.reference_us > observed_us {
+            return Err(invalid("X02 L1 driver command and reply disagree"));
+        }
+        let L1Outcome::Ready { result } = &reply.outcome else {
+            return Ok(None);
+        };
+        let tx_hex = hex(tx.hash().as_bytes());
+        let original = match &command.action {
+            Action::Submit { raw }
+                if target.matches(plan, BatcherBoundaryPhase::BroadcastBeforeReceipt)
+                    && raw == &hex(tx.raw())
+                    && result["submitted_tx_hash"] == tx_hex =>
+            {
+                if !rpc_result(rpc, "eth_sendRawTransaction", &json!([raw]), &json!(tx_hex))
+                    || prefix.iter().any(|block| {
+                        block
+                            .raw_receipts()
+                            .iter()
+                            .any(|row| row["transactionHash"] == tx_hex)
+                    })
+                {
+                    return Ok(None);
+                }
+                json!({"observed_us":observed_us,"original_tx_hash":tx_hex})
+            }
+            Action::Mine { slot }
+                if target.matches(plan, BatcherBoundaryPhase::IncludedBeforeReconcile)
+                    && result["included_block"]["number"] == *slot
+                    && reply.included_height == *slot =>
+            {
+                let Some(receipt) = Self::inclusion_material(
+                    plan,
+                    job,
+                    tx,
+                    reply,
+                    reply.reference_us,
+                    observed_us,
+                )?
+                else {
+                    return Ok(None);
+                };
+                if !rpc_result(
+                    rpc,
+                    "eth_getTransactionReceipt",
+                    &json!([tx_hex]),
+                    &receipt["receipt"],
+                ) {
+                    return Ok(None);
+                }
+                receipt
+            }
+            _ => return Ok(None),
+        };
+        let prepared = self.effect(plan, job, tx)?;
+        self.boundary(
+            plan,
+            json!({"command":command,"reply":reply,"command_ref":command_ref,"rpc_ref":rpc_ref,"l1":original,
+            "raw_tx_ref":prepared.raw_tx_ref,"job_ref":prepared.job_ref}),
+        )
+        .map(Some)
+    }
+
     /// Ordinary inclusion is diagnostic. Its original slot tick comes from the sole L1 driver.
     pub(crate) fn observe_inclusion(
         &self,
@@ -688,6 +969,30 @@ impl Delivery {
         let Some((plan, job, tx)) = self.active_outbox()? else {
             return Ok(None);
         };
+        let Some(material) =
+            Self::inclusion_material(plan, job, tx, mine, inclusion_us, observed_us)?
+        else {
+            return Ok(None);
+        };
+        self.stage_for_outbox(
+            plan,
+            job,
+            DeliveryStage::Included,
+            inclusion_us,
+            &material,
+            next_event_id,
+        )
+        .map(Some)
+    }
+
+    fn inclusion_material(
+        plan: &Plan,
+        job: &BatchJob,
+        tx: &PreparedTransaction,
+        mine: &Reply,
+        inclusion_us: u64,
+        observed_us: u64,
+    ) -> Result<Option<Value>, ReadError> {
         let L1Outcome::Ready { result } = &mine.outcome else {
             return Ok(None);
         };
@@ -733,20 +1038,11 @@ impl Delivery {
                 "included acceptance transaction index differs from receipt",
             ));
         }
-        let material = json!({
+        Ok(Some(json!({
             "l1_height":block["number"],"block_hash":block["hash"],"timestamp":block["timestamp"],
             "tx_hash":hash,"position":advanced["position"],"transaction":normalized_tx,"receipt":receipt,
             "inclusion_us":inclusion_us,"observed_us":observed_us,"batch":advanced["batch"],
-        });
-        self.stage_for_outbox(
-            plan,
-            job,
-            DeliveryStage::Included,
-            inclusion_us,
-            &material,
-            next_event_id,
-        )
-        .map(Some)
+        })))
     }
 
     /// Use the sole driver's successful Finalize reply with the previously recorded inclusion.
@@ -865,6 +1161,18 @@ impl Delivery {
         self.save_plan(None)?;
         Ok(Some(terminal))
     }
+}
+
+fn rpc_result(rpc: &[Value], method: &str, params: &Value, result: &Value) -> bool {
+    rpc.iter().any(|exchange| {
+        let (request, response) = (&exchange["request"], &exchange["response"]);
+        request["method"] == method
+            && request["params"] == *params
+            && request["id"].is_u64()
+            && request["id"] == response["id"]
+            && response["result"] == *result
+            && exchange["result"]["Ok"] == *result
+    })
 }
 
 fn query_for<'a>(plan: &'a Plan, cursor: &CurrentCursor) -> SourceQuery<'a> {

@@ -51,6 +51,30 @@ impl DaStore {
         command_id: u64,
         payload: &[u8],
     ) -> Result<(Hash32, Signature), ReadError> {
+        let (digest, receipt) = self.disperse_step(command_id, payload, false)?;
+        Ok((
+            digest,
+            receipt.expect("complete dispersal publishes a receipt"),
+        ))
+    }
+
+    /// Persist the object through its normal write path and yield before issuing
+    /// a new receipt. An object with an existing receipt has passed this point.
+    pub fn persist_before_receipt(
+        &mut self,
+        command_id: u64,
+        payload: &[u8],
+    ) -> Result<Option<Hash32>, ReadError> {
+        let (digest, receipt) = self.disperse_step(command_id, payload, true)?;
+        Ok(receipt.is_none().then_some(digest))
+    }
+
+    fn disperse_step(
+        &mut self,
+        command_id: u64,
+        payload: &[u8],
+        before_receipt: bool,
+    ) -> Result<(Hash32, Option<Signature>), ReadError> {
         if !self.available {
             return Err(wait("DA unavailable"));
         }
@@ -82,6 +106,9 @@ impl DaStore {
             }
         }
         (self.crash)(FaultPoint::DaBytesDurable);
+        if before_receipt && old_receipt.is_none() {
+            return Ok((d, None));
+        }
         let receipt = if let Some(old) = old_receipt {
             check_da(d, &old, &self.config.inbox, self.config.signers.da)?;
             root.confirm(&receipt_name)?;
@@ -93,7 +120,7 @@ impl DaStore {
             receipt
         };
         (self.crash)(FaultPoint::DaReceiptDurable);
-        Ok((d, receipt))
+        Ok((d, Some(receipt)))
     }
 
     pub fn retrieve(&mut self, command_id: u64, d: Hash32) -> Result<VerifiedDaObject, ReadError> {
