@@ -4,7 +4,7 @@ use super::types::{DeliveryEvent, DeliveryStage, FileRef, L1Enqueue, L1Lane};
 use batch_services::{
     ServiceConfig,
     accepted_view::{AcceptedRecord, CurrentCursor, FinalizedBlock, ReadError, VerifiedDaObject},
-    batcher::{BatchJob, Batcher, JobTerminal},
+    batcher::{BatchJob, Batcher, JobPhase, JobTerminal},
     certifier::Certifier,
     crypto::{SigningKey, hex},
     da::DaStore,
@@ -217,6 +217,20 @@ impl Delivery {
             return Err(pending(
                 "unissued job retired against a newer finalized cursor",
             ));
+        }
+
+        if let Some(id) = plan.job
+            && self
+                .batcher
+                .job(id)
+                .is_some_and(|job| job.phase() == JobPhase::Certified)
+        {
+            // A persisted certification remains usable while the issuer is unavailable.
+            let tx = self
+                .batcher
+                .prepare_transaction(command_id(event_seq, 7)?, id, plan.terms)?;
+            let job = self.batcher.job(id).expect("prepared job remains durable");
+            return self.effect(&plan, job, &tx).map(Some);
         }
 
         let query = query_for(&plan, batch_cursor);

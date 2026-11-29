@@ -14,16 +14,19 @@ use poc_types::domain::{
     DepFixture, ExecutionAnchor, Hash32, InputStatus, L1Position, PublicConfig, ReplayPosition,
 };
 use poc_viewer_gfr::{
-    ChainEntry, ChainView, GlobalSource, compare_positions, decode_position, encode_position,
+    ChainEntry, ChainView, GlobalSource, ResumeBasis, compare_positions, decode_position,
+    encode_position,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{cmp::Ordering, collections::BTreeMap};
 
 pub(crate) const SOURCE_ID: &str = "fs03-committed-gfr/v1";
 
 /// Delivery metadata supplied by the host for each newly committed row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RowAcceptance {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowAcceptance {
     pub height: u64,
     pub accept_seq: u64,
     pub accepted_us: u64,
@@ -34,10 +37,18 @@ pub(crate) struct RowAcceptance {
 #[derive(Clone, PartialEq, Eq)]
 struct Capture {
     position: ReplayPosition,
+    generation: usize,
     through: usize,
     control_coverage: L1Position,
     processed_resumes: Vec<ResumeRequirement>,
     visible_us: u64,
+}
+
+type AcceptedRows = Vec<(RowAcceptance, Vec<u8>)>;
+
+struct RetiredPrefix {
+    entries: Vec<ChainEntry>,
+    acceptances: AcceptedRows,
 }
 
 pub(crate) struct CommittedGSource {
@@ -46,9 +57,11 @@ pub(crate) struct CommittedGSource {
     raw_dep: DepFixture,
     dep: ValidatedDepFixture,
     entries: Vec<ChainEntry>,
-    acceptances: Vec<(RowAcceptance, Vec<u8>)>,
+    acceptances: AcceptedRows,
+    retired: Vec<RetiredPrefix>,
     captures: BTreeMap<Vec<u8>, Capture>,
     latest: Option<Vec<u8>>,
+    resume_anchors: BTreeMap<L1Position, ExecutionAnchor>,
 }
 
 impl CommittedGSource {
@@ -76,8 +89,10 @@ impl CommittedGSource {
             dep,
             entries: Vec::new(),
             acceptances: Vec::new(),
+            retired: Vec::new(),
             captures: BTreeMap::new(),
             latest: None,
+            resume_anchors: BTreeMap::new(),
         })
     }
 
@@ -90,12 +105,114 @@ impl CommittedGSource {
         visible_us: u64,
         accepted: &[RowAcceptance],
     ) -> Result<Vec<Value>, ReadError> {
+        self.capture_inner(
+            chain,
+            control_coverage,
+            processed_resumes,
+            visible_us,
+            accepted,
+            None,
+        )
+    }
+
+    /// A committed RESUME may replace the suffix exactly at its independently verified cut.
+    pub(crate) fn replace(
+        &mut self,
+        chain: ChainView<'_>,
+        control_coverage: L1Position,
+        processed_resumes: &[ResumeRequirement],
+        visible_us: u64,
+        accepted: &[RowAcceptance],
+        basis: &ResumeBasis,
+    ) -> Result<Vec<Value>, ReadError> {
+        use poc_types::domain::{ReplayIndex, ReplayKind};
+
+        let pc = chain
+            .pc
+            .ok_or_else(|| pending("GFR commit position unavailable"))?;
+        if pc.kind != ReplayKind::Resume
+            || pc.index != ReplayIndex::L1(basis.position)
+            || basis.genesis != self.genesis
+            || basis.config_ref != self.config.reference().map_err(invalid)?
+            || !processed_resumes
+                .iter()
+                .any(|item| item.set == basis.set_position && item.resume == basis.position)
+            || chain.entries.len() != basis.blocks.len()
+            || chain
+                .entries
+                .last()
+                .map_or(self.genesis.native_hash, |entry| entry.block.native_hash)
+                != basis.target.native_hash
+        {
+            return Err(invalid("RESUME source does not match the verified cut"));
+        }
+        let gpos = encode_position(pc).map_err(invalid)?;
+        let previous = self
+            .captures
+            .get(&gpos)
+            .map_or(self.entries.as_slice(), |capture| {
+                let (entries, _) = self.rows(capture.generation.saturating_sub(1));
+                entries
+            });
+        let common = previous
+            .iter()
+            .zip(&basis.blocks)
+            .take_while(|(old, new)| old.block.native_hash == new.native_hash)
+            .count();
+        if previous[..common] != chain.entries[..common]
+            || chain.entries[common..]
+                .iter()
+                .zip(&basis.blocks[common..])
+                .any(|(entry, row)| {
+                    entry.block != *row
+                        || entry.position != *pc
+                        || entry.source
+                            != (GlobalSource::Derived {
+                                resume_position: basis.position,
+                                height: row.state.metadata.height,
+                            })
+                })
+        {
+            return Err(invalid(
+                "RESUME does not preserve the common prefix and install the cut",
+            ));
+        }
+        let evidence = self.capture_inner(
+            chain,
+            control_coverage,
+            processed_resumes,
+            visible_us,
+            accepted,
+            Some(common),
+        )?;
+        self.resume_anchors
+            .insert(basis.position, basis.target.clone());
+        Ok(evidence)
+    }
+
+    fn rows(&self, generation: usize) -> (&[ChainEntry], &[(RowAcceptance, Vec<u8>)]) {
+        match self.retired.get(generation) {
+            Some(old) => (&old.entries, &old.acceptances),
+            None => (&self.entries, &self.acceptances),
+        }
+    }
+
+    fn capture_inner(
+        &mut self,
+        chain: ChainView<'_>,
+        control_coverage: L1Position,
+        processed_resumes: &[ResumeRequirement],
+        visible_us: u64,
+        accepted: &[RowAcceptance],
+        replace_common: Option<usize>,
+    ) -> Result<Vec<Value>, ReadError> {
         let pc = chain
             .pc
             .ok_or_else(|| pending("GFR commit position unavailable"))?;
         let gpos = encode_position(pc).map_err(invalid)?;
         let capture = Capture {
             position: pc.clone(),
+            generation: self.retired.len() + usize::from(replace_common.is_some()),
             through: chain.entries.len(),
             control_coverage,
             processed_resumes: processed_resumes.into(),
@@ -105,7 +222,8 @@ impl CommittedGSource {
             return Err(invalid("committed chain genesis differs"));
         }
         if let Some(saved) = self.captures.get(&gpos) {
-            let expected = self.acceptances[..saved.through]
+            let (entries, acceptances) = self.rows(saved.generation);
+            let expected = acceptances[..saved.through]
                 .iter()
                 .rev()
                 .take_while(|(_, first_gpos)| *first_gpos == gpos)
@@ -114,7 +232,7 @@ impl CommittedGSource {
             if saved.through != capture.through
                 || saved.control_coverage != control_coverage
                 || saved.processed_resumes != processed_resumes
-                || chain.entries != &self.entries[..saved.through]
+                || chain.entries != &entries[..saved.through]
                 || expected.into_iter().rev().ne(accepted)
             {
                 return Err(invalid("conflicting immutable GFR commit"));
@@ -134,22 +252,23 @@ impl CommittedGSource {
                 return Err(invalid("committed source moved backwards"));
             }
         }
+        let retained = replace_common.unwrap_or(self.entries.len());
         if processed_resumes
             .iter()
             .any(|item| item.resume > control_coverage)
-            || !chain.entries.starts_with(&self.entries)
+            || !chain.entries.starts_with(&self.entries[..retained])
         {
             return Err(invalid("committed prefix or control coverage conflicts"));
         }
-        let new = &chain.entries[self.entries.len()..];
+        let new = &chain.entries[retained..];
         if new.len() != accepted.len() {
             return Err(pending("acceptance evidence is incomplete for this commit"));
         }
         let mut parent = &self.genesis.state;
         let mut parent_hash = self.genesis.native_hash;
-        let mut previous = self.acceptances.last().map(|(row, _)| row);
-        let mut previous_position = self.entries.last().map(|entry| &entry.position);
-        if let Some(last) = self.entries.last() {
+        let mut previous = self.acceptances[..retained].last().map(|(row, _)| row);
+        let mut previous_position = self.entries[..retained].last().map(|entry| &entry.position);
+        if let Some(last) = self.entries[..retained].last() {
             parent = &last.block.state;
             parent_hash = last.block.native_hash;
         }
@@ -182,7 +301,10 @@ impl CommittedGSource {
             {
                 return Err(invalid("inconsistent committed virtual row or provenance"));
             }
-            if block.physical_digest.is_none() && !virtual_block.transactions.is_empty() {
+            if matches!(entry.source, GlobalSource::Regional(_))
+                && block.physical_digest.is_none()
+                && !virtual_block.transactions.is_empty()
+            {
                 return Err(invalid("padding contains ordinary transactions"));
             }
             match self.dep.at(&virtual_block.metadata) {
@@ -217,7 +339,7 @@ impl CommittedGSource {
                 "entry_gpos":gpos_hex(&encode_position(&entry.position).map_err(invalid)?),
                 "accepted_us":row.accepted_us,"accept_seq":row.accept_seq,"batch_reader_visible_us":visible_us,
                 "source":source,"source_ref":row.source_ref,"physical_ancestry_ref":row.physical_ancestry_ref,
-                "physical_digest":block.physical_digest,"padding":block.physical_digest.is_none(),
+                "physical_digest":block.physical_digest,"padding":matches!(entry.source, GlobalSource::Regional(_)) && block.physical_digest.is_none(),
                 "virtual_block":virtual_block,"origin":virtual_block.metadata.origin,"native_block":native,
                 "native_parent_hash":parent_hash,"parent_origin":parent.metadata.origin,
                 "native_hash":block.native_hash,"post_root":native.post_state_root,"state":block.state,
@@ -226,6 +348,14 @@ impl CommittedGSource {
             parent_hash = block.native_hash;
             previous = Some(row);
             previous_position = Some(&entry.position);
+        }
+        if replace_common.is_some() {
+            let retired = RetiredPrefix {
+                entries: std::mem::replace(&mut self.entries, chain.entries[..retained].to_vec()),
+                acceptances: self.acceptances.clone(),
+            };
+            self.acceptances.truncate(retained);
+            self.retired.push(retired);
         }
         self.entries.extend_from_slice(new);
         self.acceptances
@@ -294,10 +424,11 @@ impl CommittedGSource {
                 "required RESUME missing from committed GFR position",
             ));
         }
+        let (entries, _) = self.rows(capture.generation);
         let (parent, native_parent) = if first == 0 {
             (&self.genesis.state, self.genesis.native_hash)
         } else {
-            let block = &self.entries[first - 1].block;
+            let block = &entries[first - 1].block;
             (&block.state, block.native_hash)
         };
         Ok(CommittedRange {
@@ -309,7 +440,7 @@ impl CommittedGSource {
                 dep: self.raw_dep.clone(),
                 parent: parent.clone(),
                 native_parent,
-                blocks: self.entries[first..last]
+                blocks: entries[first..last]
                     .iter()
                     .map(|e| e.block.virtual_block.clone())
                     .collect(),
@@ -318,7 +449,12 @@ impl CommittedGSource {
             },
             first: query.first,
             last: query.last,
-            native_hashes: self.entries[first..last]
+            resume_anchor: query
+                .required_resume
+                .filter(|control| control.set == query.cursor_written_at)
+                .and_then(|control| self.resume_anchors.get(&control.resume))
+                .cloned(),
+            native_hashes: entries[first..last]
                 .iter()
                 .map(|e| e.block.native_hash)
                 .collect(),
@@ -329,6 +465,7 @@ impl CommittedGSource {
 pub(crate) struct CommittedRange {
     pub snapshot: FixtureSnapshot,
     pub native_hashes: Vec<Hash32>,
+    resume_anchor: Option<ExecutionAnchor>,
     first: u64,
     last: u64,
 }
@@ -340,6 +477,10 @@ impl BatchSource for CommittedRange {
             return Err(invalid("query differs from the projected source range"));
         }
         Ok(&self.snapshot)
+    }
+
+    fn resume_anchor(&self, _query: &SourceQuery<'_>) -> Option<&ExecutionAnchor> {
+        self.resume_anchor.as_ref()
     }
 }
 

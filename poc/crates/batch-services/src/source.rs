@@ -13,8 +13,8 @@ use poc_core::{
     metadata::l2_timestamp_us,
 };
 use poc_types::domain::{
-    DepFixture, ExecutionState, Hash32, InputStatus, L1Position, MAX_FIXTURE_ROWS, NativeBlock,
-    PublicConfig, ReplayPosition, VirtualBlock,
+    DepFixture, ExecutionAnchor, ExecutionState, Hash32, InputStatus, L1Position, MAX_FIXTURE_ROWS,
+    NativeBlock, PublicConfig, ReplayPosition, VirtualBlock,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -44,6 +44,11 @@ pub struct SourceQuery<'a> {
 
 pub trait BatchSource {
     fn checked_snapshot(&self, query: &SourceQuery<'_>) -> Result<&FixtureSnapshot, ReadError>;
+
+    /// Actual parent of the first batch after this exact CursorSet, backed by a verified RESUME cut.
+    fn resume_anchor(&self, _query: &SourceQuery<'_>) -> Option<&ExecutionAnchor> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +159,10 @@ pub(crate) fn replay_range(
     {
         return Err(reject("invalid source request range or gpos"));
     }
+    let resume_anchor = query
+        .required_resume
+        .filter(|control| control.set == query.cursor_written_at && prev.source_kind == 2)
+        .and_then(|_| source.resume_anchor(query));
     let source = source.checked_snapshot(query)?;
     if source.gpos != gpos
         || source.source_fixture != config.source_fixture
@@ -211,7 +220,15 @@ pub(crate) fn replay_range(
             selected_parent = parent;
         }
         if metadata.height != parent_height + offset as u64 + 1
-            || (metadata.height == first && state.metadata.origin != prev.origin)
+            || (metadata.height == first
+                && match resume_anchor {
+                    Some(anchor) => {
+                        anchor.anchor.block.height != prev.height
+                            || anchor.state != state
+                            || anchor.native_hash != parent
+                    }
+                    None => state.metadata.origin != prev.origin,
+                })
             || l2_timestamp_us(&source.config, metadata.height) != Ok(metadata.timestamp_us)
             || metadata
                 .origin
