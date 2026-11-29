@@ -93,7 +93,7 @@ pub(super) struct DeliveryPublicReader {
     name: String,
     l1: super::l1::Reader,
     espresso: ReaderState,
-    replay: ReplayState,
+    replay: Option<ReplayState>,
     coverage: L1Position,
 }
 
@@ -131,7 +131,7 @@ impl DeliveryPublicReader {
             name: name.into(),
             l1,
             espresso: checked(ReaderState::with_capacity(SOURCE.to_vec(), name.as_bytes().to_vec(), capacity))?,
-            replay: genesis.clone(),
+            replay: Some(genesis.clone()),
             // Genesis is the initial complete prefix, before any L1 receipt.
             coverage: L1Position {
                 block: 0,
@@ -206,7 +206,27 @@ impl DeliveryPublicReader {
     }
 
     pub fn state(&self) -> &gfr::PublicReplayState {
-        self.replay.public_state()
+        self.replay().public_state()
+    }
+
+    pub fn replay(&self) -> &ReplayState {
+        self.replay.as_ref().expect("active named public replay")
+    }
+
+    pub fn recovery_slot(&mut self) -> &mut Option<ReplayState> {
+        &mut self.replay
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.replay.is_none()
+    }
+
+    pub fn recovery_context<T>(
+        &self,
+        public: &Public,
+        use_inputs: impl FnOnce(&ReplayReads<'_>, &ReplayServices<'_>) -> M1Result<T>,
+    ) -> M1Result<T> {
+        public.with_replay_inputs(&self.espresso, &self.l1, use_inputs)
     }
 
     pub fn ordering_tip(&self) -> Option<(u64, u64)> {
@@ -218,11 +238,11 @@ impl DeliveryPublicReader {
     }
 
     pub fn plan_resume_position(&self, public: &Public) -> M1Result<(ReplayStatus, Option<ReplayState>)> {
-        public.next_resume_position(&self.replay, &self.espresso, &self.l1)
+        public.next_resume_position(self.replay(), &self.espresso, &self.l1)
     }
 
     pub fn commit_resume_position(&mut self, next: ReplayState) {
-        self.replay = next;
+        self.replay = Some(next);
     }
 
     pub fn advance_with_status(
@@ -237,7 +257,7 @@ impl DeliveryPublicReader {
             kind: ReplayKind::Espresso,
             index: ReplayIndex::Espresso(q),
         };
-        let result = public.advance_reader(&self.replay, &self.espresso, &self.l1, &bound)?;
+        let result = public.advance_reader(self.replay(), &self.espresso, &self.l1, &bound)?;
         check(
             matches!(
                 result.status,
@@ -247,24 +267,24 @@ impl DeliveryPublicReader {
         )?;
         let mut commits = Vec::with_capacity(result.added_records.len());
         for record in &result.added_records {
-            let first_new_row = self.replay.public_state().entries.len();
+            let first_new_row = self.state().entries.len();
             let commit =
-                public.advance_reader(&self.replay, &self.espresso, &self.l1, &record.position)?;
+                public.advance_reader(self.replay(), &self.espresso, &self.l1, &record.position)?;
             check(
                 commit.status == ReplayStatus::Ready
                     && commit.state.public_state().pc.as_ref() == Some(&record.position)
                     && commit.added_records.as_slice() == [record.clone()],
                 "Force batch reader missed exact committed replay position",
             )?;
-            self.replay = commit.state;
+            self.commit_resume_position(commit.state);
             commits.push(DeliveryPublicCommit {
-                state: self.replay.clone(),
+                state: self.replay().clone(),
                 coverage: self.coverage,
                 first_new_row,
             });
         }
         check(
-            self.replay == result.state,
+            self.replay() == &result.state,
             "Force batch reader exact positions disagree with its complete replay",
         )?;
         Ok((Some(result.status), commits))
@@ -896,8 +916,22 @@ impl Public {
         l1: &dyn L1ControlReader,
         through: &ReplayPosition,
     ) -> M1Result<ReplayResult> {
+        let replay = self.with_replay_inputs(reader, l1, |reads, services|
+            Ok(gfr::advance_global(state, reads, services, Some(through))))?;
+        if let ReplayStatus::Reject(error @ gfr::GfrError::ReplayCapacity { .. }) = &replay.status {
+            return Err(Box::new(error.clone()));
+        }
+        Ok(replay)
+    }
+
+    fn with_replay_inputs<T>(
+        &self,
+        reader: &ReaderState,
+        l1: &dyn L1ControlReader,
+        use_inputs: impl FnOnce(&ReplayReads<'_>, &ReplayServices<'_>) -> M1Result<T>,
+    ) -> M1Result<T> {
         let metadata = RegionalMetadata::new(&self.inputs.config, l1)?;
-        let replay = gfr::advance_global(state,
+        use_inputs(
             &ReplayReads { espresso: reader, l1 },
             &ReplayServices {
                 config: &self.inputs.config,
@@ -910,12 +944,7 @@ impl Public {
                     profile: self.verification.clone(),
                 }),
             },
-            Some(through),
-        );
-        if let ReplayStatus::Reject(error @ gfr::GfrError::ReplayCapacity { .. }) = &replay.status {
-            return Err(Box::new(error.clone()));
-        }
-        Ok(replay)
+        )
     }
 
     pub fn finalize(&mut self, submitted: Submitted, tick: u64) -> M1Result<Value> {
