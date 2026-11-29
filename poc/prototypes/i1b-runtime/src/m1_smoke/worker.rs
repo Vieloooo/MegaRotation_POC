@@ -1,4 +1,5 @@
 use super::profile::{self, Install, PublicInputs, ReadyMaterial};
+use super::resume_suite::install_codec;
 use crate::{
     ControlledDriver, Error, Id, Result, hash_parts,
     native_config::Resolved,
@@ -11,6 +12,7 @@ use poc_types::domain::{BoundaryCause, Pid};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     fs::File,
     io::{Read, Write},
@@ -42,6 +44,8 @@ impl SuiteRun {
 }
 
 pub(super) const LONG_INSTALL_FRAME: usize = crate::native_step_journal::LONG_M1_INSTALL_FRAME_LIMIT;
+pub(super) const N64_WORKER_MODE: &str = "--resume-suite-n64-worker";
+pub(super) const FORCE_DISPATCH_PREFIX: usize = 1 + 32 + size_of::<u32>();
 
 pub(super) fn frame(reader: &mut impl Read) -> Result<Option<Vec<u8>>> {
     read_frame(reader, false, false)
@@ -96,19 +100,29 @@ fn io_error(_: std::io::Error) -> Error {
 pub(super) const IDLE_RETIRE: &[u8] = b"PoC/M3/idle-retire/v1";
 
 pub(crate) fn run(pid: Pid, root: PathBuf, auto_force: bool) -> Result<()> {
-    run_worker(pid, root, auto_force, false, None)
+    run_worker(pid, root, auto_force, false, None, false)
 }
 
 pub(super) fn run_force_suite(pid: Pid, root: PathBuf) -> Result<()> {
-    run_worker(pid, root, false, true, None)
+    run_worker(pid, root, false, true, None, false)
 }
 
-pub(super) fn run_force_suite_long(pid: Pid, root: PathBuf, expected: SuiteRun) -> Result<()> {
-    run_worker(pid, root, false, true, Some(expected))
+pub(super) fn run_force_suite_long(pid: Pid, root: PathBuf, expected: SuiteRun, n64_codec: bool) -> Result<()> {
+    run_worker(pid, root, false, true, Some(expected), n64_codec)
+}
+
+fn decode_install_body(bytes: &[u8], frame_prefix: usize, n64_codec: bool)
+    -> Result<Cow<'_, [u8]>> {
+    if n64_codec && !bytes.is_empty() {
+        install_codec::decode(bytes, frame_prefix).map_err(|_| Error("invalid N64 installation encoding"))
+    } else {
+        Ok(Cow::Borrowed(bytes))
+    }
 }
 
 fn run_worker(
     pid: Pid, root: PathBuf, auto_force: bool, force_suite: bool, expected_long: Option<SuiteRun>,
+    n64_codec: bool,
 ) -> Result<()> {
     let long_install = expected_long.is_some();
     let mut input = std::io::stdin();
@@ -117,8 +131,9 @@ fn run_worker(
     if (auto_force || force_suite) && frame_bytes == IDLE_RETIRE {
         return durable_file(&root.join("idle-retire.bin"), &frame_bytes);
     }
+    let install_bytes = decode_install_body(&frame_bytes, 0, n64_codec)?;
     let launch: Launch =
-        serde_json::from_slice(&frame_bytes).map_err(|_| Error("invalid M1 Launch"))?;
+        serde_json::from_slice(&install_bytes).map_err(|_| Error("invalid M1 Launch"))?;
     if let Some(expected) = expected_long
         && launch.suite_run.as_ref() != Some(&expected)
     {
@@ -137,7 +152,8 @@ fn run_worker(
     } else {
         replica.prepare_normal(material);
     }
-    durable_file(&root.join("install.json"), &frame_bytes)?;
+    durable_file(&root.join("install.json"), &install_bytes)?;
+    let initial_install_hash = install_hash(&install_bytes);
     let mut steps = StepJournal::create(&root, &cfg, u32::from(pid.get()))?;
     let storage = root.join("native");
     ControlledDriver::run_async(
@@ -153,7 +169,7 @@ fn run_worker(
                 return ForceSuiteWorker {
                     replica: Some(replica),
                     cid: cfg.cid,
-                    install_hash: install_hash(&frame_bytes),
+                    install_hash: initial_install_hash,
                     prepared_at: launch.install.prepared_at_us,
                     installed: BTreeSet::from([cfg.cid]),
                     launch,
@@ -162,6 +178,7 @@ fn run_worker(
                     root,
                     steps,
                     long_install,
+                    n64_codec,
                 }
                 .run(driver, &mut input, &mut output)
                 .await;
@@ -238,6 +255,7 @@ struct ForceSuiteWorker {
     root: PathBuf,
     steps: StepJournal,
     long_install: bool,
+    n64_codec: bool,
 }
 
 enum ForceReply {
@@ -313,8 +331,10 @@ impl ForceSuiteWorker {
             if !matches!(kind, input::Kind::DriveReady(_)) {
                 return Ok(ForceReply::Reject);
             }
+            let Ok(install) = decode_install_body(install, bytes.len() - install.len(), self.n64_codec)
+            else { return Ok(ForceReply::Reject); };
             return self
-                .install(driver, cid, grant, install.to_vec(), bytes, member)
+                .install(driver, cid, grant, install.into_owned(), bytes, member)
                 .await;
         }
         if cid != self.cid || !self.matches_cid(kind) {
@@ -463,6 +483,42 @@ mod final_capacity_tests {
 
     fn packet(payload: &[u8]) -> Vec<u8> {
         [(payload.len() as u32).to_be_bytes().as_slice(), payload].concat()
+    }
+
+    #[test]
+    fn n64_install_worker_recovers_original_cold_and_hot_bodies() {
+        let mut raw = br#"{"history":""#.to_vec();
+        raw.resize(LONG_INSTALL_FRAME, b'x');
+        raw.extend_from_slice(br#""}"#);
+
+        let cold_body = install_codec::encode(&raw, 0).unwrap();
+        let cold = read_frame(&mut packet(&cold_body).as_slice(), true, true).unwrap().unwrap();
+        assert_eq!(decode_install_body(&cold, 0, true).unwrap().as_ref(), raw);
+        assert!(serde_json::from_slice::<Launch>(&decode_install_body(&cold, 0, false).unwrap()).is_err());
+
+        let grant = Grant {
+            input: Some(crate::native_wire::Input {
+                kind: Some(input::Kind::DriveReady(crate::native_wire::Empty {})),
+            }),
+            ..Default::default()
+        };
+        let grant = grant.encode_to_vec();
+        let prefix = FORCE_DISPATCH_PREFIX + grant.len();
+        let mut hot = vec![FORCE_INSTALL];
+        hot.extend_from_slice(&[3; 32]);
+        hot.extend_from_slice(&(grant.len() as u32).to_be_bytes());
+        hot.extend_from_slice(&grant);
+        hot.extend_from_slice(&install_codec::encode(&raw, prefix).unwrap());
+        let hot = read_frame(&mut packet(&hot).as_slice(), true, false).unwrap().unwrap();
+        let dispatch = ForceDispatch::parse(&hot).unwrap();
+        let body = dispatch.install.unwrap();
+        let decoded = decode_install_body(body, hot.len() - body.len(), true).unwrap();
+        assert_eq!(decoded.as_ref(), raw);
+        assert_eq!(install_hash(&decoded), install_hash(&raw));
+
+        let mut damaged = body.to_vec();
+        damaged[9] ^= 1;
+        assert!(decode_install_body(&damaged, prefix, true).is_err());
     }
 
     #[test]

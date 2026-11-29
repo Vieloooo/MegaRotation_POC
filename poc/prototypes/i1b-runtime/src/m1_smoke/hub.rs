@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use sim_espresso::{FinalizedBlock, TickUs};
 use super::m5;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{Seek, Write},
@@ -34,12 +35,13 @@ use super::{
     M1Result, check, checked, governance::{self as gov, Scenario}, l1, problem,
     profile::*,
     public::{EspressoCapacityExceeded, Public, Submitted, initial_descriptor},
-    worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, LONG_INSTALL_FRAME, durable_file},
+    worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_DISPATCH_PREFIX, FORCE_INSTALL, FORCE_STEP,
+        LONG_INSTALL_FRAME, N64_WORKER_MODE, durable_file},
     force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
         g1_delivery::{BatchSourceSide, DReaderSide},
         types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1EnqueueReceipt, L1EnqueueStatus, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
-use super::resume_suite::{boundary, reader_recovery};
+use super::resume_suite::{boundary, install_codec, reader_recovery};
 use crate::{
     Id, Profile, hash_parts,
     native_application::Block,
@@ -1454,7 +1456,9 @@ impl Hub<'_> {
             let mut child = Command::new(&binary);
             let long = self.long_install();
             child
-                .arg(if long { "--force-suite-long-worker" } else if self.multi_cid() { "--force-suite-worker" } else if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
+                .arg(if self.n64_install_codec() { N64_WORKER_MODE } else if long { "--force-suite-long-worker" }
+                    else if self.multi_cid() { "--force-suite-worker" } else if self.scenario.is_some() || self.m5.is_some()
+                    { "--auto-force-worker" } else { "--worker" })
                 .arg(node.to_string())
                 .arg(&dir);
             if long {
@@ -1782,9 +1786,7 @@ impl Hub<'_> {
                         suite_run: self.suite_binding(),
                     })? };
                     let hot = multi_cid && self.workers[node as usize].launched;
-                    if !hot {
-                        self.check_install_frame(frame.len())?;
-                    }
+                    let cold_wire = (!hot).then(|| self.install_wire_body(&frame, 0)).transpose()?;
                     // Fsync the exact controlled install input before delivering it.
                     durable_file(
                         &self.root.join(if multi_cid { format!("worker-{node}/install-grant-{}.json",poc_types::hex(cid.as_bytes())) }
@@ -1800,15 +1802,15 @@ impl Hub<'_> {
                         }),
                     )?;
                     self.workers[node as usize].pending_prepare = Some((intent, install));
-                    if hot {
+                    if let Some(wire) = cold_wire {
+                        self.send_bounded(node, &wire, self.install_frame_limit()).await?;
+                        self.workers[node as usize].launched = true;
+                        self.schedule(self.now.tick, Event::Grant(node, input::Kind::RequestSample(p::Empty {})))?;
+                    } else {
                         let worker = &self.workers[node as usize];
                         check(worker.terminal && worker.next_config.as_ref().is_some_and(|next| next.cid == *cid.as_bytes()),
                             "Force install before worker terminal or wrong cid")?;
                         self.grant_with_install(node, input::Kind::DriveReady(p::Empty {}), Some(&frame)).await?;
-                    } else {
-                        self.send_bounded(node, &frame, self.install_frame_limit()).await?;
-                        self.workers[node as usize].launched = true;
-                        self.schedule(self.now.tick, Event::Grant(node, input::Kind::RequestSample(p::Empty {})))?;
                     }
                 }
                 ActionKind::Enter {
@@ -1906,6 +1908,10 @@ impl Hub<'_> {
         self.multi_cid() && self.public.ordering_capacity() == sim_espresso::LogCapacity::LONG
     }
 
+    fn n64_install_codec(&self) -> bool {
+        self.upstream.as_ref().is_some_and(|run| run.formal && run.input.profile.sequence_window_blocks == 64)
+    }
+
     fn install_frame_limit(&self) -> usize {
         if self.long_install() { LONG_INSTALL_FRAME } else { wire::MAX_FRAME }
     }
@@ -1915,6 +1921,19 @@ impl Hub<'_> {
             return Err(Box::new(LongInstallCapacity { actual: bytes }));
         }
         check(bytes > 0 && bytes <= self.install_frame_limit(), "M1 outgoing frame bound")
+    }
+
+    fn install_wire_body<'b>(&self, raw: &'b [u8], prefix: usize) -> M1Result<Cow<'b, [u8]>> {
+        if self.n64_install_codec() {
+            return match install_codec::encode(raw, prefix) {
+                Err(install_codec::CodecError::FrameTooLarge { actual }) =>
+                    Err(Box::new(LongInstallCapacity { actual })),
+                encoded => Ok(encoded?),
+            };
+        }
+        let len = prefix.checked_add(raw.len()).ok_or_else(|| problem("M1 installation frame length overflow"))?;
+        self.check_install_frame(len)?;
+        Ok(Cow::Borrowed(raw))
     }
 
     async fn send(&mut self, node: u32, bytes: &[u8]) -> M1Result<()> {
@@ -1992,12 +2011,10 @@ impl Hub<'_> {
         };
         grant.grant_hash = wire::grant_hash(&grant).to_vec();
         let bytes = grant.encode_to_vec();
-        if let Some(install) = install {
+        let install = if let Some(install) = install {
             check(bytes.len() <= wire::MAX_FRAME, "M1 embedded Grant frame bound")?;
-            let size = 37usize.checked_add(bytes.len()).and_then(|size| size.checked_add(install.len()))
-                .ok_or_else(|| problem("M1 installation frame length overflow"))?;
-            self.check_install_frame(size)?;
-        }
+            Some(self.install_wire_body(install, FORCE_DISPATCH_PREFIX + bytes.len())?)
+        } else { None };
         let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
         let mut detail = json!({
@@ -2013,12 +2030,12 @@ impl Hub<'_> {
         }
         self.log("Grant", Some(node), detail)?;
         if multi_cid {
-            let mut frame = Vec::with_capacity(37 + bytes.len() + install.map_or(0, |value| value.len()));
+            let mut frame = Vec::with_capacity(FORCE_DISPATCH_PREFIX + bytes.len() + install.as_deref().map_or(0, |value| value.len()));
             frame.push(if install.is_some() { FORCE_INSTALL } else { FORCE_STEP });
             frame.extend_from_slice(&cfg.cid);
             frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
             frame.extend_from_slice(&bytes);
-            if let Some(install) = install { frame.extend_from_slice(install); }
+            if let Some(install) = install.as_deref() { frame.extend_from_slice(install); }
             if install.is_some() {
                 self.send_bounded(node, &frame, self.install_frame_limit()).await?;
             } else {

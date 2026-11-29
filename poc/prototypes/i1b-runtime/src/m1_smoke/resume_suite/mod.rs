@@ -4,6 +4,7 @@ pub mod api;
 pub(crate) mod boundary;
 pub(crate) mod capture;
 pub mod config;
+pub(crate) mod install_codec;
 pub(crate) mod live_governance;
 pub(crate) mod runtime_capture;
 pub(crate) mod runtime_l1_capture;
