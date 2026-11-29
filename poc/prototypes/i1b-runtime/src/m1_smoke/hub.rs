@@ -624,6 +624,7 @@ struct ReleasedGovernanceTx {
     command_id: u64,
     status: L1EnqueueStatus,
     last_reconcile_tick: Option<u64>,
+    finalized_control: Option<L1Position>,
 }
 
 struct LiveX05 {
@@ -712,7 +713,8 @@ struct LiveResume<'a> {
     polls: BTreeSet<u64>,
     anchor_members: BTreeMap<RegionId, (u64, Pid)>,
     anchor_requests: BTreeMap<(ResumeReader, RegionId), (u64, u64, Hash32, u64)>,
-    transaction: Option<ReleasedGovernanceTx>,
+    releases: BTreeMap<Hash32, ReleasedGovernanceTx>,
+    active_control: Option<Hash32>,
     applied_target: Option<u64>,
     completed_recovery: Option<u64>,
     capability_sample: Option<CapabilityAttempt>,
@@ -859,7 +861,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         let x05 = LiveX05::for_case(&run.input);
         check(x05.is_none() || boundary.is_some(), "X05 invocation lacks a bound restart plan")?;
         Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
-            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05,
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), releases: BTreeMap::new(), active_control: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05,
             authority_capture_seq: None, frozen: None })
     } else { None };
     let mut hub = Hub {
@@ -3100,7 +3102,7 @@ impl Hub<'_> {
             && d.height > state.entries.len() as u64)
             || d.height.checked_sub(1).and_then(|h| state.entries.get(h as usize))
                 .is_some_and(|row| row.block.native_hash != d.native_hash);
-        if !fallback_or_conflict || live.transaction.is_some() { return Ok(()); }
+        if !fallback_or_conflict || live.active_control.is_some() { return Ok(()); }
         let candidates = live.anchor_members.clone();
         let tick = self.now.tick;
         let transport = self.upstream.as_ref().expect("resume").clock.rpc_one_way_us;
@@ -3182,7 +3184,7 @@ impl Hub<'_> {
         use super::force_suite::types::SubmissionBudget;
         let live = self.live.as_ref().expect("live committee");
         let run = self.upstream.as_ref().expect("resume");
-        if live.transaction.is_some() || !run.l1.lane_available(L1Lane::Governance) {
+        if live.active_control.is_some() || !run.l1.lane_available(L1Lane::Governance) {
             return Ok(());
         }
         let height = run.l1.finalized_slot;
@@ -3341,10 +3343,11 @@ impl Hub<'_> {
 
     fn resume_governance_release(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
         check(intent.lane == L1Lane::Governance, "unexpected governance lane")?;
-        if self.live.as_ref().and_then(|live| live.transaction.as_ref())
-            .is_some_and(|release| release.action.tx_hash == intent.tx_hash) {
+        let live = self.live.as_ref().expect("live");
+        if live.releases.contains_key(&intent.tx_hash) {
             return self.resume_governance_reconcile(intent);
         }
+        check(live.active_control.is_none(), "second active governance transaction")?;
         let at = self.resume_delivery()?;
         let run = self.upstream.as_mut().expect("resume");
         let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
@@ -3364,16 +3367,17 @@ impl Hub<'_> {
         self.capture_resume_event(at, "committee", "anvil", "control_release",
             release_ref.clone(), None, Some(driver.command_reply_ref.clone()))?;
         let live = self.live.as_mut().expect("live");
-        live.transaction = Some(ReleasedGovernanceTx {
+        live.active_control = Some(action.tx_hash);
+        live.releases.insert(action.tx_hash, ReleasedGovernanceTx {
             action, release_ref, command_id: driver.command_id, status: receipt.status,
-            last_reconcile_tick: None,
+            last_reconcile_tick: None, finalized_control: None,
         });
         let confirmed = live.governance.enqueue_receipt(at, receipt, &self.upstream.as_ref().expect("resume").l1)?;
         self.resume_governance_outputs(confirmed)
     }
 
     fn resume_governance_reconcile(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
-        let release = self.live.as_mut().expect("live").transaction.as_mut()
+        let release = self.live.as_mut().expect("live").releases.get_mut(&intent.tx_hash)
             .ok_or_else(|| problem("governance reconciliation has no original driver release"))?;
         let action = &release.action;
         check(action.lane == intent.lane && action.action_id == intent.action_id
@@ -3416,7 +3420,8 @@ impl Hub<'_> {
 
     fn resume_governance_transaction(&mut self, block: &Value, finalized: Option<&batch_services::accepted_view::FinalizedBlock>)
         -> M1Result<()> {
-        let Some(action) = self.live.as_ref().and_then(|live| live.transaction.as_ref()).map(|release| &release.action)
+        let Some(action) = self.live.as_ref().and_then(|live| live.active_control.and_then(|hash| live.releases.get(&hash)))
+            .map(|release| &release.action)
             else { return Ok(()); };
         let (hash, nonce) = (action.tx_hash, action.nonce);
         let transaction_hash = batch_services::crypto::hex(hash.as_bytes());
@@ -3432,8 +3437,26 @@ impl Hub<'_> {
             stage:if finalized.is_some(){ L1Stage::Finalized }else{ L1Stage::Included },receipt_ref:raw.clone() };
         let at=self.resume_delivery()?;
         let source = finalized.map_or(DriverReceipt::Included(block),DriverReceipt::Finalized);
-        let outputs=self.live.as_mut().expect("live").governance.transaction(at, tx.clone(),source,
-            &self.upstream.as_ref().expect("resume").l1)?;
+        let live = self.live.as_mut().expect("live");
+        let outputs = live.governance.transaction(at, tx.clone(), source, &self.upstream.as_ref().expect("resume").l1)?;
+        if tx.stage == L1Stage::Finalized {
+            if tx.successful {
+                let mut effects = block["events"].as_array().into_iter().flatten()
+                    .filter(|event| matches!(event["event"].as_str(), Some("resume" | "force"))
+                        && event["position"]["tx_hash"] == transaction_hash);
+                let position = effects.next().ok_or_else(|| problem("successful governance receipt lacks its control log"))?;
+                check(effects.next().is_none(), "governance receipt has several control actions")?;
+                let loc = &position["position"];
+                let quantity = |field: &str| loc[field].as_u64().ok_or_else(|| problem("missing actual control coordinate"));
+                let control = L1Position { block: quantity("block")?, tx: quantity("tx")?, log: quantity("log")? };
+                check(control.block == tx.block.height && control.tx == tx.transaction_index,
+                    "finalized control position differs from its receipt");
+                live.releases.get_mut(&hash).expect("released governance transaction").finalized_control = Some(control);
+            } else {
+                live.active_control = None;
+                self.resume_capability_source_changed()?;
+            }
+        }
         self.capture_resume_event(at,"anvil","committee",if finalized.is_some(){"GovernanceFinalized"}else{"GovernanceIncluded"},raw,None,None)?;
         self.resume_governance_outputs(outputs)
     }
@@ -3444,6 +3467,7 @@ impl Hub<'_> {
         let live=self.live.as_mut().expect("live");
         if let GChange::Replace { .. } = commit.change && let Some(basis)=record.resume_material() {
             live.applied_target=Some(basis.target.anchor.block.height);
+            live.completed_recovery = None;
             if let Some(boundary) = &mut live.boundary {
                 let pair = boundary.controls.get(&basis.position).cloned()
                     .ok_or_else(|| problem("boundary activation lacks the verified paired receipt"))?;
@@ -3454,6 +3478,12 @@ impl Hub<'_> {
             }
         }
         let outputs=live.governance.control_applied(at,commit,record,&self.upstream.as_ref().expect("resume").l1)?;
+        if let ReplayIndex::L1(position) = commit.position.index
+            && let Some(hash) = live.active_control
+            && live.releases[&hash].finalized_control == Some(position) {
+            live.active_control = None;
+            self.resume_capability_source_changed()?;
+        }
         self.resume_governance_outputs(outputs)
     }
 
