@@ -138,7 +138,7 @@ class SeparatedGraph(Graph):
                 or "0x"+bytes(snapshot[0]["tx_hash"]).hex()!=tx_hash or snapshot[0]["journal_mirror_matches"] is not True
                 or pending["named_accepted"]!=inclusion or pending["named_cursor"]!=cursor
                 or cursor["reader"]!="batcher" or cursor["as_of"]!=prefix["height"]
-                or cursor["domain"]["inbox"]!=config["inbox"]
+                or cursor["domain"]!=config["inbox"]
                 or cursor_proof["block_hash"]!=headers[-1] or historical not in self.canonical["historicalCursorReads"]):
             raise ValueError(f"probe does not bind contemporaneous named cursor and durable snapshot at {path}")
         self.probes[name] = {"canonical_probe":body["canonical_probe_ref"],"diagnostic":source,
@@ -307,7 +307,7 @@ def main():
         parser.error("write only outside the original sealed roots")
     try:
         report=audit(args)
-    except (OSError,ValueError,KeyError,TypeError,AssertionError) as error:
+    except (OSError,ValueError,KeyError,IndexError,TypeError,AssertionError) as error:
         report={"status":"INCONCLUSIVE","first_unverifiable_original":str(error),"checker_argv":sys.argv,
                 "tool_sha256":digest(Path(__file__).read_bytes())}
     with args.report.open("x",encoding="utf-8") as out:
