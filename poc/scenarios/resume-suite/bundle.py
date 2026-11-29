@@ -37,6 +37,7 @@ REVIEW_FILES = (
     force.REPO / "poc/docs/resume-suite/rs06/boundary-api.md",
     force.REPO / "poc/docs/resume-suite/rs06/pair-api.md",
     force.REPO / "poc/docs/resume-suite/rs06/positioned-followup.md",
+    force.REPO / "poc/docs/resume-suite/rs06/checker-positioned.md",
     force.REPO / "poc/docs/resume-suite/rs06/capture-api.md",
     CHECKER.parent / "checker.md", CHECKER.parent / "report.schema.json",
     CHECKER.parent / "expectations.md", CHECKER.parent / "check.py",
@@ -247,6 +248,7 @@ def bind_boundary_receipts(root, manifest):
     readers, windows = set(), set()
     reconcile = {}
     restart = {}
+    directed_at_slot = False
     for lineno, raw, row in event_rows(journal, allow_open_tail=True):
         if (type(row.get("schema_version")) is not int or row["schema_version"] != 1
                 or row.get("run_id") != manifest["run_id"] or row.get("case_id") != manifest["case_id"]
@@ -274,6 +276,20 @@ def bind_boundary_receipts(root, manifest):
             if reason != "reconcile_original_resume_released":
                 checked_ref(root, record["raw_ref"])
             reconcile[reason] = (row["delivery"], context)
+        elif status == "hit" and reason == "directed_resume_at_named_slot":
+            item = row["object"]
+            directed = manifest.get("directed_resume")
+            if (directed_at_slot or rule["kind"] != "hold_authorized_resume" or not rule.get("directed_only")
+                    or directed is None or item["actual_next_block"] != rule["release_block"]
+                    or item["raw_tx_ref"]["sha256"] != directed["raw_tx_ref"]["sha256"]
+                    or item["request_or_job_ref"]["sha256"] != directed["request_ref"]["sha256"]
+                    or item["class"]["kind"] != "verified_resume"
+                    or item["class"]["range"]["target_height"] != rule["target_height"]
+                    or item["lane"] != "governance"):
+                raise InputError(f"bad directed RESUME original at line {lineno}")
+            for field in ("raw_tx_ref", "request_or_job_ref"):
+                checked_ref(root, item[field])
+            directed_at_slot = True
         elif reason in ("named_restart_checkpoint", "named_restart_reopened"):
             if reason in restart or status != ("hit" if reason == "named_restart_checkpoint" else "release"):
                 raise InputError(f"duplicate or inconsistent named restart receipt at line {lineno}")
@@ -299,7 +315,7 @@ def bind_boundary_receipts(root, manifest):
     manifest["boundary_receipt_count"] = count
     manifest["boundary_receipt_misses"] = dict(missed)
     kind = rule["kind"]
-    complete_rule = bool(held)
+    complete_rule = bool(held) or directed_at_slot
     if kind in ("hold_resume_reader", "hold_resume_material"):
         complete_rule = rule["reader"] in readers
     if kind == "hold_accepted_da":
@@ -540,9 +556,13 @@ def collect_capture(root, manifest):
             verify_grant_pause(root, manifest, manifest["wall_pause"])
     if can_complete and (manifest.get("case_id") == "E2" or manifest.get("schedule_id") == "resume-long-v2"):
         export_pair_streams(root, manifest)
+    state_machine = (manifest.get("verification_scope") == "state_machine"
+                     and manifest.get("layer") == "component" and manifest.get("directed_resume"))
     if can_complete and (manifest["event_count"] > 0 and last and manifest["positions"] is not None
-            and (manifest["end"]["stop"] != "at_hard_end" or manifest["last_tick_us"] == manifest["end"]["hard_end_us"])
-            and manifest["stop_reason"] and (not manifest["fault_batch_count"] or manifest.get("fault_receipts"))
+            and (state_machine or manifest["end"]["stop"] != "at_hard_end"
+                 or manifest["last_tick_us"] == manifest["end"]["hard_end_us"])
+            and manifest["stop_reason"]
+            and (state_machine or not manifest["fault_batch_count"] or manifest.get("fault_receipts"))
             and (manifest["end"]["freeze"]["kind"] == "none" or manifest.get("frozen_prefix"))
             and (not manifest.get("boundary_plan") or manifest.get("boundary_receipts_complete") is True)):
         manifest["termination"] = "complete"

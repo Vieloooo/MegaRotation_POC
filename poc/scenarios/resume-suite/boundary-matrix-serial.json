@@ -21,11 +21,11 @@
     "B1-x05-before-cut",
     "B1-x05-after-apply",
     "B1-x05-after-first-batch",
-    "E2-t11-late-expired",
     "B1-t14-fill-wait",
     "B1-t14-first-child-wait"
   ],
-  "directed_proof_required": [
+  "directed_state_machine": [
+    "E2-t11-late-expired",
     "E2-t11-expire-equality"
   ]
 }

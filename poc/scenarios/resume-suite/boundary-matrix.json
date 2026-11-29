@@ -12,7 +12,7 @@
     "T08": {"inputs": ["DA-reader-wait"], "pending": "用真实收据解析 DA 引用；错误开口单独交付的组件臂。"},
     "T09": {"inputs": ["B1-cut-reader-delay", "B1-espresso-reader-delay"], "pending": "实际控制位置和覆盖 act 的公开水位解析。"},
     "T10": {"inputs": [], "pending": "独立重放端口需接收同块不同 tx/log 的两个合法控制、中间批次、顺序反转、错误 cut 和重复交付。"},
-    "T11": {"inputs": ["E2-late-control", "B1-late-control", "E2-t11-late-expired", "E2-t11-expire-equality"], "pending": "迟到和同键输入已绑定，h67 独立授权原件缺失。cursor 等号/低目标回滚与 SessionEnd 继续用同样的独立定向证明。"},
+    "T11": {"inputs": ["E2-late-control", "B1-late-control", "E2-t11-late-expired", "E2-t11-expire-equality"], "pending": "本轮 N28 的 h68/b41、h67/b40 单列状态机验证，消费具名且已验证的本地注册委员会原件。cursor 等号/低目标回滚与 SessionEnd 继续独立定向验证。"},
     "T12": {"inputs": ["E2-fourth-enter", "E2-first-slot-miss"], "pending": "旧 cid 终态、错误 anchor/state 与过期样本可由原生组件入口定向重投。"},
     "T13": {"inputs": ["B1-recovery-b60", "B1-recovery-b61", "B1-recovery-b62"], "pending": "按实际新会话锁定恢复首批，仅推迟该原始交易。"},
     "T14": {"inputs": ["B1-cut-reader-delay", "E2-first-slot-miss", "B1-t14-fill-wait", "B1-t14-first-child-wait"], "pending": "需要 RS01 逐高原件送达。D 已越目标、错锚/根和重复控制继续独立重放。"},

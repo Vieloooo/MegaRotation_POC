@@ -67,6 +67,39 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(body.read_bytes().endswith(b'{"open":'))
         self.assertIsNotNone(manifest["last_tick_us"])
 
+    def test_short_gate_uses_component_scope_for_named_t11_only(self):
+        archive = force.Archive(self.root)
+        case = "E2-t11-expire-equality"
+        scenario_ref, scenario, _ = bundle.copy_inputs(archive, run.HERE, run.HERE / f"cases/{case}.json")
+        raw = archive.put("raw", "inputs/raw.bin", b"fixture raw transaction")
+        request = archive.put("request", "inputs/request.json", b"{}")
+        identity = {"schema_version": 1, "case_id": case, "run_id": scenario["run_id"],
+                    "scenario_sha256": scenario_ref["sha256"], "raw_tx_ref": raw, "request_ref": request}
+        frame = archive.put("named", "inputs/directed-input.json", force.json_bytes(identity))
+        producer, binaries = "1" * 40, {"local_state_machine": "a" * 64}
+        state = {"case_id": case, "run_id": scenario["run_id"], "scenario": scenario_ref,
+                 "candidate_commit": producer, "binary_sha256": binaries,
+                 "execution": "ARCHIVED_EXISTING", "termination": "complete", "layer": "component",
+                 "verification_scope": "state_machine", "synthetic": False,
+                 "directed_resume": {"input": frame, "raw_tx_ref": raw, "request_ref": request}}
+        archive.finish(state)
+        path = self.root / "manifest.json"
+        manifest_sha = force.hash_file(path)
+        authority = {"candidate_commit": producer, "binary_sha256": binaries,
+                     "evidence_manifest_sha256": manifest_sha, "checker_sha256": run.checker_fingerprint()}
+        report = {"case_id": case, "run_id": scenario["run_id"], "status": "PASS",
+                  "layer": "component", "provenance": authority}
+        report_ref = self.put(self.root, "report.json", report)
+        record = {"manifest": str(path), "manifest_sha256": manifest_sha,
+                  "report": str(self.root / report_ref["path"]), "report_sha256": report_ref["sha256"]}
+        long_run = {"candidate_commit": "2" * 40, "binary_sha256": {"m1-smoke": "b" * 64}}
+        self.assertEqual(run.checker_pass(record, long_run, case)[1]["layer"], "component")
+        with self.assertRaisesRegex(ValueError, "required layer"):
+            run.checker_pass(record, long_run, "E2")
+        (self.root / raw["path"]).write_bytes(b"substitution")
+        with self.assertRaisesRegex(ValueError, "stale evidence digest"):
+            run.checker_pass(record, long_run, case)
+
     def test_event_limit_retains_committed_prefix(self):
         archive = force.Archive(self.root)
         _, scenario, _, events = bundle.make_interface(archive)
