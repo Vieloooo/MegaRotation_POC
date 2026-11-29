@@ -2,7 +2,7 @@ use std::{cmp::Ordering, collections::BTreeSet, sync::Arc};
 
 use poc_core::metadata::l2_timestamp_us;
 use poc_types::domain::{DomainError, MAX_FIXTURE_ROWS};
-use sim_espresso::{FinalizedBlock, MAX_BLOCKS, MissingLog, ReadError};
+use sim_espresso::{FinalizedBlock, MissingLog, ReadError};
 
 use crate::{
     ControlRef, GfrError, GfrParameters, Hash32, InputMissing, InputRef, InputStatus, L1Header,
@@ -26,7 +26,8 @@ pub(crate) struct OrderedEvent {
 
 impl<'a> Sources<'a> {
     pub(crate) fn read(reads: &ReplayReads<'a>, state: &ReplayState) -> Result<Self, GfrError> {
-        if reads.espresso.source_id() != state.public.espresso_source
+        if reads.espresso.capacity() != state.capacity
+            || reads.espresso.source_id() != state.public.espresso_source
             || reads.l1.source_id() != state.public.l1_source
         {
             return Err(GfrError::InvalidSource);
@@ -116,7 +117,7 @@ impl<'a> Sources<'a> {
         let key = match (&next, through) {
             (Some((position, _)), _) => position.key_us,
             (None, Some(limit)) => limit.key_us,
-            (None, None) if self.espresso.len() == MAX_BLOCKS => return Ok(None),
+            (None, None) if self.espresso.len() == state.capacity.block_limit() => return Ok(None),
             (None, None) if !self.espresso.is_empty() => {
                 let missing = missing_espresso(reads, state.next_q)?;
                 return if matches!(missing, Missing::EspressoMessages { .. }) {
@@ -181,7 +182,7 @@ impl<'a> Sources<'a> {
             // A same-key later q uses its own complete block.
             let espresso_cut = match input_ref {
                 InputRef::Espresso(q) => {
-                    ensure_index(q, MAX_BLOCKS).map_err(ReplayStatus::Reject)? + 1
+                    ensure_index(q, state.capacity.block_limit()).map_err(ReplayStatus::Reject)? + 1
                 }
                 _ => espresso_cut,
             };
@@ -318,7 +319,7 @@ fn read_espresso<'a>(reads: &ReplayReads<'a>) -> Result<&'a [FinalizedBlock], Gf
     let Some(tip) = reads.espresso.tip() else {
         return Ok(&[]);
     };
-    let q = ensure_index(tip.0, MAX_BLOCKS)?;
+    let q = ensure_index(tip.0, reads.espresso.capacity().block_limit())?;
     let prefix = reads
         .espresso
         .require_prefix_through(tip.0)
@@ -360,7 +361,7 @@ fn validate_controls(
 }
 
 fn missing_espresso(reads: &ReplayReads<'_>, q: u64) -> Result<Missing, ReplayStatus> {
-    ensure_index(q, MAX_BLOCKS).map_err(ReplayStatus::Reject)?;
+    ensure_index(q, reads.espresso.capacity().block_limit()).map_err(ReplayStatus::Reject)?;
     match reads.espresso.read(q) {
         Ok(_) => Err(ReplayStatus::Reject(GfrError::InvalidSource)),
         Err(ReadError::InvalidSource(error)) => {

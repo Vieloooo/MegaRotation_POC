@@ -1,0 +1,143 @@
+{
+  "fixture": "fs03-independent-v1",
+  "seed": null,
+  "sequence_window_blocks": 64,
+  "D01": {
+    "genesis_finalized_cursor_height": 0,
+    "commits": [
+      {"position": "p1", "rows": [[1, "physical"]]},
+      {"position": "p2", "rows": [[2, "padding"], [3, "padding"], [4, "physical"]]},
+      {"position": "p3", "rows": [[5, "physical"]]},
+      {"position": "p4", "rows": [[6, "padding"], [7, "padding"], [8, "physical"]]}
+    ],
+    "service_schedule": ["commit p1", "job 1 finalized at both readers", "commit p2", "commit p3", "job 2 finalized at both readers", "job 3 finalized at both readers", "commit p4", "job 4 finalized at both readers", "job 5 finalized at both readers"],
+    "jobs": [
+      {"gpos": "p1", "prev_height": 0, "heights": [1], "empty_ordinary_from_padding": []},
+      {"gpos": "p3", "prev_height": 1, "heights": [2, 3], "empty_ordinary_from_padding": [2, 3]},
+      {"gpos": "p3", "prev_height": 3, "heights": [4, 5], "empty_ordinary_from_padding": []},
+      {"gpos": "p4", "prev_height": 5, "heights": [6, 7], "empty_ordinary_from_padding": [6, 7]},
+      {"gpos": "p4", "prev_height": 7, "heights": [8], "empty_ordinary_from_padding": []}
+    ],
+    "earlier_input_missing": {"gpos": "p3", "prev_height": 1, "missing_height": 2, "available_heights": [3, 4, 5], "expect": "WAIT"}
+  },
+  "D02": {
+    "transaction_identity": {"raw": "T1", "hash": "H1", "nonce": 7},
+    "inclusion": {"block": 10, "header_timestamp_s": 20, "tick_us": 20000000},
+    "canonical_receipt_order": [
+      {"event": "Force", "position": [10, 0, 0], "rpc_log_index": 0},
+      {"event": "unrelated batch receipt log", "position": [10, 1, 0], "rpc_log_index": 1},
+      {"event": "CursorAdvanced", "position": [10, 1, 1], "rpc_log_index": 2}
+    ],
+    "checkpoint_fields": ["tick_us", "event", "batcher_finalized_height", "certifier_finalized_height"],
+    "checkpoints": [
+      [19750000, "broadcast reply lost after send", 0, 0],
+      [19900000, "original bytes/hash/nonce reconciled", 0, 0],
+      [20000000, "ordinary inclusion observed", 0, 0],
+      [21500000, "canonically finalized, neither role delivered", 0, 0],
+      [21510000, "certifier contiguous finalized input reaches acceptance", 0, 2],
+      [21520000, "batcher contiguous finalized input reaches acceptance", 2, 2]
+    ],
+    "distinct_effective_acceptances": 1,
+    "next_prev_height_after_both_deliveries": 2
+  },
+  "D03": {
+    "l1_time_s": "80 + 2 * block_number",
+    "genesis": {"height": 0, "origin": 10, "timestamp_s": 103},
+    "l2_slot_s": 1,
+    "genesis_epoch_has_derived_output": false,
+    "first_candidate": {"height": 1, "timestamp_s": 104, "ordinary_transfer": [1, 2, 0, 3]},
+    "pre_window": {"through_block": 73, "candidate_included": false, "expected_head": 0},
+    "rows": [
+      {"inclusion_block": 73, "batch_origin": 10, "batch_origin_deadline": 74, "parent_origin_deadline": 74, "h1": "ordinary", "h1_origin": 10},
+      {"inclusion_block": 74, "batch_origin": 10, "batch_origin_deadline": 74, "parent_origin_deadline": 74, "h1": "ordinary", "h1_origin": 10},
+      {"inclusion_block": 75, "batch_origin": 10, "batch_origin_deadline": 74, "parent_origin_deadline": 74, "h1": "fallback already fixed at block 74", "h1_origin": 10},
+      {"inclusion_block": 74, "batch_origin": 11, "batch_origin_deadline": 75, "parent_origin_deadline": 74, "h1": "ordinary", "h1_origin": 11},
+      {"inclusion_block": 75, "batch_origin": 11, "batch_origin_deadline": 75, "parent_origin_deadline": 74, "h1": "fallback already fixed at block 74", "h1_origin": 10}
+    ],
+    "direct_predicate_actual_parent_origin_11": [
+      {"batch_origin": 10, "inclusion_block": 74, "timestamp_gate": "next", "expected": "passes lateness, stale origin substitutes same height"},
+      {"batch_origin": 10, "inclusion_block": 75, "timestamp_gate": "next", "expected": "late, drop candidate without substitution"}
+    ]
+  },
+  "D04": {
+    "reuse_l1_configuration_from": "D03",
+    "acceptance": {"position": [74, 1, 1], "height": 1, "batch_origin": 10, "ordinary_transfer": [1, 2, 0, 3]},
+    "withheld_da": {"verified_l1_through": [74, 75], "next_position": [74, 1, 1], "expected_status": "WAIT", "head": 0, "h1_fallback_count": 0},
+    "resolution": {"deliver_original_object_when_verified_through_by_reader": [75, 76], "recorded_inclusion_block": 74, "h1": "ordinary", "h1_execution_count_per_reader": 1}
+  },
+  "D05": {
+    "service_pauses": [
+      {"unavailable": "batcher", "boundary": "original finalized cursor visible, new work item unexecuted", "expected": "WAIT at cursor 0; start the original first range once available"},
+      {"unavailable": "certifier", "boundary": "DA_READY persisted for first range", "expected": "WAIT at cursor 0; resume same job and DA object, then finalize one range"}
+    ],
+    "reader_gap": {"complete_through": 72, "missing_full_block_or_receipts": 73, "later_headers_known_through": 75, "expected_scanned_through": 72, "expected_d_head": 0, "expected_status": "WAIT"},
+    "resolution_variations": [
+      {"hidden_block_contains_candidate": true, "candidate_inclusion_block": 73, "h1": "ordinary"},
+      {"hidden_block_contains_candidate": false, "through_block_after_recovery": 74, "candidate_in_window": false, "h1": "fallback"}
+    ]
+  },
+  "D06": {
+    "metadata_fields": ["height", "timestamp_us", "origin"],
+    "account_fields": ["id", "nonce", "balance"],
+    "genesis": {
+      "metadata": [0, 104000000, 10],
+      "accounts": [[1, 0, 10]],
+      "state_root": "f00799256df27679935e0a3716fa6da35715cf02e1ef15e0ee8b77595c8d5029",
+      "native_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "physical_anchor_id": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "l1_origin_timestamps_us": [[10, 100000000], [11, 102000000]],
+    "rows": [
+      {
+        "kind": "physical",
+        "metadata": [1, 105000000, 10],
+        "dep_hex": ["0300000000000000010000000006422c40000000000000000a"],
+        "raw_ordinary_hex": ["01010200000000000000000000000000000003"],
+        "kept_hex": ["01010200000000000000000000000000000003"],
+        "post_accounts": [[1, 1, 7], [2, 0, 3]],
+        "pre_root": "f00799256df27679935e0a3716fa6da35715cf02e1ef15e0ee8b77595c8d5029",
+        "post_root": "9d186a3535545c2471dd565d090a386506c1af48b9c81b63ec2e1188108c2b92",
+        "native_parent": "1111111111111111111111111111111111111111111111111111111111111111",
+        "native_hash": "6e7c40e6a31e9e8569fa1165d15d10bcca9606b19405d0c7241a4eb97a3cd688",
+        "physical_parent": "2222222222222222222222222222222222222222222222222222222222222222",
+        "physical_hash": "4c106c74f664afb3329c40dcd9271988c709eb0bb80a07912ee676a2ab2c76b1"
+      },
+      {
+        "kind": "padding",
+        "metadata": [2, 106000000, 10],
+        "dep_hex": ["0300000000000000020000000006516e80000000000000000a", "02010000000000000005"],
+        "raw_ordinary_hex": [],
+        "kept_hex": [],
+        "post_accounts": [[1, 1, 12], [2, 0, 3]],
+        "pre_root": "9d186a3535545c2471dd565d090a386506c1af48b9c81b63ec2e1188108c2b92",
+        "post_root": "f864bdad711b6449909ff0ef0db9092a930b783881a80fa27eb3a4cc08b35d14",
+        "native_parent": "6e7c40e6a31e9e8569fa1165d15d10bcca9606b19405d0c7241a4eb97a3cd688",
+        "native_hash": "561fdada3213de5b89221a074578ad67937c415b2ba40c11867d49a8301c12ce"
+      },
+      {
+        "kind": "physical",
+        "metadata": [3, 107000000, 11],
+        "dep_hex": ["030000000000000003000000000660b0c0000000000000000b", "02020000000000000002"],
+        "raw_ordinary_hex": [
+          "01010200000000000000000000000000000001",
+          "01020300000000000000000000000000000004",
+          "0101020000000000000001000000000000000d",
+          "01010200000000000000010000000000000009",
+          "01020100000000000000010000000000000006"
+        ],
+        "kept_hex": [
+          "01020300000000000000000000000000000004",
+          "01010200000000000000010000000000000009",
+          "01020100000000000000010000000000000006"
+        ],
+        "post_accounts": [[1, 2, 9], [2, 2, 4], [3, 0, 4]],
+        "pre_root": "f864bdad711b6449909ff0ef0db9092a930b783881a80fa27eb3a4cc08b35d14",
+        "post_root": "ca2b232382ca6cce7357602f2f2277b99f1c35b79d6e16784563364580b9d044",
+        "native_parent": "561fdada3213de5b89221a074578ad67937c415b2ba40c11867d49a8301c12ce",
+        "native_hash": "2139870a941c8eff09b4e6b58f6d635c48e5ae8a99c1e74255df1ba60f16638c",
+        "physical_parent": "4c106c74f664afb3329c40dcd9271988c709eb0bb80a07912ee676a2ab2c76b1",
+        "physical_hash": "ab8a040934a91402891c6a64e8102b977f39f3f38ceba2609504c7b3c9861a60"
+      }
+    ]
+  }
+}

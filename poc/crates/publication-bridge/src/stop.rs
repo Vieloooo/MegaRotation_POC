@@ -6,8 +6,8 @@ use poc_types::domain::{
     Canonical, CanonicalObject, Cid, CloseReason, ConfigRef, Descriptor, Hash32, LifecycleBody,
     LifecycleEvent, ProgramConfig, PublicConfig, ReplayKind, ResultKey, regional_cid,
 };
-use poc_viewer_gfr::{GfrParameters, VerificationProfile, decode_position};
-use sim_espresso::{MAX_SOURCE_BYTES, PublicTimeUs, VerifiedPrefix};
+use poc_viewer_gfr::{GfrParameters, VerificationProfile, decode_position, replay_record_limit};
+use sim_espresso::{LogCapacity, MAX_SOURCE_BYTES, PublicTimeUs, VerifiedPrefix};
 
 use crate::{
     BridgeError, BridgeResult, BridgeStateCodec, NativePublicationVerifier, RecordDelivery,
@@ -19,6 +19,34 @@ const HEADER: &[u8] = b"H3SL\0\x01";
 const MAX_RECORDS: usize = 4096;
 const MAX_SCOPES: usize = 4096;
 const MAX_SNAPSHOT: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct StopLimits {
+    records: usize,
+    scopes: usize,
+    bytes: usize,
+    long: bool,
+}
+
+impl StopLimits {
+    fn for_capacity(capacity: LogCapacity) -> Self {
+        if capacity == LogCapacity::LONG {
+            Self { records: replay_record_limit(capacity), scopes: 65_536, bytes: 256 * 1024 * 1024, long: true }
+        } else {
+            Self { records: MAX_RECORDS, scopes: MAX_SCOPES, bytes: MAX_SNAPSHOT, long: false }
+        }
+    }
+
+    fn check(self, resource: &'static str, limit: usize, actual: usize) -> Result<(), BridgeError> {
+        if actual <= limit {
+            Ok(())
+        } else if self.long {
+            Err(BridgeError::RetainedCapacity { resource, limit, actual })
+        } else {
+            Err(BridgeError::Capacity)
+        }
+    }
+}
 
 type Session = (u64, u64);
 
@@ -40,6 +68,7 @@ pub trait DurableCommitPort {
 }
 
 pub struct StopLedger {
+    limits: StopLimits,
     binding: StopLedgerBinding,
     config_ref: ConfigRef,
     encoded_binding: Vec<u8>,
@@ -90,6 +119,10 @@ struct Watermark {
 
 impl StopLedger {
     pub fn new(binding: StopLedgerBinding) -> Result<Self, BridgeError> {
+        Self::with_capacity(binding, LogCapacity::STANDARD)
+    }
+
+    pub fn with_capacity(binding: StopLedgerBinding, capacity: LogCapacity) -> Result<Self, BridgeError> {
         let config_ref = binding
             .config
             .reference()
@@ -101,6 +134,7 @@ impl StopLedger {
             encoded_binding,
             instance: Arc::new(()),
             state: LedgerState::default(),
+            limits: StopLimits::for_capacity(capacity),
         })
     }
 
@@ -110,13 +144,20 @@ impl StopLedger {
         receipt: &[u8],
         owner: &dyn DurableCommitPort,
     ) -> Result<Self, BridgeError> {
-        let mut ledger = Self::new(binding)?;
-        if snapshot.len() > MAX_SNAPSHOT {
+        Self::restore_with_capacity(binding, snapshot, receipt, owner, LogCapacity::STANDARD)
+    }
+
+    pub fn restore_with_capacity(
+        binding: StopLedgerBinding, snapshot: &[u8], receipt: &[u8], owner: &dyn DurableCommitPort,
+        capacity: LogCapacity,
+    ) -> Result<Self, BridgeError> {
+        let mut ledger = Self::with_capacity(binding, capacity)?;
+        if snapshot.len() > ledger.limits.bytes {
             return Err(BridgeError::Capacity);
         }
         let mut input = Reader(snapshot);
         if input.take(HEADER.len())? != HEADER
-            || input.frame(MAX_SNAPSHOT)? != ledger.encoded_binding
+            || input.frame(ledger.limits.bytes)? != ledger.encoded_binding
         {
             return Err(BridgeError::SourceMismatch);
         }
@@ -126,7 +167,7 @@ impl StopLedger {
             revision,
             ..LedgerState::default()
         };
-        for _ in 0..input.count(MAX_RECORDS)? {
+        for _ in 0..input.count(ledger.limits.records)? {
             let position = input.frame(35)?;
             if state
                 .records
@@ -156,7 +197,7 @@ impl StopLedger {
                 },
             );
         }
-        for _ in 0..input.count(MAX_SCOPES)? {
+        for _ in 0..input.count(ledger.limits.scopes)? {
             let key = ResultKey::decode(input.frame(66)?)?;
             if state
                 .deadlines
@@ -189,7 +230,7 @@ impl StopLedger {
             );
         }
         input.finish()?;
-        state.check_scopes()?;
+        state.check_scopes(ledger.limits)?;
         // Each record or watermark is first accepted in a distinct revision.
         if usize::try_from(revision).ok() != Some(state.records.len() + state.deadlines.len()) {
             return Err(BridgeError::InvalidEncoding);
@@ -213,9 +254,7 @@ impl StopLedger {
             }
             return self.plan(self.state.clone());
         }
-        if self.state.records.len() >= MAX_RECORDS {
-            return Err(BridgeError::Capacity);
-        }
+        self.limits.check("StopLedger records", self.limits.records, self.state.records.len() + 1)?;
         let mut candidate = self.state.clone();
         candidate.apply_events(self, &record.position, record.id(), &record.record().events)?;
         candidate.records.insert(
@@ -277,7 +316,7 @@ impl StopLedger {
             .revision
             .checked_add(1)
             .ok_or(BridgeError::Capacity)?;
-        candidate.check_scopes()?;
+        candidate.check_scopes(self.limits)?;
         self.plan(candidate).map(Some)
     }
 
@@ -387,7 +426,7 @@ impl StopLedger {
     }
 
     fn plan(&self, state: LedgerState) -> Result<StopPlan, BridgeError> {
-        let mut out = Writer::new(MAX_SNAPSHOT);
+        let mut out = Writer::with_resource(self.limits.bytes, self.limits.long.then_some("StopLedger snapshot bytes"));
         out.push(HEADER)?;
         out.frame(&self.encoded_binding)?;
         out.push(&state.revision.to_be_bytes())?;
@@ -427,13 +466,9 @@ impl StopPlan {
 }
 
 impl LedgerState {
-    fn check_scopes(&self) -> Result<(), BridgeError> {
-        if self.branches.len() + self.sessions.len() + self.selected.len() + self.deadlines.len()
-            > MAX_SCOPES
-        {
-            return Err(BridgeError::Capacity);
-        }
-        Ok(())
+    fn check_scopes(&self, limits: StopLimits) -> Result<(), BridgeError> {
+        limits.check("StopLedger scopes", limits.scopes,
+            self.branches.len() + self.sessions.len() + self.selected.len() + self.deadlines.len())
     }
 
     fn apply_events(
@@ -502,7 +537,7 @@ impl LedgerState {
                 }
                 _ => return Err(BridgeError::InvalidResult),
             }
-            self.check_scopes()?;
+            self.check_scopes(ledger.limits)?;
         }
         Ok(())
     }

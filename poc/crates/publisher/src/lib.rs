@@ -289,13 +289,21 @@ where
         verifier: V,
         codec: C,
     ) -> Result<Self, PublisherError> {
+        Self::create_with_capacity(dir, binding, verifier, codec, sim_espresso::LogCapacity::STANDARD)
+    }
+
+    pub fn create_with_capacity(
+        dir: impl AsRef<Path>, binding: StoreBinding, verifier: V, codec: C,
+        capacity: sim_espresso::LogCapacity,
+    ) -> Result<Self, PublisherError> {
+        let limit = store::SnapshotLimit::for_capacity(capacity);
         codec::validate_binding(&binding)?;
-        let mut store = store::FileStore::create(dir.as_ref())?;
+        let mut store = store::FileStore::create(dir.as_ref(), limit)?;
         let snapshot = Snapshot {
             generation: 0,
             tasks: BTreeMap::new(),
         };
-        store.commit(&codec::encode_snapshot(&codec, &binding, &snapshot)?)?;
+        store.commit(&codec::encode_snapshot(&codec, &binding, &snapshot, limit)?)?;
         Ok(Self {
             verifier,
             codec,
@@ -312,9 +320,17 @@ where
         verifier: V,
         codec: C,
     ) -> Result<Self, PublisherError> {
+        Self::open_with_capacity(dir, binding, verifier, codec, sim_espresso::LogCapacity::STANDARD)
+    }
+
+    pub fn open_with_capacity(
+        dir: impl AsRef<Path>, binding: StoreBinding, verifier: V, codec: C,
+        capacity: sim_espresso::LogCapacity,
+    ) -> Result<Self, PublisherError> {
+        let limit = store::SnapshotLimit::for_capacity(capacity);
         codec::validate_binding(&binding)?;
-        let (store, bytes) = store::FileStore::open(dir.as_ref())?;
-        let snapshot = codec::decode_snapshot(&codec, &binding, &bytes)?;
+        let (store, bytes) = store::FileStore::open(dir.as_ref(), limit)?;
+        let snapshot = codec::decode_snapshot(&codec, &binding, &bytes, limit)?;
         for task in snapshot.tasks.values() {
             if verifier.key(&task.result).ok().as_ref() != Some(&task.key) {
                 return Err(StoreError::InvalidState("task result key").into());
@@ -693,7 +709,7 @@ where
             .generation
             .checked_add(1)
             .ok_or(StoreError::Capacity)?;
-        let bytes = codec::encode_snapshot(&self.codec, &self.binding, &next)?;
+        let bytes = codec::encode_snapshot(&self.codec, &self.binding, &next, self.store.limit)?;
         self.store.commit(&bytes)?;
         self.snapshot = next;
         Ok(())

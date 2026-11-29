@@ -53,6 +53,7 @@ pub struct GlobalCheckpoint {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GenesisBinding {
+    pub(crate) capacity: crate::LogCapacity,
     pub(crate) config: PublicConfig,
     pub(crate) execution: ExecutionAnchor,
     pub(crate) parameters: GfrParameters,
@@ -74,6 +75,7 @@ pub enum InitInput {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayState {
+    pub(crate) capacity: crate::LogCapacity,
     pub(crate) public: PublicReplayState,
     pub(crate) cuts: SupportingCuts,
     pub(crate) anchors: BTreeMap<Hash32, ExecutionAnchor>,
@@ -91,6 +93,7 @@ impl ReplayState {
             state: self.public.clone(),
             cuts: self.cuts.clone(),
             genesis_binding: GenesisBinding {
+                capacity: self.capacity,
                 config: self.public.config.clone(),
                 execution: self.public.genesis.clone(),
                 parameters: self.public.parameters,

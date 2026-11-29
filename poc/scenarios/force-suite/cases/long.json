@@ -1,0 +1,28 @@
+{
+  "version": "fs01-i-v1",
+  "provenance": "scenario",
+  "case_id": "long",
+  "run_id": "970e619ea88ff5afaffee0d02b5ca0bda02e3824d7f042d3ff41c0672598b41b",
+  "seeds": {
+    "fault": 20261128,
+    "scheduler": 42,
+    "workload": 42
+  },
+  "grace_us": 8000000,
+  "fault_batches": [],
+  "schedule": {
+    "format": "force-long-v1",
+    "file": {
+      "path": "poc/scenarios/force-long-run/seed-20261128.jsonl",
+      "sha256": "952aef95d287132936cba7c02bfbe1cc099f1afe722d43eae6f143a985a4d7c2"
+    }
+  },
+  "end": {
+    "freeze": {
+      "kind": "at_tick",
+      "tick_us": 1800000000
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 1860000000
+  }
+}

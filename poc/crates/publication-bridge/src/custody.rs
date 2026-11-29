@@ -7,7 +7,7 @@ use poc_publisher::{AttemptId, Submission};
 use poc_types::domain::{Canonical, Hash32, ResultKey};
 use poc_viewer_gfr::{PUBLICATION_CODEC, PublicObject, decode_publication, encode_publication};
 use sim_espresso::{
-    FinalizedBlock, LogMessage, MAX_SOURCE_BYTES, encode_finalized, validate_message_list,
+    FinalizedBlock, LogCapacity, LogMessage, MAX_SOURCE_BYTES, encode_finalized, validate_message_list,
 };
 use sim_transport::Id;
 
@@ -18,6 +18,7 @@ use crate::{
 
 const MAX_PENDING: usize = 8;
 const MAX_RETAINED: usize = 1024 * 1024;
+const LONG_MAX_RETAINED: usize = 128 * 1024 * 1024;
 const MAX_MESSAGES: usize = 11;
 const MAX_BODY: usize = 197;
 const MAX_FINAL: usize = 49_199;
@@ -64,6 +65,8 @@ pub enum CustodyOperation {
 }
 
 pub struct AttemptCustody {
+    retained_bytes: usize,
+    long: bool,
     binding: CustodyBinding,
     instance: Arc<()>,
     state: State,
@@ -111,12 +114,19 @@ struct Proposal {
 
 impl AttemptCustody {
     pub fn new(binding: CustodyBinding) -> Result<Self, BridgeError> {
+        Self::with_capacity(binding, LogCapacity::STANDARD)
+    }
+
+    pub fn with_capacity(binding: CustodyBinding, capacity: LogCapacity) -> Result<Self, BridgeError> {
+        let long = capacity == LogCapacity::LONG;
         identity(&binding.source_id, MAX_SOURCE_BYTES)?;
         identity(&binding.owner_reference, 4096)?;
         Ok(Self {
             binding,
             instance: Arc::new(()),
             state: State::default(),
+            long,
+            retained_bytes: if long { LONG_MAX_RETAINED } else { MAX_RETAINED },
         })
     }
 
@@ -293,7 +303,7 @@ impl AttemptCustody {
     }
 
     fn plan(&self, state: State, operation: CustodyOperation) -> Result<CustodyPlan, BridgeError> {
-        let mut out = Writer::new(MAX_RETAINED);
+        let mut out = Writer::with_resource(self.retained_bytes, self.long.then_some("Custody retained bytes"));
         out.push(b"H3CS\0\x01")?;
         out.push(&self.binding.run)?;
         out.push(&self.binding.config)?;
@@ -482,4 +492,71 @@ fn validate_publication(submission: &Submission<ResultKey>) -> Result<(), Bridge
         return Err(BridgeError::InvalidResult);
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod final_capacity_tests {
+    use super::*;
+
+    struct Owner(Hash32);
+    impl DurableCommitPort for Owner {
+        fn verify_commit(&self, hash: Hash32, receipt: &[u8]) -> Result<(), BridgeError> {
+            if hash == self.0 && receipt == hash.as_bytes() {
+                Ok(())
+            } else {
+                Err(BridgeError::SourceMismatch)
+            }
+        }
+    }
+
+    #[test]
+    fn final_capacity_custody_does_not_commit_over_budget_final_witness() {
+        let mut custody = AttemptCustody::with_capacity(
+            CustodyBinding {
+                run: [1; 32],
+                config: [2; 32],
+                source_id: b"source".to_vec(),
+                owner_reference: b"owner".to_vec(),
+            },
+            LogCapacity::LONG,
+        )
+        .unwrap();
+        let mut espresso = sim_espresso::SimEspresso::new(
+            b"source".to_vec(),
+            sim_espresso::TimestampPolicy::Fixed { theta_us: 0 },
+        )
+        .unwrap();
+        espresso
+            .propose(sim_espresso::TickUs(0), false, vec![])
+            .unwrap();
+        let intent = Hash32::new([3; 32]);
+        let proposed = custody.plan_propose(intent, 0, &[]).unwrap();
+        let hash = proposed.candidate_hash();
+        custody
+            .confirm(proposed, hash.as_bytes(), &Owner(hash))
+            .unwrap();
+        let at = sim_espresso::TickUs(1);
+        let row = espresso.preview_finalize(0, at).unwrap();
+        let expected = custody.plan_finalize(&row).unwrap();
+        let limit = expected.candidate_bytes().len();
+        custody.retained_bytes = limit - 1;
+        assert!(matches!(
+            custody.plan_finalize(&row),
+            Err(BridgeError::RetainedCapacity { .. })
+        ));
+        assert!(espresso.finalized(0).is_none());
+        assert!(matches!(
+            custody.plan_propose(intent, 0, &[]).unwrap().operation(),
+            CustodyOperation::AlreadyCommitted
+        ));
+        custody.retained_bytes = limit;
+        let exact = custody.plan_finalize(&row).unwrap();
+        let hash = exact.candidate_hash();
+        assert_eq!(hash, expected.candidate_hash());
+        custody
+            .confirm(exact, hash.as_bytes(), &Owner(hash))
+            .unwrap();
+        assert_eq!(espresso.finalize(0, at).unwrap(), &row);
+    }
 }

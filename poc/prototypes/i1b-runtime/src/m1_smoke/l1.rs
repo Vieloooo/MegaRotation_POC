@@ -1,18 +1,23 @@
 use super::{M1Result, check, problem, profile::PublicInputs};
+use super::force_suite::types::{FileRef, L1Enqueue, L1EnqueueReceipt, L1EnqueueStatus};
+use batch_services::{ServiceConfig, accepted_view::{FinalizedBlock, InboxGateway}, crypto::{InboxSigners, SigningKey, decode_fixed}};
 use poc_types::domain::{
     FinalizedL1Reader, Hash32, InputMissing, InputStatus, L1BlockRef, L1Header, L1Position,
 };
 use poc_viewer_gfr::{ControlRef, L1ControlReader, RegionalPolicy, ResumeControl, ResumeBasis};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     env,
-    fs::File,
+    fs::{self,File},
     io::{BufRead, BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    rc::Rc,
 };
 
 pub(super) const SOURCE: &[u8] = b"M2/healthy-force/anvil-l1/v1";
+const SUITE_SOURCE: &[u8] = b"PoC/Force/Anvil/v1";
 pub(super) const SUBMIT_US: u64 = 11_500_000;
 pub(super) const ACT_US: u64 = 22_000_000;
 pub(super) const L1_SLOT_US: u64 = 2_000_000;
@@ -67,6 +72,10 @@ impl Port {
         serde_json::to_writer(&mut *input, &command)?;
         input.write_all(b"\n")?;
         input.flush()?;
+        self.receive()
+    }
+
+    fn receive(&mut self) -> M1Result<Value> {
         let mut line = String::new();
         check(
             self.output.read_line(&mut line)? != 0,
@@ -84,6 +93,261 @@ impl Port {
     }
 }
 
+/// The Python child supplies deployment material and signatures. All Anvil writes
+/// flow through this one Rust gateway.
+pub(super) struct SuiteL1 {
+    pub gateway: InboxGateway,
+    pub config: l1_adapter::Config,
+    pub signers: InboxSigners,
+    pub signing: Rc<RefCell<Port>>,
+    pub next_nonce: u64,
+    pub included_slot: u64,
+    pub finalized_slot: u64,
+    deployment_verified: bool,
+    batch_reservation: Option<batch_services::transaction::LegacyTerms>,
+    queued: Vec<(L1Enqueue, L1EnqueueReceipt, u64)>,
+    deployment: String,
+    deployment_hash: String,
+    next_id: u64,
+    directory: PathBuf,
+}
+
+pub(super) struct DeliveryKeys {
+    pub service: ServiceConfig,
+    pub submitter: SigningKey,
+    pub certifier: SigningKey,
+    pub da: SigningKey,
+}
+
+impl SuiteL1 {
+    pub fn delivery_keys(&self) -> M1Result<DeliveryKeys> {
+        let submitter = SigningKey::new([1; 32])?;
+        let certifier = SigningKey::new([2; 32])?;
+        let da = SigningKey::new([3; 32])?;
+        check(submitter.address() == decode_fixed(&self.config.submitter, "registered Force submitter")?
+            && certifier.address() == self.signers.certifier && da.address() == self.signers.da,
+            "Force batch keys differ from actual registered L1 identities")?;
+        let service = ServiceConfig { inbox:self.gateway.domain(), submitter:submitter.address(), signers:self.signers,
+            source_fixture:super::force_suite::delivery_source::SOURCE_ID.into() };
+        Ok(DeliveryKeys { service, submitter, certifier, da })
+    }
+
+    pub fn start(root: &Path, inputs: &PublicInputs, expected_finality_us: u64) -> M1Result<Self> {
+        let tool = |name| env::var_os(name).ok_or_else(|| problem(format!("missing {name}")));
+        let python=PathBuf::from(tool("FORCE_SUITE_PYTHON")?);
+        let script=PathBuf::from(tool("FORCE_SUITE_L1_PORT")?);
+        let anvil=PathBuf::from(tool("FORCE_SUITE_ANVIL")?);
+        let contracts=PathBuf::from(tool("FORCE_SUITE_CONTRACTS")?);
+        let contract=contracts.join("CommitteeControlAuthority.sol/CommitteeControlAuthority.json");
+        verify_launch_artifacts(root,[&python,&script,&anvil,&contract])?;
+        let directory = root.join("l1");
+        let mut child = Command::new(python)
+            .arg("-B").arg(script)
+            .arg("--anvil").arg(anvil)
+            .arg("--contracts").arg(contracts)
+            .arg("--output").arg(&directory)
+            .arg("--config-ref").arg(format!("0x{}", poc_types::hex(inputs.config.reference()?.as_bytes())))
+            .arg("--genesis-origin").arg(inputs.genesis.anchor.block.origin.to_string())
+            .stdin(Stdio::piped()).stdout(Stdio::piped())
+            .stderr(File::create(root.join("l1-port.stderr"))?).spawn()?;
+        let input = child.stdin.take();
+        let output = BufReader::new(child.stdout.take().ok_or_else(|| problem("missing Force L1 child stdout"))?);
+        let mut port = Port { child, input, output };
+        let bootstrap = port.receive()?;
+        let config: l1_adapter::Config = serde_json::from_value(bootstrap["config"].clone())?;
+        check(config.chain_id == inputs.config.chain_id && config.slot_seconds * 1_000_000 == inputs.config.l1_block_us
+            && config.genesis_timestamp_seconds * 1_000_000 == inputs.config.l1_genesis_timestamp_us
+            && config.finality_delay_us == expected_finality_us
+            && config.genesis_origin == inputs.genesis.anchor.block.origin
+            && config.config_ref == format!("0x{}", poc_types::hex(inputs.config.reference()?.as_bytes())),
+            "Force Anvil bootstrap differs from the bound public inputs")?;
+        let signers = InboxSigners {
+            da: decode_fixed(&string(&bootstrap, "da")?, "Force DA address")?,
+            certifier: decode_fixed(&string(&bootstrap, "certifier")?, "Force certifier address")?,
+        };
+        let gateway = InboxGateway::connect(string(&bootstrap, "endpoint")?.parse()?, config.clone(), signers)?;
+        let mut host = Self { gateway, config, signers, signing: Rc::new(RefCell::new(port)),
+            deployment: string(&bootstrap,"deployment_raw")?, deployment_hash: string(&bootstrap,"deployment_hash")?,
+            next_id: 1, directory, next_nonce:0, included_slot:0, finalized_slot:0,
+            deployment_verified:false, batch_reservation:None, queued:Vec::new() };
+        host.record_rpc(0)?;
+        Ok(host)
+    }
+
+    pub fn finish(self) -> M1Result<()> {
+        Rc::try_unwrap(self.signing).map_err(|_| problem("Force signer still holds the L1 port"))?.into_inner().finish()
+    }
+
+    pub fn apply(&mut self, action: l1_adapter::Action) -> M1Result<l1_adapter::Reply> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let command = l1_adapter::Command { id, action };
+        let reply = self.gateway.apply(command.clone());
+        self.record(&command, &reply)?;
+        self.included_slot=reply.included_height;
+        self.finalized_slot=reply.finalized_height;
+        Ok(reply)
+    }
+
+    pub fn deploy(&mut self, slot: u64) -> M1Result<()> {
+        check(!self.deployment_verified && self.next_nonce == 0 && slot == self.config.genesis_origin
+            && self.included_slot + 1 == slot, "Force deployment is outside its first eligible slot")?;
+        let reply = self.apply(l1_adapter::Action::Submit { raw: self.deployment.clone() })?;
+        check(ready(&reply)?["submitted_tx_hash"] == self.deployment_hash, "delivered a different deployment transaction")
+    }
+
+    pub fn verify_deployment(&mut self, block: &Value) -> M1Result<()> {
+        let receipt = block["receipts"].as_array().into_iter().flatten()
+            .find(|row| row["transactionHash"] == self.deployment_hash)
+            .ok_or_else(|| problem("Force Authority deployment receipt missing"))?;
+        let cursor = block["events"].as_array().into_iter().flatten().any(|row| {
+            row["event"] == "cursor_initialized" && row["position"]["tx_hash"] == self.deployment_hash
+                && row["cursor"]["height"] == self.config.genesis_height && row["cursor"]["origin"] == self.config.genesis_origin
+        });
+        let inbox_log = receipt["logs"].as_array().into_iter().flatten().any(|log| log["address"] == self.config.inbox);
+        check(block["number"] == self.config.genesis_origin && receipt["status"] == "0x1"
+            && receipt["contractAddress"] == self.config.authority && cursor && inbox_log,
+            format!("Force Authority deployment failed or did not initialize its Inbox at slot {}: {receipt}", self.config.genesis_origin))?;
+        self.deployment_verified = true;
+        self.next_nonce = 1;
+        Ok(())
+    }
+
+    pub fn deliver(&mut self, reader: &str, height: u64) -> M1Result<FinalizedBlock> {
+        self.deliver_with_commands(reader, height)
+            .map(|(block, _)| block)
+    }
+
+    pub fn deliver_with_commands(
+        &mut self,
+        reader: &str,
+        height: u64,
+    ) -> M1Result<(FinalizedBlock, [u64; 2])> {
+        let reply = self.apply(l1_adapter::Action::Deliver {
+            reader: reader.into(),
+            through_height: height,
+            from_height: None,
+        })?;
+        ready(&reply)?;
+        let delivery_id = reply.id;
+        let id = self.next_id;
+        self.next_id += 1;
+        let command = l1_adapter::Command {
+            id,
+            action: l1_adapter::Action::Read {
+                reader: reader.into(),
+                query: l1_adapter::Query::Block { height },
+            },
+        };
+        let (reply, block) = self.gateway.read_finalized_block(id, reader, height);
+        self.record(&command, &reply)?;
+        Ok((block?, [delivery_id, id]))
+    }
+
+    pub fn cursor(&mut self, reader: &str, height: u64) -> M1Result<Result<batch_services::accepted_view::CurrentCursor, batch_services::accepted_view::ReadError>> {
+        if !self.deployment_verified {
+            return Ok(Err(batch_services::accepted_view::ReadError::Wait("Force Inbox deployment not ready".into())));
+        }
+        let (records, result) = self.gateway.read_current_cursor(&mut self.next_id, reader, height);
+        for (command, reply) in records { self.record(&command,&reply)?; }
+        Ok(result)
+    }
+
+    pub fn enqueue(&mut self, archive_root: &Path, tick: u64, action: L1Enqueue, hide_reply: bool) -> M1Result<L1EnqueueReceipt> {
+        check(self.deployment_verified, "Force Authority deployment not ready")?;
+        if let Some((previous, receipt, _)) = self.queued.iter().find(|(row,_,_)|row.action_id == action.action_id || row.tx_hash == action.tx_hash) {
+            check(previous.lane == action.lane && previous.raw_tx_ref.sha256 == action.raw_tx_ref.sha256 && previous.nonce == action.nonce
+                && previous.tx_hash == action.tx_hash, "conflicting original Force transaction")?;
+            return Ok(receipt.clone());
+        }
+        check(action.release_seq > 0 && action.nonce == self.next_nonce, "invalid Force transaction release or nonce")?;
+        check(self.lane_available(action.lane), "Force lane or its next caller nonce is reserved")?;
+        check(self.queued.last().is_none_or(|(prior,_,_)|prior.release_seq <= action.release_seq), "unordered Force Ack release")?;
+        let slot = self.included_slot + 1;
+        check(!self.queued.iter().any(|(old,_,offered)|*offered == slot && old.lane == action.lane), "Force per-slot lane capacity exhausted")?;
+        let raw = super::force_suite::config::reference_bytes(archive_root, &action.raw_tx_ref)?;
+        check(batch_services::frame::commitment(&raw) == action.tx_hash, "Force raw transaction hash mismatch")?;
+        let sequence=self.queued.len() as u64 + 1;
+        let queued_path = self.directory.join(format!("queue-{sequence:08}.json"));
+        super::worker::durable_file(&queued_path,&serde_json::to_vec(&json!({"queue_seq":sequence,"slot":slot,"action":action}))?)?;
+        ready(&self.apply(l1_adapter::Action::Tick { reference_us:tick })?)?;
+        let reply = self.apply(l1_adapter::Action::Submit { raw:batch_services::crypto::hex(&raw) })?;
+        let status = match &reply.outcome {
+            l1_adapter::Outcome::Ready { result } => {
+                check(result["submitted_tx_hash"] == batch_services::crypto::hex(action.tx_hash.as_bytes()), "Anvil queued a different transaction")?;
+                if hide_reply { L1EnqueueStatus::Unknown } else { L1EnqueueStatus::Queued }
+            }
+            l1_adapter::Outcome::Wait { .. } => L1EnqueueStatus::Unknown,
+            _ => return Err(problem(format!("Force Submit {reply:?}"))),
+        };
+        let receipt = L1EnqueueReceipt { queue_seq:sequence, tx_hash:action.tx_hash, status };
+        super::worker::durable_file(&self.directory.join(format!("queue-{sequence:08}-reply.json")),&serde_json::to_vec(&receipt)?)?;
+        self.queued.push((action,receipt.clone(),slot));
+        self.next_nonce += 1;
+        Ok(receipt)
+    }
+
+    pub fn lane_available(&self, lane: super::force_suite::types::L1Lane) -> bool {
+        self.deployment_verified
+            && !(lane == super::force_suite::types::L1Lane::Governance
+                && self.batch_reservation.is_some_and(|terms|terms.nonce == self.next_nonce))
+            && !self.queued.iter().any(|(action,_,slot)|*slot == self.included_slot + 1 && action.lane == lane)
+    }
+
+    pub fn batch_reservation(&mut self, terms: Option<batch_services::transaction::LegacyTerms>) -> M1Result<()> {
+        check(terms.is_none_or(|terms|terms.nonce <= self.next_nonce), "Force batch reserved a future caller nonce")?;
+        if let (Some(previous),Some(current))=(self.batch_reservation,terms) {
+            check(previous==current || previous.nonce < self.next_nonce,"Force batch changed its durable reserved terms")?;
+        }
+        self.batch_reservation=terms;
+        Ok(())
+    }
+
+    pub fn was_queued(&self, hash:Hash32) -> bool {
+        self.queued.iter().any(|(action,_,_)|action.tx_hash == hash)
+    }
+
+    fn record(&mut self, command: &l1_adapter::Command, reply: &l1_adapter::Reply) -> M1Result<()> {
+        super::worker::durable_file(&self.directory.join(format!("{:08}-command.json", command.id)),
+            &serde_json::to_vec(&json!({"command":command,"reply":reply}))?)?;
+        self.record_rpc(command.id)
+    }
+
+    fn record_rpc(&mut self, id: u64) -> M1Result<()> {
+        let raw = self.gateway.drain_rpc_evidence();
+        super::worker::durable_file(&self.directory.join(format!("{id:08}-rpc.json")), &serde_json::to_vec(&raw)?)?;
+        Ok(())
+    }
+}
+
+pub(super) fn ready(reply: &l1_adapter::Reply) -> M1Result<&Value> {
+    match &reply.outcome {
+        l1_adapter::Outcome::Ready { result } => Ok(result),
+        result => Err(problem(format!("Force L1 command {}: {result:?}", reply.id))),
+    }
+}
+
+fn string(value: &Value, name: &str) -> M1Result<String> {
+    value[name].as_str().map(ToOwned::to_owned).ok_or_else(|| problem(format!("missing Force L1 {name}")))
+}
+
+fn verify_launch_artifacts(root: &Path, required: [&PathBuf; 4]) -> M1Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Artifact { path: PathBuf, reference: FileRef }
+    let archive=root.parent().ok_or_else(||problem("Force attempt root missing"))?;
+    let invocation:Value=serde_json::from_slice(&fs::read(archive.join("inputs/runtime-invocation.json"))?)?;
+    let artifacts:Vec<Artifact>=serde_json::from_value(invocation["tools"].clone())?;
+    for path in required {
+        let canonical=path.canonicalize()?;
+        check(artifacts.iter().any(|artifact|artifact.path==canonical),format!("unbound Force program or artifact {}",path.display()))?;
+    }
+    for artifact in artifacts {
+        let expected=super::force_suite::config::reference_bytes(archive,&artifact.reference)?;
+        check(fs::read(&artifact.path)?==expected,format!("Force execution dependency changed: {}",artifact.path.display()))?;
+    }
+    Ok(())
+}
+
 impl Drop for Port {
     fn drop(&mut self) {
         drop(self.input.take());
@@ -98,6 +362,7 @@ pub(super) struct Reader {
     controls: Vec<Vec<ControlRef>>,
     regional: bool,
     resumable: bool,
+    suite: bool,
     cuts: std::collections::BTreeMap<L1Position, (ResumeBasis, Vec<u8>)>,
 }
 
@@ -112,6 +377,10 @@ impl Reader {
 
     pub fn resumable() -> Self {
         Self { regional: true,resumable:true, ..Self::default() }
+    }
+
+    pub fn suite() -> Self {
+        Self { regional: true, suite: true, ..Self::default() }
     }
 
     pub fn cut_bytes(&self, at:L1Position) -> Option<&[u8]> {
@@ -177,6 +446,7 @@ impl Reader {
                     }
                 }
                 Some("cursor_advanced" | "cursor_set") if self.resumable => {},
+                Some("cursor_advanced") if self.suite => {},
                 Some("resume") if self.resumable => {
                     let position=&event["position"];
                     let at=L1Position {block:field(position,"block")?,tx:field(position,"tx")?,log:field(position,"log")?};
@@ -240,7 +510,7 @@ impl FinalizedL1Reader for Reader {
 
 impl L1ControlReader for Reader {
     fn source_id(&self) -> &[u8] {
-        SOURCE
+        if self.suite { SUITE_SOURCE } else { SOURCE }
     }
 
     fn resume_cut(&self, position:L1Position)->InputStatus<ResumeBasis> {

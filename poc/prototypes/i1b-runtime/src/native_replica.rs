@@ -1,8 +1,8 @@
 use crate::{
     ControlledDriver, Error, Event, Id, Result,
     driver::ArchiveAuthority,
-    native_application::{App, AppAudit, Archive, Block},
-    native_config::{Launch, NativeScheme, RecoveryLaunch, Resolved},
+    native_application::{App, AppAudit, Archive, Block, ProposalReceiptKey},
+    native_config::{CAPACITY, Launch, NativeScheme, RecoveryLaunch, Resolved},
     native_elector::MemberElector,
     native_network::{self, Ingress, NativeRx, Network, NetworkAudit, PacketFactory},
     native_recovery::{
@@ -41,6 +41,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 use serde::Serialize;
 use std::{
+    collections::VecDeque,
     fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -77,6 +78,7 @@ pub(crate) struct Replica {
     keys: [PublicKey; 5],
     receive: Option<[NativeRx; 3]>,
     ingress: [Ingress; 3],
+    pre_enter: VecDeque<Envelope>,
     network: Arc<Mutex<Option<Network>>>,
     archive: Arc<Mutex<Archive>>,
     factory: PacketFactory,
@@ -84,12 +86,49 @@ pub(crate) struct Replica {
     audit: Arc<Mutex<Vec<NetworkAudit>>>,
     sign: Arc<Mutex<Vec<SignAudit>>>,
     prepared_ack: bool,
+    force_suite: bool,
+    force_suite_clock_known: bool,
+    force_suite_terminal: bool,
 }
 #[derive(Serialize)]
 struct ApplicationEvents {
     work: Vec<AppAudit>,
     network: Vec<NetworkAudit>,
     signing: Vec<SignAudit>,
+}
+
+pub(crate) fn normal_leader_proposal(
+    config: &Resolved,
+    envelope: &Envelope,
+) -> Result<Option<ProposalReceiptKey>> {
+    let Ok(native_network::RawVote::Notarize(vote)) =
+        native_network::decode_vote(&envelope.payload_bytes)
+    else {
+        return Ok(None);
+    };
+    let view = vote.proposal.round.view().get();
+    let epoch = vote.proposal.round.epoch().get();
+    let parent_view = vote.proposal.parent.get();
+    let claimed = envelope.src_member_id;
+    if !(1..=crate::m1_smoke::profile::VIEW_MAX).contains(&view)
+        || parent_view >= view
+        || epoch != config.base.epoch
+        || u64::from(claimed) != (view - 1) % 5
+        || vote.attestation.signer.get() != config.members[claimed as usize].signer_index
+        || !vote.verify(
+            &mut ChaCha20Rng::from_seed(config.namespace),
+            &config.verifier()?,
+            &Sequential,
+        )
+    {
+        return Ok(None);
+    }
+    Ok(Some(ProposalReceiptKey {
+        epoch,
+        view,
+        parent_view,
+        digest: vote.proposal.payload.0,
+    }))
 }
 
 impl Replica {
@@ -103,6 +142,7 @@ impl Replica {
             keys,
             receive: Some(receive),
             ingress,
+            pre_enter: VecDeque::new(),
             network: Arc::default(),
             archive: Arc::new(Mutex::new(Archive::new(config.clone()))),
             factory: PacketFactory::new(config.clone(), node),
@@ -111,10 +151,23 @@ impl Replica {
             audit: Arc::default(),
             sign: Arc::default(),
             prepared_ack: false,
+            force_suite: false,
+            force_suite_clock_known: false,
+            force_suite_terminal: false,
         })
     }
     pub(crate) fn prepare_normal(&mut self, material: crate::m1_smoke::profile::ReadyMaterial) {
         self.archive.lock().unwrap().prepare_normal(material);
+    }
+    pub(crate) fn prepare_force_suite(&mut self, material: crate::m1_smoke::profile::ReadyMaterial) {
+        self.force_suite = true;
+        self.prepare_normal(material);
+    }
+    pub(crate) fn force_suite_clock_known(&self) -> bool {
+        self.force_suite_clock_known
+    }
+    pub(crate) fn force_suite_can_start(&self) -> bool {
+        self.prepared_ack && self.receive.is_some()
     }
     fn start(&mut self, driver: &mut ControlledDriver) -> Result<()> {
         self.start_engine(driver, None)
@@ -133,6 +186,9 @@ impl Replica {
         let audit = self.audit.clone();
         let archive = self.archive.clone();
         let network_slot = self.network.clone();
+        let ingress = self.ingress.clone();
+        let keys = self.keys.clone();
+        let pre_enter = std::mem::take(&mut self.pre_enter);
         let [vote, certificate, resolver] = self
             .receive
             .take()
@@ -142,6 +198,28 @@ impl Replica {
             let network = Network::new(factory, context.authority("native-network"), output, audit)
                 .expect("native network fixture");
             *network_slot.lock().unwrap() = Some(network.clone());
+            for envelope in pre_enter {
+                let mut archive = archive.lock().unwrap();
+                let outcome = if archive.normal_ingress_time().is_none()
+                    || network.blocked_member(envelope.src_member_id)
+                {
+                    "discarded_before_native_release"
+                } else if native_network::submit_input(
+                    Channel::Vote,
+                    &envelope,
+                    &ingress,
+                    &keys,
+                    None,
+                ) {
+                    "released_after_start"
+                } else {
+                    "receiver_capacity_or_closed"
+                };
+                archive.events.push(AppAudit::ProposalTransport {
+                    message_id: envelope.message_id,
+                    outcome,
+                });
+            }
             let scheme = GuardedScheme::new(
                 native,
                 context.authority("native-signer"),
@@ -263,31 +341,79 @@ impl Replica {
             attempt: envelope.attempt,
             message_id: envelope.message_id.clone(),
         });
-        if channel == Channel::Body {
-            return self.deliver_body(authority, envelope);
-        }
-        if self.config.m1_region.is_some()
-            && channel == Channel::Vote
-            && let Ok(native_network::RawVote::Notarize(vote)) =
-                native_network::decode_vote(&envelope.payload_bytes)
+        let normal = self.config.m1_region.is_some() && recovery.is_none();
+        if normal
+            && self
+                .network
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|network| network.blocked_member(envelope.src_member_id))
         {
-            let view = vote.proposal.round.view().get();
-            let claimed = envelope.src_member_id;
-            if (1..=crate::m1_smoke::profile::VIEW_MAX).contains(&view)
-                && vote.proposal.round.epoch().get() == self.config.base.epoch
-                && u64::from(claimed) == (view - 1) % 5
-                && vote.attestation.signer.get()
-                    == self.config.members[claimed as usize].signer_index
-                && vote.verify(
-                    &mut ChaCha20Rng::from_seed(self.config.namespace),
-                    &self.config.verifier()?,
-                    &Sequential,
-                )
-            {
+            self.archive
+                .lock()
+                .unwrap()
+                .events
+                .push(AppAudit::RejectedInput {
+                    reason: "blocked_native_source",
+                });
+            return Ok(false);
+        }
+        if channel == Channel::Body {
+            return self.deliver_body(authority, envelope, normal);
+        }
+        if normal && channel == Channel::Vote {
+            // Authentication is synchronous at the original ingress grant.
+            // Nothing earlier is left awaiting authentication at Verify.
+            if let Some(key) = normal_leader_proposal(&self.config, &envelope)? {
+                let mut archive = self.archive.lock().unwrap();
+                let Some(local) = archive.normal_ingress_time() else {
+                    archive.events.push(AppAudit::RejectedInput {
+                        reason: "proposal_clock_or_session_unsafe",
+                    });
+                    return Ok(false);
+                };
+                let (outcome, admitted) = if archive.has_proposal_header(key) {
+                    ("duplicate_header", true)
+                } else if self.receive.is_some() {
+                    if self.pre_enter.len() == CAPACITY {
+                        ("pre_enter_capacity", false)
+                    } else {
+                        self.pre_enter.push_back(envelope.clone());
+                        ("held_before_start", true)
+                    }
+                } else if self.network.lock().unwrap().is_some()
+                    && archive.active
+                    && native_network::submit_input(
+                        channel,
+                        &envelope,
+                        &self.ingress,
+                        &self.keys,
+                        None,
+                    )
+                {
+                    ("admitted_running", true)
+                } else {
+                    ("receiver_capacity_or_closed", false)
+                };
+                if admitted {
+                    archive.note_proposal_header(key, local);
+                }
+                archive.events.push(AppAudit::ProposalTransport {
+                    message_id: envelope.message_id,
+                    outcome,
+                });
+                return Ok(admitted);
+            }
+            if self.receive.is_some() {
                 self.archive
                     .lock()
                     .unwrap()
-                    .note_proposal(view, vote.proposal.payload.0);
+                    .events
+                    .push(AppAudit::RejectedInput {
+                        reason: "not_admissible_before_start",
+                    });
+                return Ok(false);
             }
         }
         if channel == Channel::Certificate {
@@ -333,7 +459,12 @@ impl Replica {
         }
         Ok(true)
     }
-    fn deliver_body(&self, authority: &ArchiveAuthority, envelope: Envelope) -> Result<bool> {
+    fn deliver_body(
+        &self,
+        authority: &ArchiveAuthority,
+        envelope: Envelope,
+        normal: bool,
+    ) -> Result<bool> {
         let decoded = match BodyPacket::decode(envelope.payload_bytes.as_slice()) {
             Ok(value) => value.kind,
             _ => None,
@@ -350,7 +481,7 @@ impl Replica {
                         if meta
                             .is_none_or(|p| p.content_id == block.digest && p.request_id == 0) =>
                     {
-                        self.archive.lock().unwrap().accept_block(&block.bytes)?;
+                        self.accept_body(&block, normal)?;
                         true
                     }
                     _ => false,
@@ -369,7 +500,7 @@ impl Replica {
                             .unwrap()
                             .matches_body_request(&block.digest, reply.request_id) =>
                     {
-                        self.archive.lock().unwrap().accept_block(&block.bytes)?;
+                        self.accept_body(&block, normal)?;
                         true
                     }
                     _ => false,
@@ -416,6 +547,14 @@ impl Replica {
                 .push(AppAudit::InvalidBody);
         }
         Ok(valid)
+    }
+    fn accept_body(&self, block: &Block, normal: bool) -> Result<()> {
+        let mut archive = self.archive.lock().unwrap();
+        if normal && let Some(local) = archive.normal_ingress_time() {
+            archive.note_proposal_body(block.digest, local);
+        }
+        archive.accept_block(&block.bytes)?;
+        Ok(())
     }
     fn stage_stress(&self, tick: u64) -> Result<()> {
         if self.node != 0 || self.config.base.stress_tick != Some(tick) {
@@ -470,6 +609,15 @@ impl Replica {
             .and_then(|input| input.kind.clone())
             .ok_or(Error("empty native grant"))?;
         let cid = self.config.cid;
+        let mut retirement = None;
+        if self.force_suite && !self.force_suite_terminal {
+            retirement = match driver.recovery_local_at(grant.tick_us) {
+                None if self.force_suite_clock_known => Some("ClockUnsafe"),
+                Some(local) if local >= self.config.base.stop => Some("LocalStop"),
+                _ if matches!(&kind, input::Kind::Close(close) if close.cid == cid) => Some("Close"),
+                _ => None,
+            };
+        }
         let (input, action) = match kind {
             input::Kind::RequestSample(_) => (crate::Input::RequestSample, None),
             input::Kind::Sample(sample) => {
@@ -514,13 +662,41 @@ impl Replica {
                     let authority = driver.archive_authority(cid);
                     if self.config.m1_region.is_some() {
                         let local = driver.native_manager_time(cid).ok();
-                        self.archive.lock().unwrap().normal_clock(local)?;
+                        if self.force_suite {
+                            self.force_suite_clock_known |= local.is_some();
+                            if !self.force_suite_terminal
+                                && retirement.is_none()
+                                && local.is_some_and(|local| local >= self.config.base.stop)
+                            {
+                                retirement = Some("LocalStop");
+                            }
+                            if self.force_suite_terminal || retirement.is_some() {
+                                self.pre_enter.clear();
+                                self.archive.lock().unwrap().close();
+                                return Ok(());
+                            }
+                        }
+                        let mut archive = self.archive.lock().unwrap();
+                        if self.receive.is_some()
+                            && local.is_none_or(|time| time >= self.config.base.stop)
+                        {
+                            for envelope in self.pre_enter.drain(..) {
+                                archive.events.push(AppAudit::ProposalTransport {
+                                    message_id: envelope.message_id,
+                                    outcome: "pre_enter_clock_or_stop",
+                                });
+                            }
+                            archive.discard_unstarted_proposals();
+                        }
+                        archive.normal_clock(local)?;
                     }
                     match action {
                         Some(input::Kind::Start(start)) => {
                             if start != self.config.start()
                                 || !driver.native_clock_ready()
                                 || (self.config.m1_region.is_some() && !self.prepared_ack)
+                                || (self.config.m1_region.is_some()
+                                    && self.archive.lock().unwrap().normal_closed())
                             {
                                 return Err(Error(
                                     "native start before calibrated readiness or wrong fixture",
@@ -572,7 +748,10 @@ impl Replica {
                         Some(input::Kind::WorkCompleted(work)) => {
                             self.archive.lock().unwrap().complete(&work)?
                         }
-                        Some(input::Kind::Close(_)) => self.archive.lock().unwrap().close(),
+                        Some(input::Kind::Close(_)) => {
+                            self.pre_enter.clear();
+                            self.archive.lock().unwrap().close();
+                        }
                         Some(input::Kind::DriveReady(_)) => {
                             if let Some((fence, writer, receipt)) =
                                 recovery.as_ref().and_then(|r| r.release)
@@ -613,6 +792,7 @@ impl Replica {
                 })),
             });
         }
+        let mut retirement_recorded = false;
         for event in &step.events {
             let kind = match event {
                 Event::SampleRequested { request } => {
@@ -626,6 +806,7 @@ impl Replica {
                 }
                 Event::Retired { cid, reason } => {
                     self.archive.lock().unwrap().close();
+                    retirement_recorded = *cid == self.config.cid;
                     Some(effect::Kind::Lifecycle(Lifecycle {
                         cid: cid.to_vec(),
                         event: "terminated".into(),
@@ -640,6 +821,18 @@ impl Replica {
             };
             if let Some(kind) = kind {
                 effects.push(Effect { kind: Some(kind) });
+            }
+        }
+        if self.force_suite {
+            self.force_suite_terminal |= retirement.is_some() || retirement_recorded;
+            if let Some(reason) = retirement.filter(|_| !retirement_recorded) {
+                effects.push(Effect {
+                    kind: Some(effect::Kind::Lifecycle(Lifecycle {
+                        cid: cid.to_vec(),
+                        event: "terminated".into(),
+                        reason: reason.into(),
+                    })),
+                });
             }
         }
         let mut archive = self.archive.lock().unwrap();
@@ -1276,10 +1469,306 @@ pub fn run_worker(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::m1_smoke::profile::{
+        ReadyMaterial, SECOND, fixture_key, g4_test_support::late_material,
+    };
     use crate::native_config::{START, WORK_US};
-    use std::fs;
+    use poc_types::domain::Pid;
+    use std::{collections::BTreeMap, fs};
+
+    pub(crate) struct G5Peer {
+        replica: Replica,
+        journal: StepJournal,
+        sequence: u64,
+    }
+
+    impl G5Peer {
+        pub(crate) fn open(
+            root: &Path,
+            config: Arc<Resolved>,
+            node: u32,
+            material: ReadyMaterial,
+        ) -> Self {
+            let pid = Pid::new(config.public_pid(node) as u8).unwrap();
+            let native = config.signer(node, fixture_key(pid)).unwrap();
+            let journal = StepJournal::create(root, &config, config.public_pid(node)).unwrap();
+            let mut replica = Replica::new(config, node, native).unwrap();
+            replica.prepare_normal(material);
+            Self {
+                replica,
+                journal,
+                sequence: 0,
+            }
+        }
+
+        pub(crate) async fn step(
+            &mut self,
+            driver: &mut ControlledDriver,
+            tick_us: u64,
+            kind: input::Kind,
+        ) -> Result<(proto::Grant, Ack)> {
+            self.sequence += 1;
+            let config = &self.replica.config;
+            let mut grant = proto::Grant {
+                binding: Some(config.binding(self.replica.node)),
+                logical_step_id: self.sequence,
+                event_id: self.sequence,
+                tick_us,
+                causal_wave: 0,
+                tie_rank: wire::tie_hash(config.base.seed, self.sequence).to_vec(),
+                input: Some(proto::Input { kind: Some(kind) }),
+                grant_hash: vec![],
+            };
+            grant.grant_hash = wire::grant_hash(&grant).to_vec();
+            let ack = self.replica.step(driver, &grant).await?;
+            Ok((grant.clone(), self.journal.commit(grant, ack)?))
+        }
+
+        pub(crate) async fn calibrate(
+            &mut self,
+            driver: &mut ControlledDriver,
+            tick: u64,
+            sequence: u64,
+        ) -> Result<Ack> {
+            let (_, ack) = self
+                .step(driver, tick, input::Kind::RequestSample(Empty {}))
+                .await?;
+            let request_id = ack
+                .effects
+                .iter()
+                .find_map(|effect| match &effect.kind {
+                    Some(effect::Kind::ClockRequest(request)) => Some(request.request_id),
+                    _ => None,
+                })
+                .expect("requested a calibration sample");
+            let profile = self.replica.config.profile(self.replica.node);
+            let lease = self.replica.config.base.lease;
+            self.step(
+                driver,
+                tick + 250,
+                input::Kind::Sample(ClockSample {
+                    run_id: profile.run_id.to_vec(),
+                    worker_id: profile.node,
+                    incarnation: profile.incarnation,
+                    clock_domain: profile.clock_domain().to_vec(),
+                    rate_profile: crate::Profile::rate_profile().to_vec(),
+                    request_id,
+                    sequence,
+                    as_of_tick_us: tick,
+                    node_time_at_as_of_us: tick as i64 + profile.epsilon_us,
+                    uncertainty_us: 1000,
+                    lease_end_tick_us: tick + lease,
+                }),
+            )
+            .await
+            .map(|(_, ack)| ack)
+        }
+
+        pub(crate) async fn start(
+            &mut self,
+            driver: &mut ControlledDriver,
+            tick: u64,
+        ) -> Result<Ack> {
+            let start = self.replica.config.start();
+            self.step(driver, tick, input::Kind::Start(start))
+                .await
+                .map(|(_, ack)| ack)
+        }
+    }
+
+    fn g5_work(ack: &Ack, kind: WorkKind) -> Option<Work> {
+        ack.effects.iter().find_map(|effect| match &effect.kind {
+            Some(effect::Kind::Work(work)) if work.kind == kind as i32 => Some(work.clone()),
+            _ => None,
+        })
+    }
+
+    fn g5_notarize_count(ack: &Ack) -> usize {
+        ack.effects
+            .iter()
+            .filter(|effect| {
+                matches!(&effect.kind,
+                    Some(effect::Kind::Sign(sign)) if sign.kind == SignKind::Notarize as i32
+                        && sign.action == SignAction::Created as i32
+                )
+            })
+            .count()
+    }
+
+    pub(crate) fn leader_ack(
+        root: &Path,
+        config: Arc<Resolved>,
+        material: ReadyMaterial,
+        tick: u64,
+    ) -> Ack {
+        let mut leader = G5Peer::open(root, config.clone(), 0, material);
+        ControlledDriver::run_async(
+            commonware_runtime::tokio::Config::default()
+                .with_storage_directory(root.join("native")),
+            config.profile(0),
+            async |driver| {
+                driver.configure_witness(config.witness(0)?, &root.join("witness"))?;
+                driver.enable_native_clock_audit();
+                leader.calibrate(driver, tick, 1).await?;
+                leader
+                    .step(driver, tick + 1_000, input::Kind::DriveReady(Empty {}))
+                    .await?;
+                let start = leader.start(driver, tick + 3_000).await?;
+                let work = g5_work(&start, WorkKind::Propose).expect("actual leader Build");
+                let due = tick + 3_000 + work.duration_us;
+                let (_, ack) = leader
+                    .step(driver, due, input::Kind::WorkCompleted(work))
+                    .await?;
+                assert_eq!(g5_notarize_count(&ack), 1);
+                Ok(ack)
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn g5_native_staggered_pair_uses_original_ingress_and_signs_once() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(g5_native_staggered_pair)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn g5_native_staggered_pair() {
+        let (_, config, material) = late_material();
+        let config = Arc::new(config);
+        let root = (0..u64::MAX)
+            .map(|i| {
+                std::env::temp_dir().join(format!("g5-normal-ingress-{}-{i}", std::process::id()))
+            })
+            .find(|path| fs::create_dir(path).is_ok())
+            .unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let leader_root = root.join("leader");
+        fs::create_dir(&leader_root).unwrap();
+        let ack = leader_ack(&leader_root, config.clone(), material, 24 * SECOND);
+        let packet = |channel: Channel| {
+            ack.effects
+                .iter()
+                .find_map(|effect| match &effect.kind {
+                    Some(effect::Kind::Send(envelope))
+                        if envelope.channel == channel as i32 && envelope.dst_member_id == 1 =>
+                    {
+                        Some(envelope.clone())
+                    }
+                    _ => None,
+                })
+                .expect("actual leader envelope for member 1")
+        };
+        let (vote, body) = (packet(Channel::Vote), packet(Channel::Body));
+        let expected = normal_leader_proposal(&config, &vote).unwrap().unwrap();
+        for (name, start_first, late) in [
+            ("held", false, false),
+            ("running", true, false),
+            ("late", true, true),
+        ] {
+            let path = root.join(name);
+            fs::create_dir(&path).unwrap();
+            let (_, _, material) = late_material();
+            let mut follower = G5Peer::open(&path, config.clone(), 1, material);
+            ControlledDriver::run_async(
+                commonware_runtime::tokio::Config::default().with_storage_directory(path.join("native")),
+                config.profile(1),
+                async |driver| {
+                    driver.configure_witness(config.witness(1)?, &path.join("witness"))?;
+                    let base = if late {25_190_000} else {24_000_000};
+                    follower.calibrate(driver,base,1).await?;
+                    follower.step(driver,base+1_000,input::Kind::DriveReady(Empty{})).await?;
+                    let mut forged = vote.clone();
+                    forged.src_member_id = 2;
+                    forged.message_id = wire::message_hash(&config.config_hash,&forged).to_vec();
+                    let (_,wrong) = follower.step(driver,base+2_000,input::Kind::Deliver(forged)).await?;
+                    assert_eq!(wrong.status,AckStatus::Rejected as i32);
+                    assert_eq!(g5_notarize_count(&wrong),0);
+                    let mut start = if start_first {Some(follower.start(driver,base+9_000).await?)} else {None};
+                    let original = if start_first {[vote.clone(),body.clone()]} else {[body.clone(),vote.clone()]};
+                    let (_,first) = follower.step(driver,base+10_000,input::Kind::Deliver(original[0].clone())).await?;
+                    assert!(g5_work(&first,WorkKind::Verify).is_none());
+                    let (second_grant,second) = follower.step(driver,base+10_500,input::Kind::Deliver(original[1].clone())).await?;
+                    assert_eq!(follower.journal.cached(&second_grant)?.unwrap(),second);
+                    let audits = serde_json::from_slice::<serde_json::Value>(&second.application_events_json).unwrap();
+                    assert!(audits["work"].as_array().unwrap().iter().any(|event| event["event"]=="proposal_received"
+                        && event["local_time_us"] == i64::try_from(base).unwrap()+10_000
+                        && event["digest"] == serde_json::json!(expected.digest)
+                    ));
+                    assert_eq!(g5_notarize_count(&first)+g5_notarize_count(&second),0);
+                    let (_,repeat) = follower.step(driver,base+10_750,input::Kind::Deliver(vote.clone())).await?;
+                    assert_eq!(g5_notarize_count(&repeat),0);
+                    assert!(g5_work(&repeat,WorkKind::Verify).is_none());
+                    let work = if start_first {
+                        g5_work(&second,WorkKind::Verify)
+                    } else {
+                        assert!(g5_work(&second,WorkKind::Verify).is_none());
+                        start = Some(follower.start(driver,base+11_000).await?);
+                        g5_work(start.as_ref().unwrap(),WorkKind::Verify)
+                    };
+                    let start = start.unwrap();
+                    assert_eq!(g5_notarize_count(&start),0);
+                    if late {
+                        assert!(work.is_none());
+                        let audit_text = String::from_utf8(second.application_events_json.clone()).unwrap();
+                        assert!(audit_text.contains("first_received_outside_accept_window"));
+                        let mut live = BTreeMap::new();
+                        for ack in [&start, &first, &second, &repeat] {
+                            for effect in &ack.effects {
+                                match &effect.kind {
+                                    Some(effect::Kind::TimerArm(timer)) => { live.insert(timer.id, timer.clone()); }
+                                    Some(effect::Kind::TimerCancel(timer)) => { live.remove(&timer.id); }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        // Receipt of the proposal transitions the live timer from
+                        // the leader deadline to the certification deadline.
+                        let deadline = base + 9_000 + config.base.certification_timeout;
+                        let local_deadline = deadline as i64 + config.profile(1).epsilon_us;
+                        let timer = live.into_values().find(|timer| timer.local_deadline_us == local_deadline)
+                            .expect("live native certification timer while callback is pending");
+                        let mut refresh = base + config.base.lease / 2;
+                        let mut sequence = 2;
+                        while refresh + 250 < deadline {
+                            follower.calibrate(driver,refresh,sequence).await?;
+                            refresh += config.base.lease / 2;
+                            sequence += 1;
+                        }
+                        let (_,fired) = follower.step(driver,deadline,input::Kind::TimerFired(timer)).await?;
+                        assert_eq!(g5_notarize_count(&fired),0);
+                        assert!(String::from_utf8(fired.runtime_events_json).unwrap().contains("\"kind\":\"timer_fired\""));
+                    } else {
+                        let work = work.expect("same real native Verify after qualified pair");
+                        let due = base + if start_first {10_500} else {11_000} + work.duration_us;
+                        let (completed,ack) = follower.step(driver,due,input::Kind::WorkCompleted(work)).await?;
+                        assert_eq!(g5_notarize_count(&ack),1);
+                        assert_eq!(follower.journal.cached(&completed)?.unwrap(),ack);
+                        assert!(ack.effects.iter().any(|effect| match &effect.kind {
+                            Some(effect::Kind::Send(envelope)) if envelope.channel==Channel::Vote as i32 =>
+                                matches!(native_network::decode_vote(&envelope.payload_bytes),
+                                    Ok(native_network::RawVote::Notarize(vote)) if vote.proposal.payload.0==expected.digest),
+                            _=>false,
+                        }));
+                        let (_,repeat) = follower.step(driver,due+250,input::Kind::Deliver(vote.clone())).await?;
+                        assert_eq!(g5_notarize_count(&repeat),0);
+                    }
+                    Ok(())
+                },
+            ).unwrap();
+        }
+    }
 
     #[test]
     fn actual_engine_granted_proposal_yields_witnessed_vote_after_work() {

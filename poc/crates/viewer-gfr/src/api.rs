@@ -35,6 +35,7 @@ pub enum GfrError {
     InconsistentFinality(ResultKey),
     CheckpointMismatch,
     HistoricalBound,
+    ReplayCapacity { limit: usize, actual: usize },
 }
 
 impl From<DomainError> for GfrError {

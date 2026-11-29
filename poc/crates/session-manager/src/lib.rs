@@ -15,7 +15,7 @@ use poc_types::domain::{
     BoundaryCause, CanonicalObject, Cid, Descriptor, DomainError, Hash32, ProgramConfig,
     PublicConfig, ResultKey, regional_cid,
 };
-use poc_viewer_gfr::MAX_DESCRIPTOR_BYTES;
+use poc_viewer_gfr::{LogCapacity, MAX_DESCRIPTOR_BYTES, replay_record_limit};
 
 pub use api::*;
 pub use state::{GuardState, ManagerView};
@@ -32,7 +32,43 @@ const EFFECTS: usize = 128;
 const LIFECYCLE_BYTES: usize = 1024 * 1024;
 const DEPENDENCIES: usize = 64;
 
+#[derive(Clone, Copy)]
+struct Limits {
+    programs: usize,
+    sessions: usize,
+    branches: usize,
+    records: usize,
+    actions: usize,
+    results: usize,
+}
+
+impl Limits {
+    fn for_capacity(capacity: LogCapacity) -> Self {
+        if capacity == LogCapacity::LONG {
+            let records = replay_record_limit(capacity);
+            Self {
+                records,
+                programs: records + 1,
+                sessions: records + 1,
+                branches: 1_024,
+                results: 2_048,
+                actions: 131_072,
+            }
+        } else {
+            Self {
+                programs: PROGRAMS,
+                sessions: SESSIONS,
+                branches: BRANCHES,
+                records: RECORDS,
+                actions: ACTIONS,
+                results: RESULTS,
+            }
+        }
+    }
+}
+
 pub struct Manager {
+    limits: Limits,
     binding: ManagerBinding,
     config: PublicConfig,
     context: Arc<()>,
@@ -138,6 +174,16 @@ impl Manager {
         config: PublicConfig,
         genesis: VerifiedGenesis,
     ) -> Result<Self, ManagerError> {
+        Self::with_capacity(binding, config, genesis, LogCapacity::STANDARD)
+    }
+
+    pub fn with_capacity(
+        binding: ManagerBinding,
+        config: PublicConfig,
+        genesis: VerifiedGenesis,
+        capacity: LogCapacity,
+    ) -> Result<Self, ManagerError> {
+        let limits = Limits::for_capacity(capacity);
         if binding.preparation_version != 1
             || config.reference().map_err(domain_error)? != binding.public_config
         {
@@ -156,7 +202,7 @@ impl Manager {
             return Err(ManagerError::Malformed);
         }
         validate_descriptor(&binding, &config, &descriptor)?;
-        let mut planner = Planner::new(&binding, &config, State::default());
+        let mut planner = Planner::new(&binding, &config, State::default(), limits);
         planner.select_public(descriptor.clone(), None, genesis.source_ref)?;
         if planner.is_member(&descriptor) {
             let cid = descriptor.cid;
@@ -165,6 +211,7 @@ impl Manager {
         }
         Ok(Self {
             state: Arc::new(planner.state),
+            limits,
             binding,
             config,
             context: Arc::new(()),
@@ -226,7 +273,7 @@ impl Manager {
         let mut next = (*self.state).clone();
         next.revision = add(next.revision, 1)?;
         next.local_time_us = local_time_us;
-        let mut planner = Planner::new(&self.binding, &self.config, next);
+        let mut planner = Planner::new(&self.binding, &self.config, next, self.limits);
         let update = match &input {
             ManagerInput::RegisterCandidate(candidate) => planner.register_candidate(candidate),
             ManagerInput::ConsumeRecord(record) => planner.consume_record(record,None),
@@ -438,6 +485,7 @@ enum Update {
 }
 
 struct Planner<'a> {
+    limits: Limits,
     binding: &'a ManagerBinding,
     config: &'a PublicConfig,
     state: State,
@@ -446,8 +494,9 @@ struct Planner<'a> {
 }
 
 impl<'a> Planner<'a> {
-    fn new(binding: &'a ManagerBinding, config: &'a PublicConfig, state: State) -> Self {
+    fn new(binding: &'a ManagerBinding, config: &'a PublicConfig, state: State, limits: Limits) -> Self {
         Self {
+            limits,
             binding,
             config,
             state,
@@ -471,7 +520,7 @@ impl<'a> Planner<'a> {
         provenance_ref: Hash32,
         selection: Selection,
     ) -> Result<(), ManagerError> {
-        room(self.state.programs.len(), CapacityKind::Programs, PROGRAMS)?;
+        room(self.state.programs.len(), CapacityKind::Programs, self.limits.programs)?;
         let stop_us = descriptor_stop(self.config, &descriptor)?;
         self.state.programs.insert(
             descriptor.cid,
@@ -696,7 +745,7 @@ impl<'a> Planner<'a> {
         if self.state.results.contains_key(&key) {
             return Ok(Update::Unchanged);
         }
-        room(self.state.results.len(), CapacityKind::Results, RESULTS)?;
+        room(self.state.results.len(), CapacityKind::Results, self.limits.results)?;
         let publish_action = self.issue(
             ActionKind::Publish {
                 key,

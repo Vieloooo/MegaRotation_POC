@@ -1,3 +1,4 @@
+pub mod force_suite;
 mod governance;
 mod hub;
 mod l1;
@@ -8,7 +9,7 @@ mod public;
 mod worker;
 
 use poc_types::domain::Pid;
-use std::{fmt::Debug, path::PathBuf};
+use std::{fmt::Debug, path::{Path, PathBuf}};
 
 type M1Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -28,6 +29,47 @@ pub fn run_m4_driver(args:&[String])->M1Result<()> {m4::run_driver(args)}
 
 pub fn run(args: &[String]) -> M1Result<()> {
     match args {
+        [mode, profile_flag, profile, output_flag, output]
+            if mode == "--force-suite-export" && profile_flag == "--profile" && output_flag == "--output" =>
+        {
+            force_suite::config::export(Path::new(profile), Path::new(output))
+        }
+        [mode, scenario_flag, scenario, root_flag, root, output_flag, output]
+            if matches!(mode.as_str(), "--force-suite" | "--force-suite-check")
+                && scenario_flag == "--scenario" && root_flag == "--input-root" && output_flag == "--output" =>
+        {
+            let bound = force_suite::config::RunInput::load(Path::new(scenario), Path::new(root))?;
+            if mode == "--force-suite-check" {
+                force_suite::config::check_receipt(&bound, Path::new(output))
+            } else {
+                tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                    .block_on(hub::run_suite(PathBuf::from(output), bound, PathBuf::from(root)))
+            }
+        }
+        [mode, seed_flag, seed, output_flag, output]
+            if mode == "--force-suite-two-cid" && seed_flag == "--seed" && seed == "42"
+                && output_flag == "--output" =>
+        {
+            force_suite::runtime::two_cid(PathBuf::from(output), false)
+        }
+        [mode, seed_flag, seed, output_flag, output]
+            if mode == "--force-suite-two-cid-lease" && seed_flag == "--seed" && seed == "42"
+                && output_flag == "--output" =>
+        {
+            force_suite::runtime::two_cid(PathBuf::from(output), true)
+        }
+        [mode, pid, output, expected] if mode == "--force-suite-long-worker" => {
+            worker::run_force_suite_long(
+                Pid::new(pid.parse()?)?,
+                PathBuf::from(output),
+                serde_json::from_str(expected)?,
+            )?;
+            Ok(())
+        }
+        [mode, pid, output] if mode == "--force-suite-worker" => {
+            worker::run_force_suite(Pid::new(pid.parse()?)?, PathBuf::from(output))?;
+            Ok(())
+        }
         [mode, pid, output] if matches!(mode.as_str(), "--worker" | "--auto-force-worker") => {
             let pid = Pid::new(pid.parse()?)?;
             worker::run(pid, PathBuf::from(output), mode == "--auto-force-worker")?;

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Force evidence replay</title>
+  <style>@@STYLE@@</style>
+</head>
+<body>
+  <div id="sample-banner" role="status" hidden></div>
+  <main>
+    <header class="overview">
+      <div>
+        <h1>Force evidence replay</h1>
+        <p id="run"></p>
+      </div>
+      <div class="result">
+        <span>FS04 summary</span>
+        <strong id="verdict"></strong>
+        <span id="sut-count"></span>
+      </div>
+    </header>
+    <section id="axes" aria-label="FS04 verdict axes"></section>
+
+    <section class="surface" aria-labelledby="trace-heading">
+      <div class="section-heading">
+        <h2 id="trace-heading">Delivery trace</h2>
+        <p id="trace-range"></p>
+      </div>
+      <p id="cut-conflict" hidden></p>
+      <div class="controls">
+        <button id="play" type="button">Play</button>
+        <button id="back" type="button">Step back</button>
+        <button id="forward" type="button">Step forward</button>
+        <button id="last" type="button">Last attempt</button>
+        <button id="first-difference" type="button">First checker difference</button>
+        <span id="cursor" aria-live="polite"></span>
+      </div>
+      <label class="seek">Seek in trace order <input id="seek" type="range" min="0" value="0"></label>
+      <div id="filters" class="controls" aria-label="Trace filters"></div>
+      <p id="filter-note" hidden>Synthetic identifier filters use fixture-only JSON fields.</p>
+      <div class="table-container">
+        <table>
+          <thead><tr><th scope="col">Seq</th><th scope="col">Event</th><th scope="col">Source / seq</th>
+            <th scope="col">Recipient</th><th scope="col">Produced (µs)</th><th scope="col">Delivered (µs)</th>
+            <th scope="col">Outcome</th><th scope="col">Raw frame</th></tr></thead>
+          <tbody id="events"></tbody>
+        </table>
+      </div>
+      <div class="controls pages">
+        <button id="previous-page" type="button">Previous page</button>
+        <span id="page" aria-live="polite"></span>
+        <button id="next-page" type="button">Next page</button>
+      </div>
+    </section>
+
+    <section class="surface" aria-labelledby="inspection-heading" id="inspection">
+      <h2 id="inspection-heading">Raw evidence</h2>
+      <div id="selected"></div>
+    </section>
+
+    <section class="surface" aria-labelledby="observations-heading">
+      <h2 id="observations-heading">Protocol observations</h2>
+      <div id="observations"></div>
+      <details>
+        <summary>All stream references</summary>
+        <div id="streams"></div>
+      </details>
+    </section>
+
+    <section class="surface" aria-labelledby="checker-heading">
+      <h2 id="checker-heading">FS04 assertions and evidence gaps</h2>
+      <div id="checker">
+        <div>
+          <h3>Assertions</h3>
+          <div id="assertions"></div>
+          <details><summary>Exact CheckReport text</summary><pre id="report"></pre></details>
+        </div>
+        <div>
+          <h3>Reason codes</h3>
+          <ul id="gaps"></ul>
+          <div id="missing-intervals"></div>
+          <details><summary>First checker difference</summary><pre id="difference"></pre></details>
+          <details><summary>Summary, boundaries and limits</summary><pre id="summary"></pre></details>
+          <details><summary>Coverage and SUT counts</summary><pre id="coverage"></pre></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="surface" aria-labelledby="provenance-heading">
+      <h2 id="provenance-heading">Run and checker provenance</h2>
+      <dl id="binding"></dl>
+      <details><summary>Original fixture notice</summary><pre id="notice"></pre></details>
+      <details><summary>FS04 binding</summary><pre id="report-binding"></pre></details>
+      <details><summary>FS04 scope</summary><pre id="scope"></pre></details>
+      <details><summary>Manifest resource limits</summary><pre id="limits"></pre></details>
+      <details><summary>Wall pause diagnostics</summary><pre id="wall-pause"></pre></details>
+      <details><summary>Original bundle values</summary><pre id="archive"></pre></details>
+      <details><summary>FS06 viewer source</summary><pre id="viewer-source"></pre></details>
+    </section>
+    <noscript>This replay needs JavaScript to display the embedded evidence.</noscript>
+  </main>
+  <script type="application/json" id="replay-data">@@DATA@@</script>
+  <script>@@SCRIPT@@</script>
+</body>
+</html>

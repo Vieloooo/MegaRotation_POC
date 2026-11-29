@@ -1,0 +1,55 @@
+{
+  "target": "a0ce12ba328a6a83c39b447d8e84b627b5088609",
+  "scope": "interface_shape_only_not_runtime",
+  "checks": [
+    {
+      "id": "scenario-schema.json_metaschema",
+      "result": "PASS"
+    },
+    {
+      "id": "evidence-schema.json_metaschema",
+      "result": "PASS"
+    },
+    {
+      "id": "scenario_schema_byte_unchanged",
+      "result": "PASS"
+    },
+    {
+      "id": "evidence_schema_only_named_snapshot_delta",
+      "result": "PASS"
+    },
+    {
+      "id": "governance_snapshot_three_refs_accepted",
+      "result": "PASS"
+    },
+    {
+      "id": "missing_scope_rejected",
+      "result": "PASS"
+    },
+    {
+      "id": "missing_governance_rejected",
+      "result": "PASS"
+    },
+    {
+      "id": "missing_region_journals_rejected",
+      "result": "PASS"
+    },
+    {
+      "id": "missing_public_readers_rejected",
+      "result": "PASS"
+    },
+    {
+      "id": "optional_hub_accepted",
+      "result": "PASS"
+    },
+    {
+      "id": "optional_l1_accepted",
+      "result": "PASS"
+    },
+    {
+      "id": "optional_delivery_readers_accepted",
+      "result": "PASS"
+    }
+  ],
+  "sut_runs": 0
+}

@@ -1,10 +1,14 @@
 use poc_publication_bridge::{BridgeResult, RecordDelivery};
 use poc_session_manager::{
     ActionId, ActionIntent, ActionKind, ActionReceipt, CommitRef, Manager, ManagerBinding,
-    ManagerInput, PlanOutcome, PreparedRef, ReceiptOutcome, VerifiedGenesis, VerifiedReplayInput,
+    ManagerInput, Phase, PlanOutcome, PreparedRef, ReceiptOutcome, Selection, VerifiedGenesis,
+    VerifiedReplayInput,
 };
 use poc_types::domain::*;
-use poc_viewer_gfr::{GlobalSource, InputRef, ReplayEffect, lifecycle_projection};
+use poc_viewer_gfr::{
+    ChainEntry, GlobalSource, InputRef, ProofVerdict, PublicReplayState, ReplayEffect,
+    lifecycle_projection,
+};
 use prost::Message;
 use serde_json::{Value, json};
 use sim_espresso::{FinalizedBlock, TickUs};
@@ -12,8 +16,8 @@ use super::m5;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::Write,
-    path::PathBuf,
+    io::{Seek, Write},
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::Duration,
@@ -26,11 +30,15 @@ use tokio::{
 use super::{
     M1Result, check, checked, governance::{self as gov, Scenario}, l1, problem,
     profile::*,
-    public::{Public, Submitted, initial_descriptor},
-    worker::{IDLE_RETIRE, Launch, durable_file},
+    public::{EspressoCapacityExceeded, Public, Submitted, initial_descriptor},
+    worker::{IDLE_RETIRE, Launch, SuiteRun, FORCE_ACK, FORCE_INSTALL, FORCE_STEP, LONG_INSTALL_FRAME, durable_file},
+    force_suite::{config::RunInput, delivery_source::RowAcceptance, evidence, events as fsgov, g1,
+        g1_delivery::{BatchSourceSide, DReaderSide},
+        types::{DeliveryEvent, DeliveryStage, FaultOperation, Freeze, L1Lane, ProbeRequest, ReaderStream, Service, TraceOutcome}},
 };
 use crate::{
     Id, Profile, hash_parts,
+    native_application::Block,
     native_config::Resolved,
     native_network,
     native_wire::{self as p, effect, input},
@@ -49,6 +57,132 @@ struct Regional {
     bodies: BTreeMap<u64, PhysicalBlock>,
 }
 
+impl Regional {
+    fn finalized_chain(
+        &self,
+        selected: &Descriptor,
+        minimum: u64,
+    ) -> M1Result<Option<(Vec<PhysicalBlock>, &p::ProofObserved)>> {
+        let window = &selected.plan.window;
+        if minimum > window.h_max {
+            return Ok(None);
+        }
+        let bodies_by_digest = self
+            .bodies
+            .values()
+            .map(|body| Ok((body.digest()?, body)))
+            .collect::<M1Result<BTreeMap<_, _>>>()?;
+        let anchor = selected.anchor.block.block_id;
+        'tip: for (&height, body) in self.bodies.range(minimum..=window.h_max) {
+            let Some(proof) = self.proofs.get(body.digest()?.as_bytes()) else {
+                continue;
+            };
+            let mut cursor = body;
+            let mut chain = Vec::new();
+            check(
+                body.metadata.height == height,
+                "inconsistent regional height index",
+            )?;
+            loop {
+                check(
+                    (window.h_min..=window.h_max).contains(&cursor.metadata.height),
+                    "regional body outside selected window",
+                )?;
+                chain.push(cursor.clone());
+                if cursor.parent == anchor {
+                    break;
+                }
+                let Some(parent) = bodies_by_digest.get(&cursor.parent) else {
+                    continue 'tip;
+                };
+                check(
+                    parent.metadata.height < cursor.metadata.height,
+                    "regional ancestry must strictly increase in height",
+                )?;
+                cursor = parent;
+            }
+            chain.reverse();
+            return Ok(Some((chain, proof)));
+        }
+        Ok(None)
+    }
+}
+
+fn covering_result_path(
+    root: &Path,
+    entries: &[ChainEntry],
+    source: ResultKey,
+) -> M1Result<PathBuf> {
+    let tip = entries
+        .iter()
+        .find(|entry| {
+            entry.block.physical_digest == Some(source.block_hash)
+                && entry.source == GlobalSource::Regional(source)
+        })
+        .ok_or_else(|| problem("G acceptance has no covering result tip"))?;
+    let height = tip.block.virtual_block.metadata.height;
+    Ok(root.join("results").join(format!("{height:02}.bin")))
+}
+
+fn accepted_physical_parent(
+    root: &Path,
+    state: &PublicReplayState,
+    row: &ChainEntry,
+    finalized: Option<&BridgeResult>,
+) -> M1Result<Hash32> {
+    let (GlobalSource::Regional(source), Some(identity)) = (&row.source, row.block.physical_digest)
+    else {
+        return Err(problem("G physical row has no covering result"));
+    };
+    let result = match finalized {
+        Some(result) if result.key() == *source => result.clone(),
+        _ => checked(BridgeResult::decode_store(&fs::read(
+            covering_result_path(root, &state.entries, *source)?,
+        )?))?,
+    };
+    check(
+        result.key() == *source,
+        "stored covering result does not match G",
+    )?;
+    let evidence = state
+        .publications
+        .results
+        .get(source)
+        .ok_or_else(|| problem("G covering result has no indexed publication"))?;
+    let q = evidence
+        .q_avail
+        .ok_or_else(|| problem("G covering result has no q_avail"))?;
+    let retained = result.result();
+    check(
+        evidence.merge_verified
+            && evidence.proofs.values().any(|proof| {
+                proof.verdict == ProofVerdict::Valid
+                    && proof.descriptor.as_ref() == &retained.descriptor
+                    && proof.proof.as_ref() == retained.final_proof.as_slice()
+                    && proof.locations.iter().any(|location| location.q <= q)
+            }),
+        "G covering result does not retain its verified endpoint proof",
+    )?;
+    check(
+        retained.chain.len() == evidence.physical_chain.len(),
+        "G covering result has a different physical path",
+    )?;
+    // GFR already verified this ordered digest path from its endpoint
+    // through the physical parents back to the descriptor anchor.
+    let metadata = &row.block.virtual_block.metadata;
+    let mut parent = None;
+    for (body, digest) in retained.chain.iter().zip(&evidence.physical_chain) {
+        check(
+            body.digest()? == *digest,
+            "G covering result has a different physical path",
+        )?;
+        if *digest == identity && &body.metadata == metadata {
+            parent = Some(body.parent);
+        }
+    }
+    parent.ok_or_else(|| problem("G physical block is absent from its covering result"))
+}
+
 struct Worker {
     pid: Pid,
     os_pid: u32,
@@ -57,9 +191,12 @@ struct Worker {
     rx: ChildStdout,
     manager: Manager,
     config: Option<Arc<Resolved>>,
+    next_config: Option<Arc<Resolved>>,
+    launched: bool,
     pending_prepare: Option<(ActionIntent, Install)>,
     local_ready: bool,
     last_manager_time_us: u64,
+    route_clock: Option<RouteClock>,
     sample_seq: u64,
     request_seq: u64,
     steps: u64,
@@ -79,17 +216,287 @@ struct Key {
 }
 
 type Route = (u32, u32, i32);
+
+#[derive(Clone, Copy)]
+struct RouteClock {
+    tick: u64,
+    local: i64,
+    lease_end: u64,
+}
+
+impl RouteClock {
+    fn from_snapshot(tick: u64, snapshot: &Value) -> Option<Self> {
+        Some(Self {
+            tick,
+            local: snapshot["local_time_us"].as_i64()?,
+            lease_end: snapshot["lease_end_tick_us"].as_u64()?,
+        })
+    }
+
+    fn before_stop(self, tick: u64, stop: i64) -> bool {
+        tick < self.lease_end
+            && tick
+                .checked_sub(self.tick)
+                .and_then(|delta| i64::try_from(delta).ok())
+                .and_then(|delta| self.local.checked_add(delta))
+                .is_some_and(|local| local < stop)
+    }
+}
+
+struct RoutedInput {
+    envelope: p::Envelope,
+    source_step: u64,
+    source_event: u64,
+    source_head: Hash32,
+    held_at: Option<Key>,
+}
+
+impl RoutedInput {
+    fn from_sender_ack(envelope: p::Envelope, ack: &p::Ack) -> M1Result<Self> {
+        Ok(Self {
+            envelope,
+            source_step: ack.logical_step_id,
+            source_event: ack.event_id,
+            source_head: root_hash(ack)?,
+            held_at: None,
+        })
+    }
+
+    fn detail(&self, source: u32) -> Value {
+        json!({
+            "src":source, "cid":self.envelope.cid, "channel":self.envelope.channel,
+            "message_id":self.envelope.message_id, "attempt":self.envelope.attempt,
+            "source_logical_step_id":self.source_step, "source_event_id":self.source_event,
+            "source_ack":self.source_head,
+            "held_at":self.held_at.map(|at| json!({"tick_us":at.tick,"wave":at.wave,"event_id":at.id})),
+        })
+    }
+
+    fn into_deliver(self) -> input::Kind {
+        input::Kind::Deliver(self.envelope)
+    }
+}
+
+type RouteQueue = Vec<(Route, RoutedInput)>;
+type HeldRoutes = BTreeMap<u32, RouteQueue>;
+
+fn take_ready_routes(
+    routes: &mut HeldRoutes,
+    node: u32,
+    manager: &Manager,
+    prepared: &PreparedRef,
+) -> Option<(Vec<Event>, RouteQueue)> {
+    let view = manager.view();
+    let installed = view.program(prepared.cid)?;
+    if view.binding().worker != prepared.worker
+        || u32::from(prepared.worker.get()) != node
+        || !matches!(installed.phase, Phase::Ready | Phase::Entering)
+        || installed.prepared.as_ref() != Some(prepared)
+        || view.scheduled(&installed.descriptor.plan.session) != Some(prepared.cid)
+    {
+        return None;
+    }
+    let frames = routes.remove(&node)?;
+    let mut deliveries = Vec::new();
+    let mut other = Vec::new();
+    for (route, frame) in frames {
+        if frame.envelope.cid == prepared.cid.as_bytes() {
+            deliveries.push(Event::Deliver(route, frame));
+        } else {
+            other.push((route, frame));
+        }
+    }
+    Some((deliveries, other))
+}
+
+fn assigned_route(manager: &Manager, cid: Cid, local_us: u64) -> bool {
+    let state = manager.view();
+    state.program(cid).is_some_and(|program| {
+        program.selection == Selection::Selected
+            && matches!(
+                program.phase,
+                Phase::Assigned
+                    | Phase::Preparing
+                    | Phase::Ready
+                    | Phase::Entering
+                    | Phase::Running
+            )
+            && state.selected(&program.descriptor.plan.session) == Some(&program.descriptor)
+            && local_us < program.stop_us
+    })
+}
+
+fn holdable_proposal(cfg: &Resolved, envelope: &p::Envelope) -> M1Result<bool> {
+    match p::Channel::try_from(envelope.channel)? {
+        p::Channel::Vote => {
+            Ok(crate::native_replica::normal_leader_proposal(cfg, envelope)?.is_some())
+        }
+        p::Channel::Body => {
+            let Ok(body) = p::BodyPacket::decode(envelope.payload_bytes.as_slice()) else {
+                return Ok(false);
+            };
+            let (Some(p::body_packet::Kind::Push(body)), Some(p::envelope::Provenance::Body(meta))) =
+                (body.kind, &envelope.provenance)
+            else {
+                return Ok(false);
+            };
+            Ok(body.cid == cfg.cid
+                && meta.request_id == 0
+                && Block::read(cfg, &body.block_bytes)
+                    .is_ok_and(|body| meta.content_id == body.digest))
+        }
+        _ => Ok(false),
+    }
+}
+
+fn hold_original(
+    queue: &mut Vec<(Route, RoutedInput)>,
+    route: Route,
+    mut frame: RoutedInput,
+    at: Key,
+) -> M1Result<bool> {
+    if let Some((prior_route, prior)) = queue
+        .iter()
+        .find(|(_, prior)| prior.envelope.message_id == frame.envelope.message_id)
+    {
+        check(
+            *prior_route == route
+                && prior.envelope.payload_bytes == frame.envelope.payload_bytes
+                && prior.envelope.cid == frame.envelope.cid,
+            "contradictory held native message",
+        )?;
+        return Ok(false);
+    }
+    frame.held_at = Some(at);
+    queue.push((route, frame));
+    Ok(true)
+}
+
+#[derive(Clone, Copy)]
+struct RoutePeer<'a> {
+    config: Option<&'a Resolved>,
+    launched: bool,
+    terminal: bool,
+    clock: Option<RouteClock>,
+}
+
+impl<'a> From<&'a Worker> for RoutePeer<'a> {
+    fn from(worker: &'a Worker) -> Self {
+        RoutePeer {
+            config: worker.config.as_deref(),
+            launched: worker.launched,
+            terminal: worker.terminal,
+            clock: worker.route_clock,
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum RouteDecision {
+    Deliver,
+    Hold,
+    Drop(&'static str),
+}
+
+fn route_decision(
+    route: Route,
+    frame: &RoutedInput,
+    src: RoutePeer<'_>,
+    dst: RoutePeer<'_>,
+    tick: u64,
+    linked: bool,
+    assigned: bool,
+) -> M1Result<RouteDecision> {
+    let (source, dest, _) = route;
+    let envelope = &frame.envelope;
+    if !linked {
+        return Ok(RouteDecision::Drop("participation_fault"));
+    }
+    let Some(source_config) = src.config.filter(|cfg| {
+        cfg.cid.as_slice() == envelope.cid.as_slice()
+            && native_network::validate_envelope(cfg, envelope).is_ok()
+            && cfg.public_pid(envelope.src_member_id) == source
+            && cfg.public_pid(envelope.dst_member_id) == dest
+    }) else {
+        return Ok(RouteDecision::Drop("source_instance_mismatch"));
+    };
+    let destination_config = dst
+        .config
+        .filter(|cfg| cfg.cid.as_slice() == envelope.cid.as_slice());
+    if destination_config.is_some_and(|cfg| {
+        native_network::validate_envelope(cfg, envelope).is_err()
+            || cfg.public_pid(envelope.dst_member_id) != dest
+    }) {
+        return Ok(RouteDecision::Drop("destination_config_mismatch"));
+    }
+    let Some(dest_config) = destination_config.filter(|_| dst.launched && !dst.terminal) else {
+        if frame.held_at.is_none()
+            && assigned
+            && !src.terminal
+            && !(dst.terminal && destination_config.is_some())
+            && holdable_proposal(source_config, envelope)?
+        {
+            return Ok(RouteDecision::Hold);
+        }
+        return Ok(RouteDecision::Drop("destination_not_installed_or_terminal"));
+    };
+    if frame.held_at.is_some() {
+        if !assigned || src.terminal {
+            return Ok(RouteDecision::Drop("held_assignment_retired"));
+        }
+        if !src
+            .clock
+            .is_some_and(|clock| clock.before_stop(tick, source_config.base.stop))
+            || !dst
+                .clock
+                .is_some_and(|clock| clock.before_stop(tick, dest_config.base.stop))
+        {
+            return Ok(RouteDecision::Drop("held_clock_or_stop"));
+        }
+    }
+    Ok(RouteDecision::Deliver)
+}
+
+#[derive(Default)]
+struct RouteAttempts {
+    last: u32,
+    held: bool,
+}
+
 enum Event {
     Actions(u32),
     ApplyRecords(u32, Arc<[(u64, RecordDelivery)]>),
     Grant(u32, p::input::Kind),
     Clock(u32, u64),
     Timer(u32, p::Timer),
-    Deliver(Route, p::Envelope),
+    Deliver(Route, RoutedInput),
     Publish(u32, ActionId, BridgeResult),
     Finalize(Submitted),
     CutoffRetire(u32),
     L1(l1::Event),
+    SuiteFault(g1::FaultInput),
+    SuiteMine(u64),
+    SuiteFinalize(u64),
+    SuiteDeliverL1(u64),
+    SuiteSlowL1(Option<u64>),
+    SuiteSlowOrdering(Arc<FinalizedBlock>),
+    SuiteProbeRound(u64),
+    SuiteProbeReply(ProbeRequest),
+    SuiteProbeReceive(g1::ProbeAck),
+    SuiteProbeClose(u64, RegionId),
+    SuiteSignerClock(u8),
+    SuiteSignerL1(u8, u64),
+    SuiteSignerOrdering(u8, Arc<FinalizedBlock>),
+    SuiteSignerProbe(u8, u64, RegionId, u64, Option<Arc<Value>>),
+    SuiteSignerSign(u8, u64),
+    SuitePrepareTx(u64),
+    SuiteGovernancePoll,
+    SuiteDeliveryL1(usize, u64),
+    SuiteDeliveryOrdering(usize, Arc<FinalizedBlock>),
+    SuiteDeliveryCapture(usize),
+    SuiteTryDa(usize),
+    SuiteBatchPrepare,
+    SuiteSignerDerived(u8, DeliveryEvent),
     CloseProbe(u32, p::Work),
     OfflineRegion,
     Heartbeat,
@@ -126,7 +533,8 @@ struct Hub {
     events: BTreeMap<Key, Event>,
     timers: BTreeMap<(u32, u64), p::Timer>,
     routes: BTreeMap<Route, (u64, usize)>,
-    attempts: BTreeMap<Vec<u8>, u32>,
+    held_routes: HeldRoutes,
+    attempts: BTreeMap<Vec<u8>, RouteAttempts>,
     scheduled_work: BTreeSet<(u32, Vec<u8>)>,
     history: Vec<AnchorStep>,
     publication_pending: bool,
@@ -151,13 +559,29 @@ struct Hub {
     m5_held: Option<(u32, ActionId, BridgeResult)>,
     m5_eligibility: Option<(u64, gov::Request)>,
     m5_solution: Option<m5::Solution>,
+    suite: Option<g1::Runtime>,
 
 }
 
 pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Option<Scenario>, resume:bool, m5: Option<m5::Mode>) -> M1Result<()> {
+    run_mode(root, force, wall_pause_ms, scenario, resume, m5, None).await
+}
+
+pub(crate) async fn run_suite(root: PathBuf, input: RunInput, package: PathBuf) -> M1Result<()> {
+    run_mode(root, true, 0, None, false, None, Some((input, package))).await
+}
+
+async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Option<Scenario>, resume:bool, m5: Option<m5::Mode>,
+    args: Option<(RunInput, PathBuf)>) -> M1Result<()> {
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
-    let public = Public::new_mode(&root, force, scenario.is_some(),resume,m5.is_some())?;
+    let (public, suite) = if let Some((input, package)) = args {
+        let public=Public::new_suite(&root, &input)?;
+        let suite=g1::Runtime::new(&root,&input,&package,&public)?;
+        (public,Some(suite))
+    } else {
+        (Public::new_mode(&root, force, scenario.is_some(),resume,m5.is_some())?, None)
+    };
     let governors = if m5.is_some() {
         (0..3).map(|id|gov::Signer::resumable(id, &public.replay)).collect::<M1Result<_>>()?
     } else if scenario.is_some() {
@@ -166,7 +590,7 @@ pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario
         Vec::new()
     };
     let source = Hash32::new(hash_parts(b"PoC/M1/GFR/source/v1", &[SOURCE, public.public_l1().source_id()]));
-    let l1 = if force {
+    let l1 = if force && suite.is_none() {
         Some(l1::Port::start(&root, Hash32::new(*public.inputs.config.reference()?.as_bytes()))?)
     } else {
         None
@@ -196,6 +620,7 @@ pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario
         events: BTreeMap::new(),
         timers: BTreeMap::new(),
         routes: BTreeMap::new(),
+        held_routes: BTreeMap::new(),
         attempts: BTreeMap::new(),
         scheduled_work: BTreeSet::new(),
         history: Vec::new(),
@@ -213,6 +638,7 @@ pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario
         contrast_complete: false,
         resume, derived_head:None, conflict_seen:false, included_cursor:0,
         m5, m5_held:None, m5_eligibility:None, m5_solution:None,
+        suite,
 
     };
     let execution = hub.run_inner().await;
@@ -224,6 +650,18 @@ pub(crate) async fn run(root: PathBuf, force: bool, wall_pause_ms: u64, scenario
     }
     hub.trace.sync_all()?;
     hub.frames.sync_all()?;
+    if let Some(suite) = hub.suite.take() {
+        let g1::Runtime {l1, governance, evidence, end, ..}=suite;
+        drop(governance);
+        let finished = l1.finish();
+        let stopped = if result.is_ok() && finished.is_ok() { end.stopped.map_or("REJECT", |stop|stop.reason) }
+            else if result.as_ref().err().is_some_and(|error| error.is::<EspressoCapacityExceeded>()
+                || (hub.public.ordering_capacity() == sim_espresso::LogCapacity::LONG && long_capacity_error(error.as_ref()))
+                || error.to_string().contains("scheduler bound")) { "RESOURCE_LIMIT" }
+            else { "REJECT" };
+        let sealed = evidence.seal(stopped);
+        return result.and(finished).and(sealed);
+    }
     result
 }
 
@@ -238,12 +676,20 @@ impl Hub {
             }),
         )?;
         self.trace.write_all(b"\n")?;
+        if let Some(suite) = &mut self.suite && !matches!(kind,"WorkerSpawn" | "WorkerExit") {
+            let recipient = node.map_or_else(|| "hub".to_owned(), |id| format!("worker-{id}"));
+            let outcome = if kind.ends_with("Withheld") || kind == "WorkWithheld" { TraceOutcome::Wait }
+                else if kind == "RunFailed" { TraceOutcome::Reject } else { TraceOutcome::Committed };
+            suite.evidence.record(self.now.tick, "hub", &recipient, kind,
+                &json!({"hub_seq":self.trace_seq,"causal_event_id":self.now.id,"pid":node,"detail":detail}), outcome)?;
+        }
         Ok(())
     }
 
     fn schedule(&mut self, tick: u64, event: Event) -> M1Result<()> {
+        let max = self.suite.as_ref().map_or(MAX_EVENTS, |suite| suite.max_events);
         check(
-            tick >= self.now.tick && self.next_id < MAX_EVENTS,
+            tick >= self.now.tick && self.next_id < max,
             "M1 scheduler bound or time regression",
         )?;
         self.next_id += 1;
@@ -251,10 +697,13 @@ impl Hub {
             tick,
             wave: if tick == self.now.tick {
                 self.now.wave + 1
+            } else if !matches!(&event, Event::SuiteFault(_)) && self.suite.as_ref().is_some_and(|suite|
+                suite.fault_input.iter().any(|input| input.batch.tick_us == tick)) {
+                1
             } else {
                 0
             },
-            tie: wire::tie_hash(SEED, self.next_id),
+            tie: if matches!(&event, Event::SuiteFault(_)) { [0; 32] } else { wire::tie_hash(SEED, self.next_id) },
             id: self.next_id,
         };
         self.events.insert(key, event);
@@ -321,6 +770,13 @@ impl Hub {
                 "threshold":2,"t_prep_us":m5::PREP_US,"t_ready_us":m5::READY_US,
                 "epsilon_us":m5::EPSILON_US});
         }
+        if let Some(suite)=&self.suite {
+            profile = json!({"schema":"force-native-runtime-v1","run_id":poc_types::hex(&suite.run_id),
+                "profile_hash":poc_types::hex(&suite.profile_hash),"profile_ref":"inputs/profile.json",
+                "native_config_ref":public_config.reference()?,"native_config_hash_rule":"PoC/M1/runtime/v1(configRef)",
+                "native_codec":"rotation.native.v1","trace_identity":"collector event ids; Grant/Ack original event_id in native_frame",
+                "clock_and_links":suite.clocks,"hard_end_us":suite.end.condition.hard_end_us,"end":suite.end.condition,"seed":SEED});
+        }
         durable_file(&self.root.join("profile.json"), &serde_json::to_vec_pretty(&profile)?)?;
         for number in 0..15u8 {
             let pid = Pid::new(number)?;
@@ -328,7 +784,7 @@ impl Hub {
             let dir = self.root.join(format!("worker-{node}"));
             fs::create_dir(&dir)?;
             fs::create_dir(dir.join("manager"))?;
-            let manager = Manager::new(
+            let manager = Manager::with_capacity(
                 ManagerBinding {
                     manager_id: Hash32::new(hash_parts(
                         b"PoC/M1/manager/v1",
@@ -347,13 +803,18 @@ impl Hub {
                         &[&genesis_bytes],
                     )),
                 },
+                self.public.ordering_capacity(),
             )?;
             let mut child = Command::new(&binary);
+            let long = self.long_install();
             child
-                .arg(if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
+                .arg(if long { "--force-suite-long-worker" } else if self.suite.is_some() { "--force-suite-worker" } else if self.scenario.is_some() || self.m5.is_some() { "--auto-force-worker" } else { "--worker" })
                 .arg(node.to_string())
-                .arg(&dir)
-                .stdin(Stdio::piped())
+                .arg(&dir);
+            if long {
+                child.arg(serde_json::to_string(&self.suite_binding().expect("bound long suite"))?);
+            }
+            child.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(File::create(dir.join("stderr.log"))?)
                 .kill_on_drop(true);
@@ -376,9 +837,12 @@ impl Hub {
                 rx,
                 manager,
                 config: None,
+                next_config: None,
+                launched: false,
                 pending_prepare: None,
                 local_ready: false,
                 last_manager_time_us: 0,
+                route_clock: None,
                 sample_seq: 0,
                 request_seq: 0,
                 steps: 0,
@@ -412,8 +876,8 @@ impl Hub {
         let mut successful = true;
         for node in 0..self.workers.len() {
             let early_status = self.workers[node].child.try_wait()?;
-            if healthy && (self.scenario.is_some() || self.m5.is_some()) && early_status.is_none()
-                && !self.workers[node].offline && self.workers[node].config.is_none()
+            if healthy && (self.scenario.is_some() || self.m5.is_some() || self.suite.is_some()) && early_status.is_none()
+                && !self.workers[node].offline && !self.workers[node].launched
             {
                 self.send(node as u32, IDLE_RETIRE).await?;
                 self.log("IdleRetire", Some(node as u32), json!({"assigned":false}))?;
@@ -436,6 +900,29 @@ impl Hub {
     }
 }
 
+#[derive(Debug)]
+struct LongInstallCapacity { actual: usize }
+
+impl std::fmt::Display for LongInstallCapacity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "long M1 installation frame capacity: {} bytes exceeds {}", self.actual, LONG_INSTALL_FRAME)
+    }
+}
+impl std::error::Error for LongInstallCapacity {}
+
+fn long_capacity_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    use poc_session_manager::{CapacityKind, ManagerError};
+    error.is::<LongInstallCapacity>() || matches!(error.downcast_ref::<poc_viewer_gfr::GfrError>(),
+        Some(poc_viewer_gfr::GfrError::ReplayCapacity { .. }))
+        || matches!(error.downcast_ref::<poc_publication_bridge::BridgeError>(),
+            Some(poc_publication_bridge::BridgeError::RetainedCapacity { .. }))
+        || matches!(error.downcast_ref::<poc_publisher::PublisherError>(),
+            Some(poc_publisher::PublisherError::Store(poc_publisher::StoreError::SnapshotCapacity { .. })))
+        || matches!(error.downcast_ref::<ManagerError>(),
+            Some(ManagerError::Capacity { kind: CapacityKind::Programs | CapacityKind::Sessions |
+                CapacityKind::Branches | CapacityKind::Records | CapacityKind::Actions | CapacityKind::Results, .. }))
+}
+
 fn wall_time_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -452,7 +939,7 @@ impl Hub {
     fn commit_manager(&mut self, node: u32, input: ManagerInput) -> M1Result<()> {
         let worker = &mut self.workers[node as usize];
         let now = worker.last_manager_time_us;
-        let outcome = checked(worker.manager.plan(input, now))?;
+        let outcome = worker.manager.plan(input, now)?;
         let PlanOutcome::Planned(delta) = outcome else {
             return Err(problem(format!(
                 "M1 Manager unchanged or waited: {outcome:?}"
@@ -562,7 +1049,8 @@ impl Hub {
                 .dispatchable(worker.last_manager_time_us)
                 .into_iter()
                 .find(|intent| match intent.kind {
-                    ActionKind::Prepare { .. } => worker.pending_prepare.is_none(),
+                    ActionKind::Prepare { .. } => worker.pending_prepare.is_none()
+                        && (self.suite.is_none() || worker.next_config.is_none() || worker.terminal),
                     ActionKind::Publish { .. } => false,
                     _ => true,
                 })
@@ -577,7 +1065,8 @@ impl Hub {
                     provenance_ref,
                 } => {
                     check(
-                        self.workers[node as usize].config.is_none(),
+                        self.workers[node as usize].config.is_none()
+                            || (self.suite.is_some() && self.workers[node as usize].next_config.is_none()),
                         "duplicate M1 instance installation",
                     )?;
                     let bytes = descriptor.encode_checked()?;
@@ -586,9 +1075,13 @@ impl Hub {
                         &[&node.to_be_bytes(), &bytes, provenance_ref.as_bytes()],
                     ));
                     let dir = self.root.join(format!("worker-{node}"));
-                    durable_file(&dir.join("descriptor.bin"), &bytes)?;
-                    let cfg = Arc::new(Resolved::normal(&self.public.finality.0, &descriptor)?);
-                    self.workers[node as usize].config = Some(cfg);
+                    let file = if self.suite.is_some() { format!("descriptor-{}.bin", poc_types::hex(descriptor.cid.as_bytes())) } else { "descriptor.bin".into() };
+                    durable_file(&dir.join(file), &bytes)?;
+                    let mut cfg = Resolved::normal(&self.public.finality.0, &descriptor)?;
+                    if let Some(run) = self.suite_binding() { run.bind(&mut cfg); }
+                    let worker = &mut self.workers[node as usize];
+                    if worker.config.is_some() { worker.next_config = Some(Arc::new(cfg)); }
+                    else { worker.config = Some(Arc::new(cfg)); }
                     self.log("Create", Some(node), json!({"action": action_id(id), "cid": descriptor.cid,
                         "descriptor": descriptor, "instance_ref": instance, "public_record_ref": provenance_ref}))?;
                     self.manager_receipt(
@@ -611,13 +1104,21 @@ impl Hub {
                     let install =
                         self.public
                             .install(descriptor, self.history.clone(), self.now.tick)?;
-                    let frame = serde_json::to_vec(&Launch {
+                    let frame = if self.workers[node as usize].launched && self.suite.is_some() {
+                        serde_json::to_vec(&install)?
+                    } else { serde_json::to_vec(&Launch {
                         install: install.clone(),
                         inputs: self.public.inputs.clone(),
-                    })?;
+                        suite_run: self.suite_binding(),
+                    })? };
+                    let hot = self.suite.is_some() && self.workers[node as usize].launched;
+                    if !hot {
+                        self.check_install_frame(frame.len())?;
+                    }
                     // Fsync the exact controlled install input before delivering it.
                     durable_file(
-                        &self.root.join(format!("worker-{node}/install-grant.json")),
+                        &self.root.join(if self.suite.is_some() { format!("worker-{node}/install-grant-{}.json",poc_types::hex(cid.as_bytes())) }
+                            else { format!("worker-{node}/install-grant.json") }),
                         &frame,
                     )?;
                     self.log(
@@ -629,11 +1130,16 @@ impl Hub {
                         }),
                     )?;
                     self.workers[node as usize].pending_prepare = Some((intent, install));
-                    self.send(node, &frame).await?;
-                    self.schedule(
-                        self.now.tick,
-                        Event::Grant(node, input::Kind::RequestSample(p::Empty {})),
-                    )?;
+                    if hot {
+                        let worker = &self.workers[node as usize];
+                        check(worker.terminal && worker.next_config.as_ref().is_some_and(|next| next.cid == *cid.as_bytes()),
+                            "Force install before worker terminal or wrong cid")?;
+                        self.grant_with_install(node, input::Kind::DriveReady(p::Empty {}), Some(&frame)).await?;
+                    } else {
+                        self.send_bounded(node, &frame, self.install_frame_limit()).await?;
+                        self.workers[node as usize].launched = true;
+                        self.schedule(self.now.tick, Event::Grant(node, input::Kind::RequestSample(p::Empty {})))?;
+                    }
                 }
                 ActionKind::Enter {
                     cid, instance_ref, ..
@@ -687,7 +1193,7 @@ impl Hub {
                         root_hash(&ack)?,
                         ReceiptOutcome::Closed { instance_ref },
                     )?;
-                    if self.force && cause == poc_session_manager::TerminalCause::Public(CloseReason::Force) {
+                    if self.force && self.suite.is_none() && cause == poc_session_manager::TerminalCause::Public(CloseReason::Force) {
                         let work = self.workers[node as usize].last_work.clone()
                             .ok_or_else(|| problem("old Force worker lacks prior native work"))?;
                         self.schedule(self.now.tick, Event::CloseProbe(node, work))?;
@@ -705,9 +1211,32 @@ impl Hub {
             .ok_or_else(|| problem("worker not installed"))
     }
 
+    fn suite_binding(&self) -> Option<SuiteRun> {
+        self.suite.as_ref().map(|suite| SuiteRun { run_id: suite.run_id, profile_hash: suite.profile_hash, cutoff_us: suite.end.condition.hard_end_us })
+    }
+
+    fn long_install(&self) -> bool {
+        self.suite.is_some() && self.public.ordering_capacity() == sim_espresso::LogCapacity::LONG
+    }
+
+    fn install_frame_limit(&self) -> usize {
+        if self.long_install() { LONG_INSTALL_FRAME } else { wire::MAX_FRAME }
+    }
+
+    fn check_install_frame(&self, bytes: usize) -> M1Result<()> {
+        if self.long_install() && bytes > LONG_INSTALL_FRAME {
+            return Err(Box::new(LongInstallCapacity { actual: bytes }));
+        }
+        check(bytes > 0 && bytes <= self.install_frame_limit(), "M1 outgoing frame bound")
+    }
+
     async fn send(&mut self, node: u32, bytes: &[u8]) -> M1Result<()> {
+        self.send_bounded(node, bytes, wire::MAX_FRAME).await
+    }
+
+    async fn send_bounded(&mut self, node: u32, bytes: &[u8], limit: usize) -> M1Result<()> {
         check(
-            !bytes.is_empty() && bytes.len() <= wire::MAX_FRAME,
+            !bytes.is_empty() && bytes.len() <= limit,
             "M1 outgoing frame bound",
         )?;
         let tx = self.workers[node as usize]
@@ -733,16 +1262,32 @@ impl Hub {
     }
 
     async fn grant(&mut self, node: u32, kind: input::Kind) -> M1Result<p::Ack> {
-        let cfg = self.cfg(node)?;
+        self.grant_with_install(node, kind, None).await
+    }
+
+    async fn grant_with_install(&mut self, node: u32, kind: input::Kind, install: Option<&[u8]>) -> M1Result<p::Ack> {
+        let cfg = if install.is_some() {
+            check(self.suite.is_some() && matches!(kind, input::Kind::DriveReady(_)), "invalid Force installation Grant kind")?;
+            self.workers[node as usize].next_config.clone().ok_or_else(|| problem("Force successor config missing"))?
+        } else {
+            self.cfg(node)?
+        };
+        if self.next_step == 0 && let Some(suite) = &self.suite && let Some(delay) = suite.evidence.paused_grant_us()? {
+            tokio::time::sleep(Duration::from_micros(delay)).await;
+        }
         self.next_step += 1;
         let member = node % 5;
+        let grant_event = if self.suite.is_some() {
+            self.next_id += 1;
+            self.next_id
+        } else { self.now.id };
         let mut grant = p::Grant {
             binding: Some(cfg.binding(member)),
             logical_step_id: self.next_step,
-            event_id: self.now.id,
+            event_id: grant_event,
             tick_us: self.now.tick,
             causal_wave: self.now.wave,
-            tie_rank: self.now.tie.to_vec(),
+            tie_rank: wire::tie_hash(SEED, grant_event).to_vec(),
             input: Some(p::Input {
                 kind: Some(kind.clone()),
             }),
@@ -750,15 +1295,46 @@ impl Hub {
         };
         grant.grant_hash = wire::grant_hash(&grant).to_vec();
         let bytes = grant.encode_to_vec();
+        if let Some(install) = install {
+            check(bytes.len() <= wire::MAX_FRAME, "M1 embedded Grant frame bound")?;
+            let size = 37usize.checked_add(bytes.len()).and_then(|size| size.checked_add(install.len()))
+                .ok_or_else(|| problem("M1 installation frame length overflow"))?;
+            self.check_install_frame(size)?;
+            let worker = &mut self.workers[node as usize];
+            worker.config = worker.next_config.take();
+            worker.route_clock = None;
+            worker.regional = Regional::default();
+            worker.terminal = false;
+            worker.local_stop_ack = None;
+            worker.last_work = None;
+        }
+        let grant_offset = self.frames.stream_position()? + 9;
         self.frame(0, node, &bytes)?;
         let mut detail = json!({
             "logical_step_id":grant.logical_step_id, "grant_hash": grant.grant_hash, "input": kind,
         });
+        if self.suite.is_some() {
+            detail["native_frame"] = json!({"codec":"rotation.native.v1/Grant","version":1,"path":"runtime/frames.bin",
+                "offset":grant_offset,"length":bytes.len(),"event_id":grant.event_id,"cid":poc_types::hex(&cfg.cid),
+                "native_config_hash":poc_types::hex(&cfg.config_hash)});
+        }
         if self.force {
             detail["worker_l1_through"] = json!(self.public.ensure_worker_l1_projection(self.now.tick)?);
         }
         self.log("Grant", Some(node), detail)?;
-        self.send(node, &bytes).await?;
+        if self.suite.is_some() {
+            let mut frame = Vec::with_capacity(37 + bytes.len() + install.map_or(0, |value| value.len()));
+            frame.push(if install.is_some() { FORCE_INSTALL } else { FORCE_STEP });
+            frame.extend_from_slice(&cfg.cid);
+            frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&bytes);
+            if let Some(install) = install { frame.extend_from_slice(install); }
+            if install.is_some() {
+                self.send_bounded(node, &frame, self.install_frame_limit()).await?;
+            } else {
+                self.send(node, &frame).await?;
+            }
+        } else { self.send(node, &bytes).await?; }
         let rx = &mut self.workers[node as usize].rx;
         let bytes = tokio::time::timeout(WATCHDOG, async {
             let len = rx.read_u32().await? as usize;
@@ -772,8 +1348,13 @@ impl Hub {
         .await
         .map_err(|_| problem(format!("worker {node} Ack timeout")))?
         .map_err(|error| problem(format!("worker {node} failed to return Ack: {error}")))?;
-        self.frame(1, node, &bytes)?;
-        let ack = p::Ack::decode(bytes.as_slice())?;
+        let bytes = if self.suite.is_some() {
+            check(bytes.first() == Some(&FORCE_ACK), format!("Force worker {node} did not commit {:?}, private response {:?}",kind,bytes.first()))?;
+            &bytes[1..]
+        } else { &bytes };
+        let ack_offset = self.frames.stream_position()? + 9;
+        self.frame(1, node, bytes)?;
+        let ack = p::Ack::decode(bytes)?;
         let worker = &mut self.workers[node as usize];
         let head = fs::read(self.root.join(format!("worker-{node}/root-step.head")))?;
         check(
@@ -810,6 +1391,10 @@ impl Hub {
         )?;
         worker.steps += 1;
         let runtime: Vec<Value> = serde_json::from_slice(&ack.runtime_events_json)?;
+        if let Some(clock) = runtime.iter().find(|row| row["caller"] == "manager/clock") {
+            let snapshot = &clock["snapshot"];
+            worker.route_clock = RouteClock::from_snapshot(self.now.tick, snapshot);
+        }
         if let Some(now) = runtime.iter().find_map(|row| {
             (row["caller"] == "manager/clock")
                 .then(|| row["snapshot"]["local_time_us"].as_u64())
@@ -821,16 +1406,23 @@ impl Hub {
             )?;
             worker.last_manager_time_us = now;
         }
-        self.log("AckCommitted", Some(node), json!({
+        let mut detail = json!({
             "logical_step_id": ack.logical_step_id, "durable_step_sequence": ack.durable_step_sequence,
             "root_hash": ack.durable_step_hash, "effects": ack.effects.len(),
-        }))?;
+        });
+        if self.suite.is_some() {
+            detail["native_frame"] = json!({"codec":"rotation.native.v1/Ack","version":1,"path":"runtime/frames.bin",
+                "offset":ack_offset,"length":bytes.len(),"event_id":ack.event_id,"cid":poc_types::hex(&cfg.cid)});
+            detail["root_step"] = json!({"codec":"I1b/root-step-record/v1","path":format!("runtime/worker-{node}/root-step"),
+                "record":ack.durable_step_sequence,"head":poc_types::hex(&ack.durable_step_hash),"witness":ack.witness_receipt});
+        }
+        self.log("AckCommitted", Some(node), detail)?;
         for effect in &ack.effects {
             if let Some(effect) = &effect.kind {
                 self.effect(node, &cfg, &ack, effect)?;
             }
         }
-        if self.m5.is_some() && ack.effects.iter().any(|effect| {
+        if (self.m5.is_some() || self.suite.is_some()) && ack.effects.iter().any(|effect| {
             matches!(&effect.kind,Some(effect::Kind::Lifecycle(e)) if e.event=="terminated" && e.reason=="LocalStop")
         }) {
             let worker=&mut self.workers[node as usize];
@@ -885,45 +1477,19 @@ impl Hub {
         install: Install,
         ack: &p::Ack,
     ) -> M1Result<()> {
-        let descriptor = install.descriptor;
-        require_lifecycle(ack, descriptor.cid, "prepared")?;
-        let ActionKind::Prepare {
-            cid,
-            instance_ref,
-            anchor,
-            provenance_ref,
-            validation_version,
-        } = pending.kind
-        else {
-            return Err(problem("wrong pending M1 Prepare action"));
-        };
-        let execution_bytes = install.execution.encode_checked()?;
-        let execution_ref = Hash32::new(hash_parts(
-            b"PoC/M1/verified-execution/v1",
-            &[&execution_bytes, &ack.durable_step_hash],
-        ));
-        let prepared = PreparedRef {
-            prepare_action: pending.id,
-            worker: self.workers[node as usize].pid,
-            cid,
-            instance_ref,
-            anchor,
-            config_ref: descriptor.plan.config_ref,
-            validation_version,
-            execution_ref,
-            provenance_ref,
-        };
+        let prepared = prepared_from_ack(self.workers[node as usize].pid, &pending, &install, ack)?;
         self.log(
             "Ready",
             Some(node),
             json!({
-                "cid": cid, "action": action_id(pending.id), "anchor": prepared.anchor,
-                "state_root": install.execution.state.root()?, "execution_ref": execution_ref,
+                "cid": prepared.cid, "action": action_id(pending.id), "anchor": prepared.anchor,
+                "state_root": install.execution.state.root()?, "execution_ref": prepared.execution_ref,
                 "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
             }),
         )?;
-        self.commit_manager(node, ManagerInput::PreparationCompleted(prepared))?;
-        self.commit_manager(node, ManagerInput::Schedule(descriptor.plan.session))?;
+        self.commit_manager(node, ManagerInput::PreparationCompleted(prepared.clone()))?;
+        self.commit_manager(node, ManagerInput::Schedule(install.descriptor.plan.session))?;
+        self.release_held_routes(node, &prepared)?;
         self.schedule(self.now.tick, Event::Actions(node))
     }
 
@@ -937,7 +1503,8 @@ impl Hub {
         let member = node % 5;
         match effect {
             effect::Kind::ClockRequest(request) => {
-                let delay = self.m5.map_or(CLOCK_TRANSIT_US,m5::Mode::transit);
+                let delay = self.suite.as_ref().map_or_else(|| self.m5.map_or(CLOCK_TRANSIT_US,m5::Mode::transit), |suite| suite.clocks.rpc_one_way_us);
+                let refresh = self.suite.as_ref().map_or(REFRESH_US, |suite| suite.clocks.replica_refresh_us);
                 let worker = &mut self.workers[node as usize];
                 check(
                     worker.request_seq + 1 == request.request_id,
@@ -956,7 +1523,7 @@ impl Hub {
                     Event::Clock(node, request.request_id),
                 )?;
                 self.schedule(
-                    self.now.tick + REFRESH_US,
+                    self.now.tick + refresh,
                     Event::Grant(node, input::Kind::RequestSample(p::Empty {})),
                 )?;
             }
@@ -1091,22 +1658,131 @@ impl Hub {
             .entry(envelope.message_id.clone())
             .or_default();
         check(
-            *expected + 1 == envelope.attempt,
+            expected.last.checked_add(1) == Some(envelope.attempt),
             "M1 envelope attempt replay",
         )?;
-        *expected = envelope.attempt;
+        expected.last = envelope.attempt;
         let dest = cfg.public_pid(envelope.dst_member_id);
         let key = (node, dest, envelope.channel);
         let (prior, queued) = self.routes.entry(key).or_default();
         check(*queued < ROUTE_BOUND, "M1 link queue exhausted")?;
-        let due = (self.now.tick + LINK_US).max(prior.saturating_add(1));
+        let delay = self.suite.as_ref().map_or(LINK_US, |suite| suite.clocks.region_link_us);
+        let due = (self.now.tick + delay).max(prior.saturating_add(1));
         *prior = due;
         *queued += 1;
         self.log("NetworkAdmitted", Some(node), json!({
             "dest": dest, "message_id": envelope.message_id, "attempt": envelope.attempt,
             "channel": envelope.channel, "due_tick_us": due, "logical_step_id": ack.logical_step_id,
         }))?;
-        self.schedule(due, Event::Deliver(key, envelope))
+        self.schedule(
+            due,
+            Event::Deliver(key, RoutedInput::from_sender_ack(envelope, ack)?),
+        )
+    }
+
+    fn finish_route(&mut self, route: Route) -> M1Result<()> {
+        let pending = &mut self
+            .routes
+            .get_mut(&route)
+            .ok_or_else(|| problem("M1 pending route not found"))?
+            .1;
+        *pending = pending
+            .checked_sub(1)
+            .ok_or_else(|| problem("M1 route already finished"))?;
+        Ok(())
+    }
+
+    fn release_held_routes(&mut self, node: u32, prepared: &PreparedRef) -> M1Result<()> {
+        let manager = &self.workers[node as usize].manager;
+        let Some((events, other)) =
+            take_ready_routes(&mut self.held_routes, node, manager, prepared)
+        else {
+            return Ok(());
+        };
+        for event in events {
+            self.schedule(self.now.tick, event)?;
+        }
+        for (route, frame) in other {
+            let worker = &self.workers[node as usize];
+            let previous = Cid::new(Hash32::new(id32(&frame.envelope.cid)?));
+            if assigned_route(&worker.manager, previous, worker.last_manager_time_us) {
+                self.held_routes
+                    .entry(node)
+                    .or_default()
+                    .push((route, frame));
+            } else {
+                self.finish_route(route)?;
+                let mut detail = frame.detail(route.0);
+                detail["reason"] = json!("held_assignment_retired");
+                self.log("NetworkWithheld", Some(node), detail)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn deliver_route(&mut self, route: Route, frame: RoutedInput) -> M1Result<()> {
+        let (source, dest, _) = route;
+        let src = &self.workers[source as usize];
+        let dst = &self.workers[dest as usize];
+        let mut detail = frame.detail(source);
+        if src.offline || dst.offline {
+            self.finish_route(route)?;
+            return self.log("NetworkDroppedOffline", Some(dest), detail);
+        }
+        let cid = Cid::new(Hash32::new(id32(&frame.envelope.cid)?));
+        let assignment = assigned_route(&dst.manager, cid, dst.last_manager_time_us);
+        // Production controls only completion of a Propose. This is an
+        // already-admitted sender Ack, subject to the ordinary link faults.
+        let linked = self.suite.as_ref().is_none_or(|suite| {
+            suite.faults.participates(src.pid) && suite.faults.participates(dst.pid)
+        });
+        if linked && frame.held_at.is_none() && self.attempts[&frame.envelope.message_id].held {
+            self.finish_route(route)?;
+            return self.log("NetworkHeldDuplicate", Some(dest), detail);
+        }
+        match route_decision(
+            route,
+            &frame,
+            src.into(),
+            dst.into(),
+            self.now.tick,
+            linked,
+            assignment,
+        )? {
+            RouteDecision::Hold => {
+                let message_id = frame.envelope.message_id.clone();
+                let queue = self.held_routes.entry(dest).or_default();
+                let held = hold_original(queue, route, frame, self.now)?;
+                if held {
+                    self.attempts
+                        .get_mut(&message_id)
+                        .expect("admitted native message")
+                        .held = true;
+                } else {
+                    self.finish_route(route)?;
+                }
+                self.log(
+                    if held {
+                        "NetworkHeldForInstall"
+                    } else {
+                        "NetworkHeldDuplicate"
+                    },
+                    Some(dest),
+                    detail,
+                )
+            }
+            RouteDecision::Drop(reason) => {
+                self.finish_route(route)?;
+                detail["reason"] = json!(reason);
+                self.log("NetworkWithheld", Some(dest), detail)
+            }
+            RouteDecision::Deliver => {
+                self.finish_route(route)?;
+                self.log("NetworkDelivered", Some(dest), detail)?;
+                self.grant(dest, frame.into_deliver()).await?;
+                Ok(())
+            }
+        }
     }
 
     fn maybe_publish(&mut self, node: u32, ack: &p::Ack) -> M1Result<()> {
@@ -1115,39 +1791,29 @@ impl Hub {
         }
         let selected = match &self.public.replay.public_state().tail {
             poc_viewer_gfr::Tail::Next(descriptor) => descriptor.clone(),
-            _ if self.scenario.is_some() || self.resume => return Ok(()),
+            _ if self.scenario.is_some() || self.resume || self.suite.is_some() => return Ok(()),
             _ => return Err(problem("M1 expected an assigned session")),
         };
-        let height = (self.public.replay.public_state().entries.len() as u64 + 1)
+        let minimum = (self.public.replay.public_state().entries.len() as u64 + 1)
             .max(selected.plan.window.h_min);
         let worker = &self.workers[node as usize];
-        let Some(body) = worker.regional.bodies.get(&height) else {
+        let Some(cfg) = &worker.config else {
             return Ok(());
         };
-        let digest = body.digest()?;
-        let Some(proof) = worker.regional.proofs.get(digest.as_bytes()) else {
-            return Ok(());
-        };
-        let cfg = self.cfg(node)?;
         if selected.cid.as_bytes() != &cfg.cid {
             return Ok(());
         }
+        let Some((chain, proof)) = worker.regional.finalized_chain(&selected, minimum)? else {
+            return Ok(());
+        };
+        let body = chain.last().expect("finalized regional tip");
+        let height = body.metadata.height;
         check(
             self.public
                 .finality
                 .check(&selected, body, &proof.finalization_bytes),
             "real Final failed historical context verification",
         )?;
-        let chain = (selected.plan.window.h_min..=height)
-            .map(|height| {
-                worker
-                    .regional
-                    .bodies
-                    .get(&height)
-                    .cloned()
-                    .ok_or_else(|| problem("missing complete regional chain"))
-            })
-            .collect::<M1Result<Vec<_>>>()?;
         let result = self
             .public
             .result(selected, chain, proof.finalization_bytes.clone())?;
@@ -1176,13 +1842,13 @@ impl Hub {
             "action": action_id(id), "height": height, "cid": key.cid, "physical_id": key.block_hash,
             "ack": ack.durable_step_hash, "logical_step_id": ack.logical_step_id,
         }))?;
-        let due = if self.force && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0 && height == 11 {
+        let due = if self.force && self.suite.is_none() && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0 && height == 11 {
             self.log("LatePublicationHeld", Some(node), json!({
                 "cid": key.cid, "physical_id": key.block_hash, "height": height, "until_us": l1::ACT_US,
             }))?;
             l1::ACT_US
         } else {
-            self.now.tick + PUBLIC_LINK_US
+            self.now.tick + self.suite.as_ref().map_or(PUBLIC_LINK_US, |suite| suite.clocks.publisher_link_us)
         };
         self.schedule(due, Event::Publish(node, id, result))
     }
@@ -1225,19 +1891,23 @@ impl Hub {
                 }
             };
             let height = row.block.state.metadata.height;
-            check(finalized.is_none_or(|result| self.resume || self.scenario.is_some() || source == result.key())
+            check(finalized.is_none_or(|result| self.resume || self.scenario.is_some() || self.suite.is_some() || source == result.key())
                 && height == (before + offset + 1) as u64,
                 "G append identity or height does not match its finalized result")?;
             if let Some(identity) = row.block.physical_digest {
-                check(source.block_hash == identity && !row.block.native_block.kept.is_empty(),
-                    "G physical block lost result identity or the fixture transaction")?;
-                let physical = match finalized {
-                    Some(result) if result.key() == source => result.clone(),
-                    _ => self.accepted_result(identity)?,
-                };
+                check(
+                    !row.block.native_block.kept.is_empty(),
+                    "G physical block lost the fixture transaction",
+                )?;
+                let parent = accepted_physical_parent(
+                    &self.root,
+                    self.public.replay.public_state(),
+                    row,
+                    finalized,
+                )?;
                 self.log("GAccepted", None, json!({
                     "height": height, "cid": source.cid, "physical_id": identity,
-                    "parent": physical.result().block.parent, "native_hash": row.block.native_hash,
+                    "parent": parent, "covering_result":source, "native_hash": row.block.native_hash,
                     "state_root": row.block.state.root()?, "position": row.position,
                 }))?;
             } else {
@@ -1248,17 +1918,85 @@ impl Hub {
                     "position": row.position,
                 }))?;
             }
+            if self.suite.is_some() { self.archive_g_acceptance(row, source)?; }
         }
+        let genesis_height = self.public.replay.public_state().genesis.anchor.block.height;
+        let mut committed = genesis_height.checked_add(before as u64).ok_or_else(||problem("Force replay height overflow"))?;
         for (sequence, delivery) in &records {
             self.record_delivery(*sequence, delivery, finalized)?;
+            if let Some(suite) = &self.suite {
+                let record = delivery.record();
+                let height = g1::commit_height(committed, record)?;
+                if let Some(target)=suite.end.first_covering(height) {
+                    self.freeze_suite_prefix(self.now.tick, &record.position, height,
+                        &json!({"trigger":"first_g_covering","target":target,"previous_height":committed,
+                            "replay_record_sequence":sequence,"record_id":delivery.id(),"causal_event_id":self.now.id,"wave":self.now.wave}))?;
+                }
+                committed=height;
+            }
         }
-        if (self.scenario.is_some() || self.resume) && records.is_empty() {
+        if self.suite.is_some() {
+            check(genesis_height.checked_add(self.public.replay.public_state().entries.len() as u64) == Some(committed),
+                "Force authoritative record heights disagree with G")?;
+        }
+        if (self.scenario.is_some() || self.resume || self.suite.is_some()) && records.is_empty() {
             return Ok(());
         }
         let records: Arc<[_]> = records.into();
         for node in 0..15 {
             self.schedule(self.now.tick, Event::ApplyRecords(node, Arc::clone(&records)))?;
         }
+        Ok(())
+    }
+
+    fn freeze_suite_prefix(&mut self, tick_us:u64, position:&ReplayPosition, height:u64, boundary:&Value) -> M1Result<()> {
+        let chain = poc_viewer_gfr::chain(&self.public.replay);
+        let count = height.checked_sub(chain.genesis.anchor.block.height).ok_or_else(||problem("Force freeze before genesis"))?;
+        let entries = chain.entries.get(..usize::try_from(count)?).ok_or_else(||problem("Force freeze beyond authoritative G"))?;
+        let at_boundary = || poc_viewer_gfr::ChainView { genesis:chain.genesis, entries, pc:Some(position) };
+        let suite = self.suite.as_mut().expect("Force mode");
+        suite.evidence.freeze_prefix(tick_us,at_boundary(),boundary)?;
+        suite.end.freeze(tick_us,at_boundary())
+    }
+
+    fn suite_end_boundary(&mut self, next_tick:Option<u64>) -> M1Result<Option<g1::Stop>> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        if let Some(tick_us)=suite.end.tick_freeze_due(next_tick) {
+            suite.end.tick_freeze_observed=true;
+            let state=self.public.replay.public_state();
+            let boundary=json!({"trigger":"at_tick","target_tick_us":tick_us,"last_processed_tick_us":self.now.tick,
+                "last_processed_wave":self.now.wave,"causal_event_id":self.now.id});
+            if let Some(position)=state.pc.clone() {
+                let height=state.genesis.anchor.block.height.checked_add(state.entries.len() as u64)
+                    .ok_or_else(||problem("Force replay height overflow"))?;
+                self.freeze_suite_prefix(tick_us,&position,height,&boundary)?;
+            } else {
+                suite.evidence.record(tick_us,"gfr","hub","FreezePositionUnavailable",&boundary,TraceOutcome::Wait)?;
+            }
+        }
+        Ok(self.suite.as_ref().expect("Force mode").end.stop_at_boundary(self.now.tick,next_tick))
+    }
+
+    fn archive_g_acceptance(&mut self, row: &ChainEntry, source: ResultKey) -> M1Result<()> {
+        let state = self.public.replay.public_state();
+        let height = row.block.virtual_block.metadata.height;
+        let result_path = covering_result_path(&self.root, &state.entries, source)?;
+        let archive = self.root.parent().ok_or_else(|| problem("Force evidence root missing"))?;
+        let ancestry = evidence::from_path(archive, &result_path)?;
+        let selected = state.publications.results.get(&source).ok_or_else(|| problem("Force G acceptance proof not indexed"))?;
+        let q = selected.q_avail.ok_or_else(|| problem("Force G acceptance has no actual q_avail"))?;
+        let public_bytes = evidence::from_path(archive, &self.root.join("espresso").join(format!("{q:04}.bin")))?;
+        let position = poc_types::hex(&checked(poc_viewer_gfr::encode_position(&row.position))?);
+        let record = json!({"height":height,"accepted_us":self.now.tick,"accept_seq":self.trace_seq,
+            "entry_gpos":position,"position":row.position,"q_avail":q,"physical_digest":row.block.physical_digest,"source":source,
+            "publication_ref":public_bytes,"physical_ancestry_ref":ancestry,"virtual_block":row.block.virtual_block,"native_block":row.block.native_block,
+            "native_hash":row.block.native_hash,"state":row.block.state});
+        durable_file(&self.root.join("g-accepted").join(format!("{height:06}.json")),&serde_json::to_vec(&record)?)?;
+        let item = RowAcceptance { height, accept_seq:self.trace_seq, accepted_us:self.now.tick,
+            source_ref:public_bytes, physical_ancestry_ref:ancestry };
+        let entries = &mut self.suite.as_mut().expect("Force mode").delivery_inputs.accepts;
+        check(entries.insert(height,item).is_none(), "Force G acceptance was recorded twice")?;
+        for role in 0..2 { self.schedule(self.now.tick,Event::SuiteDeliveryCapture(role))?; }
         Ok(())
     }
 
@@ -1321,6 +2059,37 @@ impl Hub {
                 "plan_basis_height":state.plan_bases[&descriptor.cid].height,"l1_floor":state.l1_floor}))?;
             return Ok(());
         }
+        if self.suite.is_some() {
+            for event in &record.events {
+                if let LifecycleBody::SessionAssigned { descriptor } = &event.body {
+                    let anchor = &descriptor.anchor;
+                    if anchor.block.height > self.public.inputs.genesis.anchor.block.height
+                        && self.history.last().and_then(|step| step.chain.last()).map(|tip| tip.digest()).transpose()? != Some(anchor.block.block_id)
+                    {
+                        let accepted = match finalized {
+                            Some(value) if value.key().block_hash == anchor.block.block_id => value.clone(),
+                            _ => self.accepted_result(anchor.block.block_id)?,
+                        };
+                        let prior = accepted.result();
+                        let basis = self.public.replay.public_state().plan_bases.get(&prior.descriptor.cid).map(|basis| basis.encode());
+                        self.history.push(AnchorStep { descriptor: prior.descriptor.clone(), chain: prior.chain.clone(),
+                            final_proof: prior.final_proof.clone(), plan_basis: basis });
+                    }
+                    let file = self.root.join(format!("descriptor-b{}-r{}.bin", descriptor.plan.session.beta, descriptor.plan.session.r));
+                    durable_file(&file, &descriptor.encode_checked()?)?;
+                    let binding = json!({"assignment_position":record.position,"record_id":delivery.id(),
+                        "session":descriptor.plan.session,"cid":descriptor.cid,"events":record.events});
+                    durable_file(&file.with_extension("assignment.json"), &serde_json::to_vec(&binding)?)?;
+                }
+            }
+            let suite=self.suite.as_mut().expect("Force mode");
+            let release=suite.governance.resolve(record,self.public.replay.public_state(),self.now.tick,&mut suite.evidence)?;
+            self.suite_release(release)?;
+            if record.position.kind == ReplayKind::Expire {
+                self.log("PublicHalt",None,json!({"position":record.position,"record_id":delivery.id()}))?;
+            }
+            return Ok(());
+        }
         if let [closed, assigned] = record.events.as_slice()
             && let (
                 LifecycleBody::SessionClosed {
@@ -1344,6 +2113,7 @@ impl Hub {
                 descriptor: prior.descriptor.clone(),
                 chain: prior.chain.clone(),
                 final_proof: prior.final_proof.clone(),
+                plan_basis: None,
             });
             durable_file(
                 &self
@@ -1389,10 +2159,11 @@ impl Hub {
                     descriptor: prior.result().descriptor.clone(),
                     chain: prior.result().chain.clone(),
                     final_proof: prior.result().final_proof.clone(),
+                    plan_basis: None,
                 });
                 self.pending_control = false;
                 self.governance_applied = true;
-                self.journal("Applied", activation.clone())?;
+                if self.suite.is_none() { self.journal("Applied", activation.clone())?; }
             }
             self.log("ForceActivated", None, activation)?;
         } else if self.m5.is_some() && record.position.kind==ReplayKind::Expire {
@@ -1419,7 +2190,27 @@ impl Hub {
 
     async fn run_inner(&mut self) -> M1Result<()> {
         self.spawn().await?;
-        if self.force {
+        if let Some(suite) = &self.suite {
+            let fault_input = suite.fault_input.clone();
+            let slot_us = self.public.inputs.config.l1_block_us;
+            let end = suite.end.condition.hard_end_us;
+            let finality_us = suite.clocks.l1_finality_us;
+            for input in fault_input {
+                self.schedule(input.batch.tick_us, Event::SuiteFault(input))?;
+            }
+            self.schedule(0, Event::SuiteDeliverL1(0))?;
+            self.schedule(0, Event::SuiteSlowL1(Some(0)))?;
+            self.suite_schedule_delivery_l1(0)?;
+            self.schedule(100_000,Event::SuiteBatchPrepare)?;
+            self.schedule(10 * SECOND, Event::Heartbeat)?;
+            self.schedule(0, Event::SuiteProbeRound(0))?;
+            self.schedule(100_000, Event::SuiteGovernancePoll)?;
+            for signer in 0..3 { self.schedule(1_000, Event::SuiteSignerClock(signer))?; }
+            for slot in 1..=end / slot_us {
+                self.schedule(slot * slot_us, Event::SuiteMine(slot))?;
+                self.schedule(slot * slot_us + finality_us, Event::SuiteFinalize(slot))?;
+            }
+        } else if self.force {
             self.schedule_l1()?;
         }
         fs::create_dir(self.root.join("results"))?;
@@ -1461,9 +2252,26 @@ impl Hub {
             }
         }
         let mut cutoff_scheduled = false;
-        while let Some((&next, _)) = self.events.first_key_value() {
+        loop {
+            let next=self.events.first_key_value().map(|(&key,_)|key);
             let height = self.public.replay.public_state().entries.len();
-            if self.reached_cutoff() && next.tick > self.now.tick {
+            if self.suite.is_some() {
+                if cutoff_scheduled {
+                    if !self.events.first_key_value().is_some_and(|(key,event)| key.tick==self.now.tick && matches!(event,Event::CutoffRetire(_))) {break;}
+                } else if let Some(stop)=self.suite_end_boundary(next.map(|key|key.tick))? {
+                    self.suite.as_mut().expect("Force mode").end.stopped=Some(stop);
+                    if self.now.tick<stop.tick_us {
+                        self.now=Key{tick:stop.tick_us,wave:0,tie:[0;32],id:0};
+                    }
+                    let active = self.workers.iter().filter(|worker| worker.launched && !worker.terminal)
+                        .map(|worker| u32::from(worker.pid.get())).collect::<Vec<_>>();
+                    for node in active { self.schedule(stop.tick_us,Event::CutoffRetire(node))?; }
+                    cutoff_scheduled=true;
+                    continue;
+                }
+            }
+            let Some(next)=next else {break};
+            if self.suite.is_none() && self.reached_cutoff() && next.tick > self.now.tick {
                 if cutoff_scheduled {
                     break;
                 }
@@ -1484,7 +2292,7 @@ impl Hub {
                 continue;
             }
             let (key, event) = self.events.pop_first().expect("peeked M1 next event");
-            if key.tick > if self.scenario.is_some() || self.resume { 60 * SECOND } else { CUT_US } {
+            if self.suite.is_none() && key.tick > if self.scenario.is_some() || self.resume { 60 * SECOND } else { CUT_US } {
                 return Err(problem(format!("M1 virtual cutoff at G height {height}")));
             }
             self.now = key;
@@ -1524,14 +2332,23 @@ impl Hub {
                 Event::Grant(node, kind) => {
                     if self.workers[node as usize].offline { continue; }
                     if self.workers[node as usize].terminal
+                        && self.suite.is_none()
                         && matches!(kind, input::Kind::RequestSample(_) | input::Kind::Sample(_))
                     {
                         continue;
                     }
+                    if let Some(suite) = &self.suite && let input::Kind::WorkCompleted(work) = &kind {
+                        let worker = &self.workers[node as usize];
+                        if worker.terminal || worker.config.as_ref().is_none_or(|cfg| work.cid != cfg.cid)
+                            || (work.kind == p::WorkKind::Propose as i32 && !suite.faults.produce(worker.pid.region())) {
+                            self.log("WorkWithheld",Some(node),json!({"work":work}))?;
+                            continue;
+                        }
+                    }
                     self.grant(node, kind).await?;
                 }
                 Event::Clock(node, request_id) => {
-                    if self.workers[node as usize].offline || self.workers[node as usize].terminal {
+                    if self.workers[node as usize].offline || (self.suite.is_none() && self.workers[node as usize].terminal) {
                         continue;
                     }
                     let cfg = self.cfg(node)?;
@@ -1550,11 +2367,11 @@ impl Hub {
                         as_of_tick_us: self.now.tick,
                         node_time_at_as_of_us: i64::try_from(self.now.tick)? + profile.epsilon_us,
                         uncertainty_us: profile.epsilon_us.unsigned_abs(),
-                        lease_end_tick_us: self.now.tick + LEASE_US,
+                        lease_end_tick_us: self.now.tick + self.suite.as_ref().map_or(LEASE_US, |suite| suite.clocks.replica_lease_us),
                     };
                     self.log("ClockServiceSample", Some(node), json!(sample))?;
                     self.schedule(
-                        self.now.tick + self.m5.map_or(CLOCK_TRANSIT_US,m5::Mode::transit),
+                        self.now.tick + self.suite.as_ref().map_or_else(|| self.m5.map_or(CLOCK_TRANSIT_US,m5::Mode::transit), |suite| suite.clocks.rpc_one_way_us),
                         Event::Grant(node, input::Kind::Sample(sample)),
                     )?;
                 }
@@ -1567,22 +2384,17 @@ impl Hub {
                         self.grant(node, input::Kind::TimerFired(timer)).await?;
                     }
                 }
-                Event::Deliver(key, envelope) => {
-                    let route = self
-                        .routes
-                        .get_mut(&key)
-                        .ok_or_else(|| problem("M1 pending route not found"))?;
-                    route.1 -= 1;
-                    if self.workers[key.1 as usize].offline || self.workers[key.0 as usize].offline {
-                        self.log("NetworkDroppedOffline", Some(key.1), json!({"src":key.0,"message_id":envelope.message_id}))?;
-                        continue;
-                    }
-                    self.log("NetworkDelivered", Some(key.1), json!({
-                        "src": key.0, "channel": key.2, "message_id": envelope.message_id, "attempt": envelope.attempt,
-                    }))?;
-                    self.grant(key.1, input::Kind::Deliver(envelope)).await?;
+                Event::Deliver(route, frame) => {
+                    self.deliver_route(route, frame).await?;
                 }
                 Event::Publish(node, action, result) => {
+                    if let Some(suite) = &self.suite && (!suite.faults.publish(self.workers[node as usize].pid.region())
+                        || !suite.faults.service(Service::Ordering)) {
+                        let retry = self.now.tick + suite.clocks.governance_poll_us;
+                        self.log("PublicationWithheld",Some(node),json!({"key":result.key(),"action":action_id(action)}))?;
+                        self.schedule(retry, Event::Publish(node, action, result))?;
+                        continue;
+                    }
                     if self.m5.is_some_and(|mode| self.now.tick < mode.recovery()
                         && self.now.tick + FINALIZE_US >= mode.stall()) {
                         self.log("LatePublicationHeld",Some(node),json!({"height":result.result().block.metadata.height,
@@ -1599,11 +2411,11 @@ impl Hub {
                         self.publication_pending=false;
                         continue;
                     }
-                    if (self.scenario.is_some() || self.resume) && !self.public.espresso_idle() {
+                    if (self.scenario.is_some() || self.resume || self.suite.is_some()) && !self.public.espresso_idle() {
                         self.schedule(self.now.tick + FINALIZE_US, Event::Publish(node, action, result))?;
                         continue;
                     }
-                    if self.force && self.scenario.is_none() && !self.resume && self.now.tick == l1::ACT_US && self.wall_pause_ms != 0 {
+                    if self.force && self.suite.is_none() && self.scenario.is_none() && !self.resume && self.now.tick == l1::ACT_US && self.wall_pause_ms != 0 {
                         tokio::time::sleep(Duration::from_millis(self.wall_pause_ms)).await;
                     }
                     let staged = self.public.propose(result, self.now.tick)?;
@@ -1622,6 +2434,7 @@ impl Hub {
                     let detail = self.public.finalize(staged, self.now.tick)?;
                     self.log("PublisherRecorded", None, detail)?;
                     self.replay(Some(&result))?;
+                    if self.suite.is_some() { self.suite_ordering(self.public.finalized_row(self.public.next_q - 1)?)?; }
                     if self.scenario.is_some() || self.m5.is_some() {
                         let block = self.public.finalized_row(self.public.next_q - 1)?;
                         self.advertise_espresso(block)?;
@@ -1629,7 +2442,7 @@ impl Hub {
                             self.journal("RecoveryObserved", json!({"height":result.result().block.metadata.height,"cid":result.key().cid}))?;
                         }
                     }
-                    if self.force && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0
+                    if self.force && self.suite.is_none() && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0
                         && result.result().block.metadata.height == 11
                     {
                         check(self.public.replay.public_state().branch == 1
@@ -1642,6 +2455,174 @@ impl Hub {
                         }))?;
                     }
                     self.publication_pending = false;
+                }
+                Event::SuiteFault(batch) => {
+                    let id = batch.batch.batch_id;
+                    let restores_slow_l1 = batch.batch.operations.iter().any(|op| matches!(op,
+                        FaultOperation::ReaderMaterial{reader,stream:ReaderStream::L1Control,available:true,..}
+                            if reader==g1::SLOW_PUBLIC_READER)
+                        || matches!(op,FaultOperation::Service{service:Service::L1Reader,available:true}));
+                    let seq = self.suite.as_mut().expect("Force mode").commit_fault(&self.root, batch, self.now.tick)?;
+                    self.log("FaultBatchCommitted", None, json!({"batch_id":id,"receipt_seq":seq}))?;
+                    if restores_slow_l1 {
+                        self.schedule(self.now.tick,Event::SuiteSlowL1(None))?;
+                    }
+                }
+                Event::SuiteMine(slot) => {
+                    let host = &mut self.suite.as_mut().expect("Force mode").l1;
+                    let tick = host.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?;
+                    l1::ready(&tick)?;
+                    let deployment = slot == host.config.genesis_origin;
+                    if deployment { host.deploy(slot)?; }
+                    let mined = host.apply(l1_adapter::Action::Mine { slot })?;
+                    let block = &l1::ready(&mined)?["included_block"];
+                    if deployment {
+                        host.verify_deployment(block)?;
+                        self.log("AuthorityDeployed",None,json!({"height":slot,"receipts":block["receipts"],"events":block["events"]}))?;
+                    }
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    suite.included.insert(slot,block.clone());
+                    let release=suite.governance.receipt(block,false,self.now.tick,&mut suite.evidence)?;
+                    let delivery=suite.delivery_inputs.leaf.as_ref().map(|leaf|leaf.observe_inclusion(&mined,self.now.tick,self.now.tick,&mut suite.delivery_inputs.next_event_id)).transpose()?.flatten();
+                    self.suite_release(release)?;
+                    if let Some(delivery)=delivery { self.suite_record_delivery_event(&delivery)?; }
+                    self.log("L1Included", None, json!({"height":slot,"block":block}))?;
+                }
+                Event::SuiteFinalize(slot) => {
+                    let host = &mut self.suite.as_mut().expect("Force mode").l1;
+                    let tick = host.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?;
+                    l1::ready(&tick)?;
+                    let finalized = host.apply(l1_adapter::Action::Finalize { through_height: slot })?;
+                    l1::ready(&finalized)?;
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let block=suite.included.get(&slot).ok_or_else(||problem("finalized Force block missing"))?;
+                    let release=suite.governance.receipt(block,true,self.now.tick,&mut suite.evidence)?;
+                    let delivery=suite.delivery_inputs.leaf.as_ref().map(|leaf|leaf.observe_finality(&finalized,&mut suite.delivery_inputs.next_event_id)).transpose()?.flatten();
+                    self.suite_release(release)?;
+                    if let Some(delivery)=delivery { self.suite_record_delivery_event(&delivery)?; }
+                    self.suite_advertise_l1(slot)?;
+                    self.log("L1Finalized", None, json!({"height":slot}))?;
+                    self.schedule(self.now.tick, Event::SuiteDeliverL1(slot))?;
+                    self.suite_schedule_delivery_l1(slot)?;
+                    let delay=self.suite.as_ref().expect("Force mode").clocks.public_reader_delivery_us[1];
+                    self.schedule(self.now.tick+delay,Event::SuiteSlowL1(Some(slot)))?;
+                }
+                Event::SuiteDeliverL1(height) => {
+                    let covered = self.public.public_l1().finalized_tip().map(|tip| tip.height);
+                    let next = covered.map_or(0, |height| height + 1);
+                    for block in next..=height {
+                        let suite = self.suite.as_mut().expect("Force mode");
+                        if !suite.faults.service(Service::L1Reader)
+                            || !suite.faults.reader("public-a", ReaderStream::L1Control, &format!("b{block}")) { break; }
+                        let row = suite.l1.deliver("public-a", block)?;
+                        self.public.deliver_anvil(row.verified_block())?;
+                        if block == 0 { suite.included.insert(0,row.verified_block().clone()); }
+                        self.log("L1ReaderVisible", None, json!({"reader":"public-a","height":block}))?;
+                    }
+                    if height==0 { self.suite_advertise_l1(0)?; }
+                    self.replay(None)?;
+                }
+                Event::SuiteSlowL1(announced) => self.suite_slow_l1(announced)?,
+                Event::SuiteSlowOrdering(block) => self.suite_slow_ordering(block)?,
+                Event::SuiteProbeRound(round) => {
+                    let suite = self.suite.as_mut().expect("Force mode");
+                    let period = suite.clocks.probe_round_us;
+                    let response = suite.clocks.probe_response_us;
+                    let close = suite.clocks.probe_close_us;
+                    let requests = suite.probe_round(round)?;
+                    for request in requests { self.schedule(self.now.tick + response / 2, Event::SuiteProbeReply(request))?; }
+                    for region in 0..3 { self.schedule(self.now.tick + close, Event::SuiteProbeClose(round, RegionId::new(region)?))?; }
+                    self.schedule(self.now.tick + period, Event::SuiteProbeRound(round + 1))?;
+                }
+                Event::SuiteProbeReply(request) => {
+                    let suite = self.suite.as_mut().expect("Force mode");
+                    let delay = suite.clocks.probe_response_us - suite.clocks.probe_response_us / 2;
+                    if let Some(ack) = suite.answer_probe(request, self.now.tick)? {
+                        self.schedule(self.now.tick + delay, Event::SuiteProbeReceive(ack))?;
+                    }
+                }
+                Event::SuiteProbeReceive(ack) => self.suite.as_mut().expect("Force mode").receive_probe(ack, self.now.tick)?,
+                Event::SuiteProbeClose(round, region) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let delays=suite.clocks.signer_reader_delivery_us;
+                    let (count,report) = suite.close_probe(&self.root, &self.public.inputs.registry, round, region, self.now.tick)?;
+                    let report=count.map(|_| Arc::new(report));
+                    for (signer, delay) in delays.into_iter().enumerate() {
+                        self.schedule(self.now.tick+10_000+delay,Event::SuiteSignerProbe(signer as u8,round,region,self.now.tick,report.clone()))?;
+                    }
+                    self.log("ProbeReport", None, json!({"round":round,"region":region,"authenticated_replies":count}))?;
+                }
+                Event::SuiteSignerClock(signer) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    suite.governance.clock(signer,self.now.tick,suite.clocks.rpc_one_way_us,suite.clocks.replica_lease_us,&mut suite.evidence)?;
+                    let delay=suite.clocks.replica_refresh_us;
+                    self.schedule(self.now.tick+delay,Event::SuiteSignerClock(signer))?;
+                }
+                Event::SuiteSignerL1(signer,height) => {
+                    let name=format!("signer-{signer}");
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    for h in suite.governance.next_l1_height(signer)..=height {
+                        if !suite.faults.service(Service::L1Reader)||!suite.faults.reader(&name,ReaderStream::L1Control,&format!("b{h}")){break;}
+                        let row=suite.l1.deliver(&name,h)?;
+                        suite.governance.l1(signer,self.now.tick,row.verified_block(),&self.public.inputs,&mut suite.evidence)?;
+                    }
+                    let released=suite.governance.observe(signer,self.now.tick,&self.public,&suite.l1,&mut suite.evidence)?;
+                    self.suite_release(released)?;
+                }
+                Event::SuiteSignerOrdering(signer,row) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let name=format!("signer-{signer}");
+                    if suite.faults.reader(&name,ReaderStream::Espresso,&format!("q{}",row.proposal.q)) {
+                        suite.governance.espresso(signer,self.now.tick,(*row).clone(),&mut suite.evidence)?;
+                    }
+                    let release=suite.governance.observe(signer,self.now.tick,&self.public,&suite.l1,&mut suite.evidence)?;
+                    self.suite_release(release)?;
+                }
+                Event::SuiteSignerProbe(signer,round,region,produced,report) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let release=if let Some(report)=report {
+                        suite.governance.probe(signer,self.now.tick,produced,region,round,&report,&mut suite.evidence)?
+                    } else {
+                        suite.governance.probe_unavailable(signer,self.now.tick,produced,region,round,&mut suite.evidence)?
+                    };
+                    self.suite_release(release)?;
+                }
+                Event::SuiteSignerSign(signer,id) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let release=suite.governance.sign_due(signer,id,self.now.tick,&mut suite.evidence)?;
+                    self.suite_release(release)?;
+                }
+                Event::SuitePrepareTx(id) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    if !suite.l1.lane_available(L1Lane::Governance) {
+                        suite.evidence.record(self.now.tick,"l1-driver","governance","GovernanceNonceWait",&json!({"request_id":id}),TraceOutcome::Wait)?;
+                        let retry=self.now.tick+suite.clocks.governance_poll_us;
+                        self.schedule(retry,Event::SuitePrepareTx(id))?;
+                        continue;
+                    }
+                    let release=suite.governance.prepare_due(id,suite.l1.next_nonce,self.now.tick,&mut suite.evidence)?;
+                    self.suite_release(release)?;
+                }
+                Event::SuiteGovernancePoll => {
+                    for which in 0..3 {
+                        let suite=self.suite.as_mut().expect("Force mode");
+                        let release=suite.governance.observe(which,self.now.tick,&self.public,&suite.l1,&mut suite.evidence)?;
+                        self.suite_release(release)?;
+                    }
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    let release=suite.governance.poll(self.now.tick,&mut suite.evidence)?;
+                    let period=suite.clocks.governance_poll_us;
+                    self.suite_release(release)?;
+                    self.schedule(self.now.tick+period,Event::SuiteGovernancePoll)?;
+                }
+                Event::SuiteDeliveryL1(role,height) => self.suite_deliver_l1_role(role,height)?,
+                Event::SuiteDeliveryOrdering(role,row) => self.suite_deliver_ordering_role(role,row)?,
+                Event::SuiteDeliveryCapture(role) => self.suite_capture_delivery_source(role)?,
+                Event::SuiteTryDa(role) => self.suite_try_da(role)?,
+                Event::SuiteBatchPrepare => self.suite_prepare_batch()?,
+                Event::SuiteSignerDerived(signer,event) => {
+                    let suite=self.suite.as_mut().expect("Force mode");
+                    suite.governance.receive_derived(signer,&event,self.now.tick,&mut suite.evidence)?;
                 }
                 Event::L1(event) => self.run_l1(event)?,
                 Event::M4Batch(height)=>self.m4_batch(height)?,
@@ -1680,6 +2661,7 @@ impl Hub {
                             "live_at_proposal":row.proposal.live_at_proposal}))?;
                     }
                     self.replay(None)?;
+                    if self.suite.is_some() { self.suite_ordering(row.clone())?; }
                     self.advertise_espresso(row)?;
                 }
                 Event::GovernancePoll => {
@@ -1753,6 +2735,7 @@ impl Hub {
                 }
             }
         }
+        if let Some(suite)=&self.suite { return check(suite.end.stopped.is_some(),"Force run ended without an observed stop boundary"); }
         if self.m5.is_some() {return check(self.reached_cutoff(),"M5 acceptance cutoff not reached");}
         if self.resume {return check(self.reached_cutoff() && self.conflict_seen,"M4 cutoff failed");}
         if self.scenario.is_some() {
@@ -2033,6 +3016,19 @@ impl Hub {
     }
 
     fn heartbeat(&mut self) -> M1Result<()> {
+        if let Some(suite) = &self.suite {
+            let period = suite.clocks.espresso_heartbeat_us;
+            let delay = suite.clocks.espresso_finalize_us;
+            if !suite.faults.service(Service::Ordering) {
+                return self.schedule(self.now.tick + period, Event::Heartbeat);
+            }
+            if !self.public.espresso_idle() {
+                return self.schedule(self.now.tick + delay, Event::Heartbeat);
+            }
+            let q = self.public.heartbeat(self.now.tick, None)?;
+            self.schedule(self.now.tick + delay, Event::FinalizeHeartbeat(q))?;
+            return self.schedule(self.now.tick + period, Event::Heartbeat);
+        }
         if let Some(mode)=self.m5 {
             let stalled=(mode.stall()..mode.recovery()).contains(&self.now.tick);
             let crosses_start=self.now.tick<mode.stall() && self.now.tick+FINALIZE_US>=mode.stall();
@@ -2065,6 +3061,460 @@ impl Hub {
         let q = self.public.heartbeat(self.now.tick, frozen)?;
         self.schedule(self.now.tick + FINALIZE_US, Event::FinalizeHeartbeat(q))?;
         self.schedule(self.now.tick + gov::HEARTBEAT, Event::Heartbeat)
+    }
+
+    fn suite_release(&mut self, actions: fsgov::Released) -> M1Result<()> {
+        for (signer,request_id) in actions.sign {
+            self.schedule(self.now.tick+fsgov::SIGN_DELAY_US,Event::SuiteSignerSign(signer,request_id))?;
+        }
+        if let Some(request_id)=actions.prepare {
+            self.schedule(self.now.tick+fsgov::SEND_DELAY_US,Event::SuitePrepareTx(request_id))?;
+        }
+        if let Some(tx)=actions.tx {
+            let suite=self.suite.as_mut().expect("Force mode");
+            let hide = !suite.l1.was_queued(tx.tx_hash) && suite.faults.take_lost_reply(L1Lane::Governance);
+            let archive=self.root.parent().ok_or_else(||problem("Force attempt root missing"))?;
+            let receipt=suite.l1.enqueue(archive,self.now.tick,tx.clone(),hide)?;
+            self.log("GovernanceActionReleased",None,json!({"tx":tx,"receipt":receipt}))?;
+        }
+        Ok(())
+    }
+
+    fn suite_advertise_l1(&mut self, height:u64) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        let block=suite.included.get(&height).ok_or_else(||problem("advertised Force header missing"))?;
+        let delays=suite.clocks.signer_reader_delivery_us;
+        for (signer,_) in delays.iter().enumerate() {
+            suite.governance.advertise_l1(signer as u8,self.now.tick,block,&mut suite.evidence)?;
+        }
+        for (signer,delay) in delays.into_iter().enumerate(){
+            self.schedule(self.now.tick+delay,Event::SuiteSignerL1(signer as u8,height))?;
+        }
+        Ok(())
+    }
+
+    fn suite_ordering(&mut self,row:FinalizedBlock) -> M1Result<()> {
+        let row=Arc::new(row);
+        let suite=self.suite.as_mut().expect("Force mode");
+        let delays=suite.clocks.signer_reader_delivery_us;
+        let batch_delays=suite.clocks.public_reader_delivery_us;
+        for (signer,_) in delays.iter().enumerate() {
+            suite.governance.advertise_espresso(signer as u8,self.now.tick,&row,&mut suite.evidence)?;
+        }
+        for (signer,delay) in delays.into_iter().enumerate(){
+            self.schedule(self.now.tick+delay,Event::SuiteSignerOrdering(signer as u8,Arc::clone(&row)))?;
+        }
+        for (role,delay) in batch_delays.into_iter().enumerate() {
+            self.schedule(self.now.tick+delay,Event::SuiteDeliveryOrdering(role,Arc::clone(&row)))?;
+        }
+        self.schedule(self.now.tick+batch_delays[1],Event::SuiteSlowOrdering(row))?;
+        Ok(())
+    }
+
+    fn suite_slow_l1(&mut self, announced: Option<u64>) -> M1Result<()> {
+        let suite = self.suite.as_mut().expect("Force mode");
+        let name = g1::SLOW_PUBLIC_READER;
+        let slow = &mut suite.slow_public;
+        if let Some(height) = announced {
+            slow.advertised_l1 = Some(slow.advertised_l1.map_or(height, |old| old.max(height)));
+        }
+        let Some(through) = slow.advertised_l1 else {
+            return Ok(());
+        };
+        let next = slow.delivered_l1.map_or(0, |height| height + 1);
+        for height in next..=through {
+            if !suite.faults.service(Service::L1Reader)
+                || !suite
+                    .faults
+                    .reader(name, ReaderStream::L1Control, &format!("b{height}"))
+            {
+                suite.evidence.record(
+                    self.now.tick,
+                    "l1-driver",
+                    name,
+                    "SlowGfrL1Withheld",
+                    &json!({"height":height,
+                    "advertised_through":through,"verified_through":slow.delivered_l1}),
+                    TraceOutcome::Wait,
+                )?;
+                break;
+            }
+            let (block, commands) = suite.l1.deliver_with_commands(name, height)?;
+            check(
+                block.domain() == suite.l1.gateway.domain()
+                    && block.reader() == name
+                    && block.height() == height,
+                "slow GFR L1 block does not belong to its named gateway reader",
+            )?;
+            slow.reader.receive_l1(&block, &self.public.inputs)?;
+            slow.delivered_l1 = Some(height);
+            let refs = suite.evidence.delivered_l1_refs(commands)?;
+            suite.evidence.record(self.now.tick,"l1-driver",name,"SlowGfrL1Delivered",&json!({"height":height,
+                "advertised_through":through,"block_hash":block.verified_block()["hash"],"commands":refs}),TraceOutcome::Committed)?;
+        }
+        self.suite_advance_slow_public()
+    }
+
+    fn suite_slow_ordering(&mut self, block: Arc<FinalizedBlock>) -> M1Result<()> {
+        let suite = self.suite.as_mut().expect("Force mode");
+        let name = g1::SLOW_PUBLIC_READER;
+        let q = block.proposal.q;
+        let raw_ref = suite.evidence.ordering_ref(q)?;
+        let input = json!({"q":q,"theta_us":block.proposal.theta_us.0,"raw_ref":raw_ref});
+        if !suite
+            .faults
+            .reader(name, ReaderStream::Espresso, &format!("q{q}"))
+        {
+            suite.evidence.record_at(
+                block.finalized_at_us.0,
+                self.now.tick,
+                "ordering",
+                name,
+                "SlowGfrOrderingWithheld",
+                &input,
+                TraceOutcome::Wait,
+            )?;
+            return Ok(());
+        }
+        suite
+            .slow_public
+            .reader
+            .receive_espresso((*block).clone(), self.now.tick)?;
+        suite.evidence.record_at(
+            block.finalized_at_us.0,
+            self.now.tick,
+            "ordering",
+            name,
+            "SlowGfrOrderingDelivered",
+            &input,
+            TraceOutcome::Committed,
+        )?;
+        self.suite_advance_slow_public()
+    }
+
+    fn suite_advance_slow_public(&mut self) -> M1Result<()> {
+        let suite = self.suite.as_mut().expect("Force mode");
+        let slow = &mut suite.slow_public;
+        let (status, commits) = slow.reader.advance_with_status(&self.public)?;
+        for commit in commits {
+            slow.record_commit(
+                &mut suite.evidence,
+                true,
+                self.now.tick,
+                commit.state.public_state(),
+            )?;
+        }
+        if let Some(poc_viewer_gfr::ReplayStatus::Wait {
+            next_position,
+            missing,
+        }) = status
+        {
+            use poc_viewer_gfr::Missing;
+            let missing = missing
+                .iter()
+                .map(|item| match item {
+                    Missing::L1Header { height } => json!({"kind":"L1Header","height":height}),
+                    Missing::L1ControlCoverage { through_height } => {
+                        json!({"kind":"L1ControlCoverage","through_height":through_height})
+                    }
+                    other => json!({"detail":format!("{other:?}")}),
+                })
+                .collect::<Vec<_>>();
+            let state = slow.reader.state();
+            suite.evidence.record(
+                self.now.tick,
+                g1::SLOW_PUBLIC_READER,
+                "hub",
+                "SlowGfrWait",
+                &json!({
+                "pc":state.pc,"branch":state.branch,"next_position":next_position,"missing":missing,
+                "l1_advertised_through":slow.advertised_l1,"l1_verified_through":slow.delivered_l1,
+                "ordering_tip":slow.reader.ordering_tip()}),
+                TraceOutcome::Wait,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn suite_schedule_delivery_l1(&mut self, height:u64) -> M1Result<()> {
+        let clocks=&self.suite.as_ref().expect("Force mode").clocks;
+        let [batcher, certifier]=clocks.public_reader_delivery_us;
+        let [a,b]=clocks.delivery_reader_delivery_us;
+        for (role, delay) in [batcher,certifier,a,b].into_iter().enumerate() {
+            self.schedule(self.now.tick+delay,Event::SuiteDeliveryL1(role,height))?;
+        }
+        Ok(())
+    }
+
+    fn suite_deliver_l1_role(&mut self, role:usize, height:u64) -> M1Result<()> {
+        let name=g1::DELIVERY_READERS[role];
+        let next=self.suite.as_ref().expect("Force mode").delivery_inputs.visible_l1[role].map_or(0,|h|h+1);
+        for index in next..=height {
+            let suite=self.suite.as_mut().expect("Force mode");
+            let key=format!("b{index}");
+            if !suite.faults.service(Service::L1Reader)
+                || !suite.faults.reader(name,ReaderStream::L1Control,&key)
+                || !suite.faults.reader(name,ReaderStream::L1Batch,&key) {
+                suite.evidence.record(self.now.tick,"l1-driver",name,"DeliveryL1Unavailable",&json!({"height":index}),TraceOutcome::Wait)?;
+                break;
+            }
+            let block=suite.l1.deliver(name,index)?;
+            check(block.domain()==suite.l1.gateway.domain() && block.reader()==name && block.height()==index,
+                "Force delivery L1 block does not belong to this named gateway reader")?;
+            suite.evidence.record(self.now.tick,"l1-driver",name,"DeliveryL1Visible",block.verified_block(),TraceOutcome::Committed)?;
+            if index==0 {
+                suite.delivery_inputs.start_leaf(&self.root,&self.public.inputs,&suite.l1,&block)?;
+            }
+            let inputs=&mut suite.delivery_inputs;
+            let mut emitted=Vec::new();
+            if role<2 {
+                inputs.sources[role].receive_l1(&block,&self.public.inputs)?;
+                inputs.cursors[role]=match suite.l1.cursor(name,index)? {
+                    Ok(cursor)=>Some(cursor),
+                    Err(batch_services::accepted_view::ReadError::Wait(_))=>None,
+                    Err(error)=>return Err(error.into()),
+                };
+                if role==0 {
+                    for accepted in block.accepted() {
+                        let position=accepted.position();
+                        let submission=accepted.submission();
+                        let accepted_path=self.root.join("inbox-accepted").join(format!("{:08}-{:04}-{:04}.json",position.block,position.tx,position.log));
+                        durable_file(&accepted_path,&serde_json::to_vec(&json!({"reader":name,"position":position,
+                            "rpc_log_index":accepted.rpc_log_index(),"visible_us":self.now.tick,
+                            "first_height":submission.first_height,"last_height":submission.last_height,"accepted":accepted}))?)?;
+                        inputs.inbox_height=submission.last_height;
+                    }
+                    inputs.batcher_prefix.push(block);
+                    if inputs.batch_in_flight.is_some() {
+                        let seq=inputs.service_grant(&self.root,self.now.tick,"BatchReconcile",&json!({"reader":name,"through":index}))?;
+                        match inputs.leaf.as_mut().expect("Force leaf opened").reconcile(seq,&inputs.batcher_prefix) {
+                            Ok(Some(terminal)) => {
+                                suite.evidence.record(self.now.tick,"batcher","hub","BatchReconciled",&json!({"terminal":terminal,"height":index}),TraceOutcome::Committed)?;
+                                inputs.batch_in_flight=None;
+                                let reserved=inputs.leaf.as_ref().expect("Force leaf opened").reserved_terms();
+                                suite.l1.batch_reservation(reserved)?;
+                            }
+                            Ok(None) => return Err(problem("released Force batch lost its durable outbox")),
+                            Err(batch_services::accepted_view::ReadError::Wait(reason)) => {
+                                suite.evidence.record(self.now.tick,"batcher","hub","BatchReconcileWait",&json!({"height":index,"reason":reason}),TraceOutcome::Wait)?;
+                            }
+                            Err(error)=>return Err(error.into()),
+                        }
+                    }
+                }
+            } else {
+                let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
+                emitted=leaf.receive_block(d_reader_side(role),&block,self.now.tick,&mut inputs.next_event_id)?;
+                for accepted in block.accepted() {
+                    let position=accepted.position();
+                    let commitment=accepted.commitment();
+                    check(inputs.pending_da.insert((role,position),commitment).is_none(),"Force D received duplicate accepted data position")?;
+                }
+            }
+            inputs.visible_l1[role]=Some(index);
+            let da_delay=suite.clocks.rpc_one_way_us;
+            for event in emitted { self.suite_record_delivery_event(&event)?; }
+            if role<2 { self.suite_capture_delivery_source(role)?; }
+            else { self.schedule(self.now.tick+da_delay,Event::SuiteTryDa(role))?; }
+        }
+        Ok(())
+    }
+
+    fn suite_deliver_ordering_role(&mut self,role:usize,row:Arc<FinalizedBlock>) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        let name=g1::DELIVERY_READERS[role];
+        let q=row.proposal.q;
+        if !suite.faults.reader(name,ReaderStream::Espresso,&format!("q{q}")) {
+            suite.evidence.record_at(row.finalized_at_us.0,self.now.tick,"ordering",name,"DeliveryOrderingUnavailable",
+                &json!({"q":q}),TraceOutcome::Wait)?;
+            return Ok(());
+        }
+        let raw=checked(sim_espresso::encode_finalized(SOURCE,&row))?;
+        suite.delivery_inputs.sources[role].receive_espresso((*row).clone(),self.now.tick)?;
+        suite.evidence.record_at(row.finalized_at_us.0,self.now.tick,"ordering",name,"DeliveryOrderingVisible",
+            &json!({"q":q,"raw":raw}),TraceOutcome::Committed)?;
+        self.suite_capture_delivery_source(role)
+    }
+
+    fn suite_capture_delivery_source(&mut self, role:usize) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        let inputs=&mut suite.delivery_inputs;
+        let Some(leaf)=inputs.leaf.as_mut() else{return Ok(())};
+        let commits=inputs.sources[role].advance(&self.public)?;
+        inputs.pending_g[role].extend(commits);
+        let name=g1::DELIVERY_READERS[role];
+        let mut emitted=Vec::new();
+        while let Some(commit)=inputs.pending_g[role].front() {
+            let chain=poc_viewer_gfr::chain(&commit.state);
+            let position=chain.pc.ok_or_else(||problem("Force delivery commit missing exact position"))?;
+            let gpos=poc_types::hex(&checked(poc_viewer_gfr::encode_position(position))?);
+            let rows=chain.entries[commit.first_new_row..].iter().map(|row| {
+                let height=row.block.virtual_block.metadata.height;
+                inputs.accepts.get(&height).cloned()
+            }).collect::<Option<Vec<_>>>();
+            let Some(rows)=rows else {
+                suite.evidence.record(self.now.tick,"gfr",name,"ExactGMaterialWait",&json!({"gpos":gpos}),TraceOutcome::Wait)?;
+                break;
+            };
+            let source=if role==0 { BatchSourceSide::Batcher } else { BatchSourceSide::Certifier };
+            let first_height=chain.entries.first().map(|row|row.block.virtual_block.metadata.height);
+            let last_height=chain.entries.last().map(|row|row.block.virtual_block.metadata.height);
+            let path=self.root.join("g-commits").join(format!("{name}-{gpos}.json"));
+            let out=match leaf.capture(source,chain,commit.coverage,&[],self.now.tick,&rows,&mut inputs.next_event_id) {
+                Ok(out)=>out,
+                Err(batch_services::accepted_view::ReadError::Wait(reason))=>{
+                    suite.evidence.record(self.now.tick,"gfr",name,"ExactGCaptureWait",&json!({"gpos":gpos,"reason":reason}),TraceOutcome::Wait)?;
+                    break;
+                }
+                Err(error)=>return Err(error.into()),
+            };
+            durable_file(&path,&serde_json::to_vec(&json!({"reader":name,"record_position":position,"gpos":gpos,
+                "control_coverage":commit.coverage,"first_height":first_height,"last_height":last_height,
+                "local_visible_us":self.now.tick,"new_acceptances":rows.iter().map(|row|json!({
+                    "height":row.height,"hub_accept_seq":row.accept_seq,"tick_us":row.accepted_us,
+                    "source_ref":row.source_ref,"physical_ancestry_ref":row.physical_ancestry_ref})).collect::<Vec<_>>() }))?)?;
+            if role==0 {
+                suite.slow_public.record_commit(&mut suite.evidence,false,self.now.tick,commit.state.public_state())?;
+            }
+            emitted.extend(out);
+            inputs.pending_g[role].pop_front();
+        }
+        for event in emitted { self.suite_record_delivery_event(&event)?; }
+        Ok(())
+    }
+
+    fn suite_try_da(&mut self,role:usize) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        let inputs=&mut suite.delivery_inputs;
+        let tick=self.now.tick;
+        let reader=g1::DELIVERY_READERS[role];
+        let allowed=suite.faults.service(Service::Da);
+        let work=inputs.pending_da.iter().filter(|((side,_),_)|*side==role)
+            .map(|(&key,&commitment)|(key,commitment)).collect::<Vec<_>>();
+        let mut events=Vec::new();
+        for (key,commitment) in work {
+            if !allowed || !suite.faults.reader(reader,ReaderStream::Da,&poc_types::hex(commitment.as_bytes())) {
+                suite.evidence.record(tick,"da",reader,"DeliveryDaUnavailable",&json!({"position":key.1,"commitment":commitment}),TraceOutcome::Wait)?;
+                continue;
+            }
+            let seq=inputs.service_grant(&self.root,tick,"RetrieveVerifiedDa",&json!({"reader":reader,"position":key.1,"commitment":commitment}))?;
+            let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
+            leaf.set_da_available(true);
+            let data=match leaf.retrieve_da(seq,commitment) {
+                Ok(data)=>data,
+                Err(batch_services::accepted_view::ReadError::Wait(reason))=>{
+                    suite.evidence.record(tick,"da",reader,"DeliveryDaWait",&json!({"position":key.1,"reason":reason}),TraceOutcome::Wait)?;
+                    continue;
+                }
+                Err(error)=>return Err(error.into()),
+            };
+            events.push(leaf.offer_da(d_reader_side(role),key.1,data.payload(),tick,&mut inputs.next_event_id)?);
+            inputs.pending_da.remove(&key);
+        }
+        let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
+        let progress=leaf.step(d_reader_side(role),tick,&mut inputs.next_event_id)?;
+        let genesis_height=self.public.inputs.genesis.anchor.block.height;
+        if !matches!(suite.end.condition.freeze,Freeze::None {}) && !suite.end.has_d(role-2,genesis_height)
+            && let Some(head)=leaf.head(d_reader_side(role)) && head.anchor.block.height==genesis_height {
+            let row=suite.evidence.record(tick,reader,"hub","DGenesisObserved",&serde_json::to_value(&head)?,TraceOutcome::Committed)?;
+            suite.end.observe_d(role-2,genesis_height,g1::ObservedD{block:g1::BlockDigest::anchor(&head)?,parent:None,
+                tick_us:tick,raw_ref:row.raw_ref})?;
+        }
+        events.extend(progress.events);
+        if let Some(wait)=progress.wait {
+            suite.evidence.record(tick,reader,"hub","DerivationWait",&json!({"reason":format!("{wait:?}")}),TraceOutcome::Wait)?;
+        }
+        for event in events {self.suite_record_delivery_event(&event)?;}
+        Ok(())
+    }
+
+    fn suite_prepare_batch(&mut self) -> M1Result<()> {
+        let tick=self.now.tick;
+        let retry=self.suite.as_ref().expect("Force mode").clocks.governance_poll_us;
+        self.schedule(tick+retry,Event::SuiteBatchPrepare)?;
+        let suite=self.suite.as_mut().expect("Force mode");
+        let inputs=&mut suite.delivery_inputs;
+        let Some(leaf)=inputs.leaf.as_ref() else {return Ok(())};
+        suite.l1.batch_reservation(leaf.reserved_terms())?;
+        if inputs.batch_in_flight.is_some() || !suite.l1.lane_available(L1Lane::Batch) {return Ok(())}
+        let [Some(batcher),Some(certifier),..]=inputs.visible_l1 else{return Ok(())};
+        if !suite.faults.service(Service::Batcher) {
+            suite.evidence.record(tick,"hub","batcher","BatcherUnavailable",&json!({"next_l1":batcher}),TraceOutcome::Wait)?;
+            return Ok(());
+        }
+        let Some(batch_cursor)=inputs.cursors[0].clone() else{return Ok(())};
+        check(batch_cursor.as_of()==batcher,"Force batcher cursor was not at its delivered tip")?;
+        if inputs.accepts.last_key_value().is_none_or(|(&height,_)|height<=batch_cursor.cursor().height){return Ok(())}
+        let cert_cursor=inputs.cursors[1].clone();
+        check(cert_cursor.as_ref().is_none_or(|cursor|cursor.as_of()==certifier),"Force certifier cursor was not at its delivered tip")?;
+        let terms=leaf.reserved_terms().unwrap_or(batch_services::transaction::LegacyTerms {
+            nonce:suite.l1.next_nonce, gas_price:1_000_000_000, gas_limit:1_000_000,
+        });
+        let grant_input=json!({"lane":"batch","run_id":poc_types::hex(&suite.run_id),
+            "profile_sha256":poc_types::hex(&suite.profile_hash),"event_id":self.now.id,
+            "batcher_cursor":batch_cursor,"certifier_cursor":cert_cursor,"terms":terms});
+        let service_seq=inputs.service_grant(&self.root,tick,"PrepareBatch",&grant_input)?;
+        let leaf=inputs.leaf.as_mut().expect("Force leaf opened");
+        leaf.set_batcher_available(true);
+        leaf.set_certifier_available(suite.faults.service(Service::Certifier));
+        leaf.set_da_available(suite.faults.service(Service::Da));
+        let result=leaf.prepare(service_seq,tick,&batch_cursor,cert_cursor.as_ref(),terms);
+        suite.l1.batch_reservation(leaf.reserved_terms())?;
+        let prepared=match result {
+            Ok(Some(prepared))=>prepared,
+            Ok(None)=>return Ok(()),
+            Err(batch_services::accepted_view::ReadError::Wait(reason))=>{
+                suite.evidence.record(tick,"batcher","hub","BatchPrepareWait",&json!({"service_seq":service_seq,"reason":reason,
+                    "reserved_terms":leaf.reserved_terms()}),TraceOutcome::Wait)?;
+                return Ok(());
+            }
+            Err(error)=>return Err(error.into()),
+        };
+        check(leaf.reserved_terms().is_some_and(|held|held==terms&&held.nonce==prepared.nonce),
+            "Force batch output did not bind its durable selection")?;
+        let archive=self.root.parent().ok_or_else(||problem("Force attempt root missing"))?;
+        let grant_path=self.root.join("delivery-grants").join(format!("{service_seq:08}-grant.json"));
+        let grant=evidence::from_path(archive,&grant_path)?;
+        let stored:Value=serde_json::from_slice(&super::force_suite::config::reference_bytes(archive,&grant)?)?;
+        check(stored==json!({"service_seq":service_seq,"tick_us":tick,"kind":"PrepareBatch","input":grant_input}),
+            "Force batch grant binding changed before Ack")?;
+        let ack=json!({"grant_ref":grant,"scope":"batcher","event_id":self.now.id,"service_seq":service_seq,
+            "run_id":poc_types::hex(&suite.run_id),"profile_sha256":poc_types::hex(&suite.profile_hash),
+            "job_id":prepared.job_id,"job_ref":prepared.job_ref,"nonce":prepared.nonce,
+            "tx_hash":prepared.tx_hash,"raw_tx_ref":prepared.raw_tx_ref});
+        let event=suite.evidence.record(tick,"batcher","hub","BatchPreparedAck",&ack,TraceOutcome::Committed)?;
+        let stored_ack:Value=serde_json::from_slice(&super::force_suite::config::reference_bytes(archive,&event.raw_ref)?)?;
+        check(stored_ack==ack && event.recipient=="hub" && event.run_id==poc_types::hex(&suite.run_id),
+            "Force batch Ack binding changed before release")?;
+        let action=prepared.released(event.seq)?;
+        let hide=suite.faults.take_lost_reply(L1Lane::Batch);
+        let receipt=suite.l1.enqueue(archive,tick,action.clone(),hide)?;
+        inputs.batch_in_flight=Some(action.tx_hash);
+        self.log("BatchActionReleased",None,json!({"action":action,"receipt":receipt,"ack":event.raw_ref}))?;
+        Ok(())
+    }
+
+    fn suite_record_delivery_event(&mut self,event:&DeliveryEvent) -> M1Result<()> {
+        let suite=self.suite.as_mut().expect("Force mode");
+        suite.evidence.record_at(event.tick_us,self.now.tick,"batch-delivery",event.reader.as_deref().unwrap_or("hub"),
+            "DeliveryEvent",&serde_json::to_value(event)?,TraceOutcome::Committed)?;
+        let delays=suite.clocks.signer_reader_delivery_us;
+        if event.stage==DeliveryStage::DExecuted {
+            let (side,readers):(usize,&[usize])=match event.reader.as_deref(){Some("d-a")=>(0,&[0,2]),Some("d-b")=>(1,&[1]),
+                _=>return Err(problem("missing independent D delivery identity"))};
+            if !matches!(suite.end.condition.freeze,Freeze::None {}) && let Some((height,parent,row))=suite.evidence.derived_row(event)? {
+                let genesis_height=self.public.inputs.genesis.anchor.block.height;
+                if parent.anchor.block.height==genesis_height && !suite.end.has_d(side,genesis_height) {
+                    suite.end.observe_d(side,genesis_height,g1::ObservedD{block:g1::BlockDigest::anchor(&parent)?,parent:None,
+                        tick_us:event.tick_us,raw_ref:event.raw_ref.clone()})?;
+                }
+                suite.end.observe_d(side,height,row)?;
+            }
+            for signer in readers {
+                self.schedule(self.now.tick+delays[*signer],Event::SuiteSignerDerived(*signer as u8,event.clone()))?;
+            }
+        }
+        Ok(())
     }
 
     fn advertise_l1(&mut self, _height: u64, block: Value) -> M1Result<()> {
@@ -2265,6 +3715,19 @@ impl Hub {
     }
 
     fn complete(&mut self) -> M1Result<()> {
+        if let Some(suite) = &self.suite {
+            let state = self.public.replay.public_state();
+            let heads=suite.delivery_inputs.leaf.as_ref().map(|leaf| [leaf.head(DReaderSide::A),leaf.head(DReaderSide::B)]);
+            let info = json!({"height":state.entries.len(),"replay_pc":state.pc,"branch":state.branch,
+                "hard_end_us":suite.end.condition.hard_end_us,"run_id":poc_types::hex(&suite.run_id),"workers_started":self.workers.len(),
+                "governance_wired":true,"independent_delivery_wired":heads.is_some(),
+                "inbox_height":heads.as_ref().map(|_|suite.delivery_inputs.inbox_height),"d_heads":heads,
+                "end_state":suite.end.diagnostics(),"pending_events":self.events.len(),
+                "pending_da":suite.delivery_inputs.pending_da.len(),"pending_batch":suite.delivery_inputs.batch_in_flight,
+                "pending_g_captures":suite.delivery_inputs.pending_g.each_ref().map(|queue|queue.len())});
+            self.log("ForceRuntimeStopped", None, info.clone())?;
+            return Ok(durable_file(&self.root.join("summary.json"), &serde_json::to_vec_pretty(&info)?)?);
+        }
         let entries = &self.public.replay.public_state().entries;
         let height = if self.scenario.is_some() || self.m5.is_some() { entries.len() } else { self.stop_height() };
         let tip = entries.get(height.saturating_sub(1)).ok_or_else(|| problem("no G tip at cutoff"))?;
@@ -2293,6 +3756,10 @@ fn selected_branch(result: &BridgeResult) -> u64 {
     result.result().descriptor.plan.session.beta
 }
 
+fn d_reader_side(role:usize) -> DReaderSide {
+    if role==2 { DReaderSide::A } else { DReaderSide::B }
+}
+
 fn id32(bytes: &[u8]) -> M1Result<Id> {
     bytes
         .try_into()
@@ -2307,4 +3774,716 @@ fn require_lifecycle(ack: &p::Ack, cid: Cid, event: &str) -> M1Result<()> {
     check(ack.effects.iter().filter(|effect| matches!(&effect.kind,
         Some(effect::Kind::Lifecycle(value)) if value.cid == cid.as_bytes() && value.event == event
     )).count() == 1, format!("missing committed {event} lifecycle effect"))
+}
+
+fn prepared_from_ack(
+    worker: Pid,
+    pending: &ActionIntent,
+    install: &Install,
+    ack: &p::Ack,
+) -> M1Result<PreparedRef> {
+    let descriptor = &install.descriptor;
+    require_lifecycle(ack, descriptor.cid, "prepared")?;
+    let ActionKind::Prepare {
+        cid,
+        instance_ref,
+        anchor,
+        provenance_ref,
+        validation_version,
+    } = &pending.kind
+    else {
+        return Err(problem("wrong pending M1 Prepare action"));
+    };
+    check(
+        *cid == descriptor.cid
+            && ack.binding.as_ref().is_some_and(|binding| {
+                binding.worker_id == u32::from(worker.get())
+                    && binding.member_id == u32::from(worker.member().get())
+            }),
+        "prepared Ack does not bind the installed program and worker",
+    )?;
+    let execution_bytes = install.execution.encode_checked()?;
+    let root = root_hash(ack)?;
+    let execution_ref = Hash32::new(hash_parts(
+        b"PoC/M1/verified-execution/v1",
+        &[&execution_bytes, root.as_bytes()],
+    ));
+    Ok(PreparedRef {
+        prepare_action: pending.id,
+        worker,
+        cid: *cid,
+        instance_ref: *instance_ref,
+        anchor: anchor.clone(),
+        config_ref: descriptor.plan.config_ref,
+        validation_version: *validation_version,
+        execution_ref,
+        provenance_ref: *provenance_ref,
+    })
+}
+
+#[cfg(test)]
+mod g4_tests {
+    use super::*;
+    use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
+    use commonware_codec::Encode;
+
+    #[test]
+    fn final_capacity_hub_classifies_retention_without_relabeling_bad_evidence() {
+        use poc_publication_bridge::BridgeError;
+        use poc_publisher::{PublisherError, StoreError};
+        use poc_session_manager::{CapacityKind, ManagerError};
+        assert!(long_capacity_error(&BridgeError::RetainedCapacity {
+            resource:"StopLedger snapshots", limit:4, actual:5,
+        }));
+        assert!(long_capacity_error(&PublisherError::Store(StoreError::SnapshotCapacity{limit:4,actual:5})));
+        assert!(long_capacity_error(&ManagerError::Capacity {kind:CapacityKind::Records,limit:20_481}));
+        assert!(!long_capacity_error(&ManagerError::Capacity {kind:CapacityKind::Events,limit:64}));
+        assert!(!long_capacity_error(&BridgeError::Capacity));
+        assert!(!long_capacity_error(&BridgeError::InvalidResult));
+        assert!(!long_capacity_error(&PublisherError::Store(StoreError::Checksum)));
+    }
+
+    #[test]
+    fn g5_ready_releases_original_route_to_first_real_worker_ingress() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(g5_ready_release)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn g5_ready_release() {
+        use crate::native_replica::tests::{G5Peer, leader_ack};
+        let (inputs, config, mut manager, mut install) = g5_route_fixture();
+        let cid = install.descriptor.cid;
+        let root = (0..u64::MAX)
+            .map(|i| {
+                std::env::temp_dir().join(format!("g5-ready-release-{}-{i}", std::process::id()))
+            })
+            .find(|path| fs::create_dir(path).is_ok())
+            .unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let leader_root = root.join("leader");
+        let follower_root = root.join("follower");
+        let manager_root = root.join("manager");
+        fs::create_dir(&leader_root).unwrap();
+        fs::create_dir(&manager_root).unwrap();
+
+        let leader_material =
+            ReadyMaterial::prepare(inputs.clone(), &install, Pid::new(0).unwrap()).unwrap();
+        let sent = leader_ack(&leader_root, config.clone(), leader_material, 11 * SECOND);
+        let originals = sent
+            .effects
+            .iter()
+            .filter_map(|effect| match &effect.kind {
+                Some(effect::Kind::Send(frame))
+                    if frame.dst_member_id == 1
+                        && matches!(
+                            p::Channel::try_from(frame.channel),
+                            Ok(p::Channel::Body | p::Channel::Vote)
+                        ) =>
+                {
+                    Some((frame.message_id.clone(), frame.clone()))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(originals.len(), 2);
+        let clock = |ack: &p::Ack| {
+            let rows: Vec<Value> = serde_json::from_slice(&ack.runtime_events_json).unwrap();
+            let snapshot = &rows
+                .iter()
+                .find(|row| row["caller"] == "manager/clock")
+                .unwrap()["snapshot"];
+            RouteClock::from_snapshot(snapshot["tick_us"].as_u64().unwrap(), snapshot).unwrap()
+        };
+        let source = RoutePeer {
+            config: Some(&config),
+            launched: true,
+            terminal: false,
+            clock: Some(clock(&sent)),
+        };
+        let missing = RoutePeer {
+            config: None,
+            launched: false,
+            terminal: false,
+            clock: None,
+        };
+        let due = Key {
+            tick: 11_012_000,
+            wave: 0,
+            tie: [0; 32],
+            id: 10,
+        };
+        let dest = 1;
+        let mut held = HeldRoutes::new();
+        for envelope in originals.values() {
+            let route = (0, dest, envelope.channel);
+            let frame = RoutedInput::from_sender_ack(envelope.clone(), &sent).unwrap();
+            let assigned = assigned_route(&manager, cid, due.tick);
+            assert_eq!(
+                route_decision(route, &frame, source, missing, due.tick, true, assigned).unwrap(),
+                RouteDecision::Hold
+            );
+            assert!(hold_original(held.entry(dest).or_default(), route, frame, due).unwrap());
+        }
+        assert!(!follower_root.exists());
+
+        let commit = |manager: &mut Manager, local_time, input| {
+            let PlanOutcome::Planned(delta) = manager.plan(input, local_time).unwrap() else {
+                panic!("expected actual Manager decision")
+            };
+            let bytes = format!("{:?}", delta.cause()).into_bytes();
+            durable_file(
+                &manager_root.join(format!("{}.bin", delta.target_revision())),
+                &bytes,
+            )
+            .unwrap();
+            let receipt = CommitRef::for_delta(
+                &delta,
+                Hash32::new(hash_parts(b"G5/manager/test", &[&bytes])),
+            );
+            manager.accept_commit(delta, receipt).unwrap();
+        };
+        let create = manager
+            .dispatchable(due.tick)
+            .into_iter()
+            .find(|action| matches!(&action.kind, ActionKind::Create { .. }))
+            .unwrap()
+            .id;
+        let instance = Hash32::new([4; 32]);
+        commit(
+            &mut manager,
+            due.tick,
+            ManagerInput::Receipt(ActionReceipt {
+                id: create,
+                receipt_ref: instance,
+                outcome: ReceiptOutcome::Created {
+                    instance_ref: instance,
+                },
+            }),
+        );
+        fs::create_dir(&follower_root).unwrap();
+        install.prepared_at_us = 11_013_000;
+        let member = Pid::new(dest as u8).unwrap();
+        let material = ReadyMaterial::prepare(inputs, &install, member).unwrap();
+        let mut follower = G5Peer::open(&follower_root, config.clone(), dest, material);
+        crate::ControlledDriver::run_async(
+            commonware_runtime::tokio::Config::default()
+                .with_storage_directory(follower_root.join("native")),
+            config.profile(dest),
+            async |driver| {
+                driver.configure_witness(config.witness(dest)?, &follower_root.join("witness"))?;
+                driver.enable_native_clock_audit();
+                let sampled = follower.calibrate(driver, 11_013_000, 1).await?;
+                commit(
+                    &mut manager,
+                    clock(&sampled).local as u64,
+                    ManagerInput::ClockReady {
+                        generation: 1,
+                        basis_ref: root_hash(&sampled).unwrap(),
+                    },
+                );
+                let prepare = manager
+                    .dispatchable(11_013_000)
+                    .into_iter()
+                    .find(|action| matches!(&action.kind, ActionKind::Prepare { .. }))
+                    .unwrap()
+                    .clone();
+                assert!(prepared_from_ack(member, &prepare, &install, &sampled).is_err());
+                let (_, ready) = follower
+                    .step(driver, 11_014_000, input::Kind::DriveReady(p::Empty {}))
+                    .await?;
+                assert_eq!(ready.durable_step_sequence, 3);
+                let installation = prepared_from_ack(member, &prepare, &install, &ready).unwrap();
+                assert!(take_ready_routes(&mut held, dest, &manager, &installation).is_none());
+                let current = clock(&ready);
+                commit(
+                    &mut manager,
+                    current.local as u64,
+                    ManagerInput::PreparationCompleted(installation.clone()),
+                );
+                commit(
+                    &mut manager,
+                    current.local as u64,
+                    ManagerInput::Schedule(install.descriptor.plan.session.clone()),
+                );
+                let (events, other) =
+                    take_ready_routes(&mut held, dest, &manager, &installation).unwrap();
+                assert_eq!(events.len(), 2);
+                assert!(other.is_empty());
+                assert!(take_ready_routes(&mut held, dest, &manager, &installation).is_none());
+                let destination = RoutePeer {
+                    config: Some(&config),
+                    launched: true,
+                    terminal: false,
+                    clock: Some(current),
+                };
+                let mut receipts = Vec::new();
+                for (index, event) in events.into_iter().enumerate() {
+                    let Event::Deliver(route, frame) = event else {
+                        panic!("ordinary delivery required")
+                    };
+                    let tick = 11_015_000 + index as u64;
+                    assert_eq!(frame.held_at, Some(due));
+                    assert_eq!(frame.source_head, root_hash(&sent).unwrap());
+                    assert_eq!(
+                        (frame.source_step, frame.source_event),
+                        (sent.logical_step_id, sent.event_id)
+                    );
+                    assert_eq!(
+                        route_decision(
+                            route,
+                            &frame,
+                            source,
+                            destination,
+                            tick,
+                            true,
+                            assigned_route(&manager, cid, current.local as u64)
+                        )
+                        .unwrap(),
+                        RouteDecision::Deliver
+                    );
+                    let original = &originals[&frame.envelope.message_id];
+                    let (grant, ack) = follower.step(driver, tick, frame.into_deliver()).await?;
+                    assert_eq!(
+                        grant.input.unwrap().kind,
+                        Some(input::Kind::Deliver(original.clone()))
+                    );
+                    let audit: Value =
+                        serde_json::from_slice(&ack.application_events_json).unwrap();
+                    let received = audit["network"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|row| {
+                            row["event"] == "receive"
+                                && row["message_id"] == json!(original.message_id)
+                                && row["attempt"] == original.attempt
+                        })
+                        .count();
+                    assert_eq!(received, 1);
+                    let local = clock(&ack).local;
+                    assert!(local > due.tick as i64);
+                    for pair in audit["work"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|row| row["event"] == "proposal_received")
+                    {
+                        assert_eq!(pair["local_time_us"], local);
+                        receipts.push(local);
+                    }
+                    assert!(
+                        !ack.effects
+                            .iter()
+                            .any(|effect| matches!(effect.kind, Some(effect::Kind::Sign(_))))
+                    );
+                }
+                assert_eq!(receipts, vec![11_015_001 + config.profile(dest).epsilon_us]);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    fn g5_route_fixture() -> (PublicInputs, Arc<Resolved>, Manager, Install) {
+        let inputs = PublicInputs::fixture().unwrap();
+        let plans = inputs.plans().unwrap();
+        let genesis = &inputs.genesis.anchor;
+        let poc_authorization::PlanOutcome::Ready(plan) = plans.resolve(
+            &PlanInput {
+                cause: BoundaryCause::Genesis,
+                session: SessionId { beta: 0, r: 0 },
+                source_region: None,
+                window: Window {
+                    h_min: 1,
+                    h_max: 10,
+                },
+                reference_block: genesis.block.clone(),
+            },
+            &Reference(genesis),
+        ) else {
+            panic!("fixture genesis plan");
+        };
+        let descriptor = plans.descriptor(&plan, genesis).unwrap();
+        let cfg = Arc::new(Resolved::normal(&plans, &descriptor).unwrap());
+        let manager = Manager::new(
+            ManagerBinding {
+                manager_id: Hash32::new([1; 32]),
+                worker: Pid::new(1).unwrap(),
+                public_config: inputs.config.reference().unwrap(),
+                gfr_source: Hash32::new([2; 32]),
+                preparation_version: 1,
+            },
+            inputs.config.clone(),
+            VerifiedGenesis {
+                descriptor: descriptor.clone(),
+                source_ref: Hash32::new([3; 32]),
+            },
+        )
+        .unwrap();
+        let install = Install {
+            descriptor,
+            execution: inputs.genesis.clone(),
+            history: vec![],
+            prepared_at_us: 11 * SECOND,
+            projected_l1_lag_us: None,
+            plan_basis: None,
+            resume_cut: None,
+            resume_cut_digest: None,
+        };
+        (inputs, cfg, manager, install)
+    }
+
+    #[test]
+    fn g5_route_preserves_only_the_original_assignment_bound_obligation() {
+        let (inputs, cfg, manager, install) = g5_route_fixture();
+        let cid = install.descriptor.cid;
+        let material = ReadyMaterial::prepare(inputs, &install, Pid::new(0).unwrap()).unwrap();
+        let body = build_at(&material, &[], 1);
+        let cid_bytes = cfg.cid.to_vec();
+        let digest = body.digest().unwrap();
+        let body = p::BodyPacket {
+            kind: Some(p::body_packet::Kind::Push(p::BodyPush {
+                cid: cid_bytes,
+                block_bytes: body.encode_checked().unwrap(),
+            })),
+        };
+        let envelope = native_network::PacketFactory::new(cfg.clone(), 0)
+            .packet(
+                1,
+                p::Channel::Body,
+                body.encode_to_vec(),
+                false,
+                Some(p::envelope::Provenance::Body(p::BodyProvenance {
+                    content_id: digest.into_bytes().to_vec(),
+                    request_id: 0,
+                })),
+            )
+            .unwrap();
+        let frame = |envelope| RoutedInput {
+            envelope,
+            source_step: 17,
+            source_event: 19,
+            source_head: Hash32::new([4; 32]),
+            held_at: None,
+        };
+        let route = (0, 1, p::Channel::Body as i32);
+        let clock = Some(RouteClock {
+            tick: 11 * SECOND,
+            local: 11 * SECOND as i64,
+            lease_end: 12 * SECOND,
+        });
+        let src = RoutePeer {
+            config: Some(&cfg),
+            launched: true,
+            terminal: false,
+            clock,
+        };
+        let missing = RoutePeer {
+            config: None,
+            launched: false,
+            terminal: false,
+            clock: None,
+        };
+        let installed = RoutePeer {
+            config: Some(&cfg),
+            launched: true,
+            terminal: false,
+            clock,
+        };
+        let due = Key {
+            tick: 11_005_000,
+            wave: 0,
+            tie: [0; 32],
+            id: 20,
+        };
+        let assignment = assigned_route(&manager, cid, due.tick);
+        assert!(assignment);
+        assert!(!assigned_route(
+            &manager,
+            Cid::new(Hash32::new([5; 32])),
+            due.tick
+        ));
+        assert!(!assigned_route(&manager, cid, cfg.base.stop as u64));
+        let original = frame(envelope.clone());
+        assert_eq!(
+            route_decision(route, &original, src, missing, due.tick, true, assignment).unwrap(),
+            RouteDecision::Hold
+        );
+        assert!(matches!(
+            route_decision(route, &original, src, missing, due.tick, true, false).unwrap(),
+            RouteDecision::Drop(_)
+        ));
+
+        let mut queue = vec![];
+        assert!(hold_original(&mut queue, route, original, due).unwrap());
+        let mut duplicate = envelope.clone();
+        duplicate.attempt += 1;
+        assert!(!hold_original(&mut queue, route, frame(duplicate), due).unwrap());
+        let mut conflicting = envelope.clone();
+        conflicting.payload_bytes.push(0);
+        assert!(hold_original(&mut queue, route, frame(conflicting), due).is_err());
+        assert_eq!(queue.len(), 1);
+        let (released_route, retained) = queue.pop().unwrap();
+        assert_eq!(released_route, route);
+        assert_eq!(retained.held_at, Some(due));
+        assert_eq!(retained.source_step, 17);
+        assert_eq!(retained.source_event, 19);
+        assert_eq!(retained.envelope.encode_to_vec(), envelope.encode_to_vec());
+        assert!(queue.is_empty());
+        let tick = due.tick + 10_000;
+        assert_eq!(
+            route_decision(route, &retained, src, installed, tick, true, assignment).unwrap(),
+            RouteDecision::Deliver
+        );
+        let mut wrong_config = (*cfg).clone();
+        wrong_config.run_id = [5; 32];
+        for (destination, linked) in [
+            (
+                RoutePeer {
+                    terminal: true,
+                    ..installed
+                },
+                true,
+            ),
+            (
+                RoutePeer {
+                    clock: None,
+                    ..installed
+                },
+                true,
+            ),
+            (
+                RoutePeer {
+                    clock: Some(RouteClock {
+                        tick,
+                        local: cfg.base.stop,
+                        lease_end: tick + 1,
+                    }),
+                    ..installed
+                },
+                true,
+            ),
+            (
+                RoutePeer {
+                    clock: Some(RouteClock {
+                        tick,
+                        local: 11 * SECOND as i64,
+                        lease_end: tick,
+                    }),
+                    ..installed
+                },
+                true,
+            ),
+            (
+                RoutePeer {
+                    config: Some(&wrong_config),
+                    ..installed
+                },
+                true,
+            ),
+            (missing, true),
+            (installed, false),
+        ] {
+            assert!(matches!(
+                route_decision(route, &retained, src, destination, tick, linked, assignment)
+                    .unwrap(),
+                RouteDecision::Drop(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn g4_committed_ancestor_uses_covering_tip_final_and_result_ref() {
+        let root =
+            std::env::temp_dir().join(format!("poc-g4-covering-result-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        fs::create_dir(root.join("results")).unwrap();
+        // Real Publisher and authoritative GFR, with deterministic fixture
+        // L1 and four Commonware fixture signatures per certificate.
+        let mut public = Public::new(&root, true, true).unwrap();
+        let l1_until = |public: &mut Public, tick| {
+            let next = public
+                .public_l1()
+                .finalized_tip()
+                .map_or(0, |tip| tip.height as usize + 1);
+            let headers = public
+                .inputs
+                .l1
+                .rows
+                .iter()
+                .skip(next)
+                .take_while(|row| row.finalized_at_us <= tick)
+                .map(|row| row.header.clone())
+                .collect::<Vec<_>>();
+            for header in headers {
+                public.deliver_anvil(&json!({
+                    "number":header.height, "timestamp":header.timestamp_s, "events":[],
+                    "hash":format!("0x{}",poc_types::hex(header.hash.as_bytes())),
+                    "header_and_transactions":{"parentHash":format!("0x{}",poc_types::hex(header.parent_hash.as_bytes()))}
+                })).unwrap();
+            }
+        };
+        l1_until(&mut public, 13 * SECOND);
+        let a = initial_descriptor(&public.replay).unwrap().clone();
+        let material_a = ReadyMaterial::prepare(
+            public.inputs.clone(),
+            &public.install(a.clone(), vec![], 13 * SECOND).unwrap(),
+            Pid::new(0).unwrap(),
+        )
+        .unwrap();
+        let config_a = Resolved::normal(&public.finality.0, &a).unwrap();
+        let first = build_at(&material_a, &[], 1);
+        let proof = final_for(&config_a, &first, 1).encode().to_vec();
+        let result = public.result(a, vec![first], proof).unwrap();
+        let submitted = public.propose(result, 13 * SECOND + 1_000).unwrap();
+        public.finalize(submitted, 13 * SECOND + 2_000).unwrap();
+        public.advance().unwrap();
+
+        l1_until(&mut public, 24 * SECOND);
+        let regular = public.heartbeat(24 * SECOND + 1_000, None).unwrap();
+        public
+            .finalize_heartbeat(regular, 24 * SECOND + 2_000)
+            .unwrap();
+        public.advance().unwrap();
+
+        let (_, config_b, mut material_b) = late_material();
+        assert_eq!(
+            initial_descriptor(&public.replay).unwrap(),
+            &material_b.descriptor
+        );
+        material_b.refresh(27 * SECOND).unwrap();
+        let h14 = build_at(&material_b, &[], 14);
+        let h17 = build_at(&material_b, std::slice::from_ref(&h14), 17);
+        let proof = final_for(&config_b, &h17, 2).encode().to_vec();
+        let result = public
+            .result(
+                material_b.descriptor,
+                vec![h14.clone(), h17.clone()],
+                proof.clone(),
+            )
+            .unwrap();
+        let source = result.key();
+        let result_path = root.join("results/17.bin");
+        durable_file(&result_path, &result.encode_store()).unwrap();
+        l1_until(&mut public, 27 * SECOND);
+        let submitted = public.propose(result.clone(), 27 * SECOND + 1_000).unwrap();
+        let recorded = public.finalize(submitted, 27 * SECOND + 2_000).unwrap();
+        let (before, records) = public.advance().unwrap();
+        assert_eq!(before, 1);
+        assert_eq!(recorded["physical_id"], json!(source.block_hash));
+        assert!(records.iter().flat_map(|(_, delivery)| &delivery.record().effects).any(|effect|
+            matches!(effect, ReplayEffect::Append { first: 2, last: 17, source: GlobalSource::Regional(key) } if *key == source)
+        ));
+        let state = public.replay.public_state();
+        let h14_row = &state.entries[13];
+        let h17_row = &state.entries[16];
+        assert_eq!(h14_row.position, h17_row.position);
+        assert_eq!(h14_row.source, GlobalSource::Regional(source));
+        assert_eq!(h17_row.source, GlobalSource::Regional(source));
+        let id14 = h14.digest().unwrap();
+        assert_ne!(id14, source.block_hash);
+        assert_eq!(h14_row.block.physical_digest, Some(id14));
+        assert_eq!(h17_row.block.physical_digest, Some(source.block_hash));
+        assert_eq!(
+            covering_result_path(&root, &state.entries, source).unwrap(),
+            result_path
+        );
+        assert!(!root.join("results/14.bin").exists());
+        assert_eq!(state.publications.results[&source].q_avail, Some(2));
+        assert_eq!(
+            BridgeResult::decode_store(&fs::read(&result_path).unwrap())
+                .unwrap()
+                .result()
+                .final_proof,
+            proof
+        );
+        for (row, parent) in [(h14_row, h14.parent), (h17_row, h17.parent)] {
+            for finalized in [Some(&result), None] {
+                assert_eq!(
+                    accepted_physical_parent(&root, state, row, finalized).unwrap(),
+                    parent
+                );
+            }
+        }
+
+        let mut sibling = h14.clone();
+        sibling.transactions.clear();
+        let sibling_id = sibling.digest().unwrap();
+        assert_ne!(sibling_id, id14);
+        let mut wrong_row = h14_row.clone();
+        wrong_row.block.physical_digest = Some(sibling_id);
+        assert!(accepted_physical_parent(&root, state, &wrong_row, Some(&result)).is_err());
+        let mut wrong_path = result.result().clone();
+        wrong_path.chain[0] = sibling;
+        let wrong_path = BridgeResult::new(wrong_path).unwrap();
+        assert_eq!(wrong_path.key(), source);
+        assert!(accepted_physical_parent(&root, state, h14_row, Some(&wrong_path)).is_err());
+
+        let other_cid = Cid::new(Hash32::new(config_a.cid));
+        wrong_row = h14_row.clone();
+        wrong_row.source = GlobalSource::Regional(ResultKey {
+            cid: other_cid,
+            ..source
+        });
+        assert!(accepted_physical_parent(&root, state, &wrong_row, Some(&result)).is_err());
+        let mut wrong_proof = result.result().clone();
+        wrong_proof.final_proof[0] ^= 1;
+        let wrong_proof = BridgeResult::new(wrong_proof).unwrap();
+        assert_eq!(wrong_proof.key(), source);
+        assert!(accepted_physical_parent(&root, state, h14_row, Some(&wrong_proof)).is_err());
+    }
+
+    #[test]
+    fn g4_publication_selects_actual_finalized_tip_and_sparse_digest_path() {
+        let (inputs, config, mut material) = late_material();
+        material.refresh(28 * SECOND).unwrap();
+        let first = build_at(&material, &[], 14);
+        let second = build_at(&material, std::slice::from_ref(&first), 17);
+        let selected = &material.descriptor;
+        let proof = |body: &PhysicalBlock, view| p::ProofObserved {
+            cid: config.cid.to_vec(),
+            epoch: 1,
+            view,
+            payload_digest: body.digest().unwrap().into_bytes().to_vec(),
+            finalization_bytes: final_for(&config, body, view).encode().to_vec(),
+        };
+        let mut regional = Regional::default();
+        let second_digest = second.digest().unwrap().into_bytes();
+        regional.proofs.insert(second_digest, proof(&second, 2));
+        regional.bodies.insert(17, second.clone());
+        assert!(regional.finalized_chain(selected, 11).unwrap().is_none());
+        regional.bodies.insert(14, first.clone());
+        let (chain, proof_second) = regional.finalized_chain(selected, 11).unwrap().unwrap();
+        assert_eq!(chain, vec![first.clone(), second.clone()]);
+        assert!(NativeFinality(inputs.plans().unwrap()).check(
+            selected,
+            &second,
+            &proof_second.finalization_bytes
+        ));
+
+        let first_digest = first.digest().unwrap().into_bytes();
+        regional.proofs.insert(first_digest, proof(&first, 1));
+        let (chain, _) = regional.finalized_chain(selected, 11).unwrap().unwrap();
+        assert_eq!(chain, vec![first.clone()]);
+        let (chain, _) = regional.finalized_chain(selected, 15).unwrap().unwrap();
+        assert_eq!(chain, vec![first, second]);
+        assert!(regional.finalized_chain(selected, 21).unwrap().is_none());
+    }
 }

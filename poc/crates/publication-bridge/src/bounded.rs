@@ -17,6 +17,7 @@ pub(crate) fn identity(value: &[u8], max: usize) -> Result<(), BridgeError> {
 pub(crate) struct Writer {
     pub(crate) bytes: Vec<u8>,
     limit: usize,
+    resource: Option<&'static str>,
 }
 
 impl Writer {
@@ -24,12 +25,19 @@ impl Writer {
         Self {
             bytes: Vec::new(),
             limit,
+            resource: None,
         }
     }
 
+    pub(crate) fn with_resource(limit: usize, resource: Option<&'static str>) -> Self {
+        Self { resource, ..Self::new(limit) }
+    }
+
     pub(crate) fn push(&mut self, data: &[u8]) -> Result<(), BridgeError> {
-        if data.len() > self.limit - self.bytes.len() {
-            return Err(BridgeError::Capacity);
+        let actual = self.bytes.len().checked_add(data.len()).ok_or(BridgeError::Capacity)?;
+        if actual > self.limit {
+            return Err(self.resource.map_or(BridgeError::Capacity, |resource|
+                BridgeError::RetainedCapacity { resource, limit: self.limit, actual }));
         }
         self.bytes.extend_from_slice(data);
         Ok(())
