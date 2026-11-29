@@ -587,6 +587,14 @@ impl super::resume_suite::api::DeliveredBytes for AnchorServiceBytes<'_> {
     }
 }
 
+struct CapabilityAttempt {
+    finalized: u64,
+    included: u64,
+    nonce: u64,
+    revision: u64,
+    retry_at: Option<u64>,
+}
+
 struct LiveResume<'a> {
     governance: LiveGovernance<'a>,
     readers: BTreeMap<ResumeReader, SignerReplay>,
@@ -597,7 +605,8 @@ struct LiveResume<'a> {
     transaction: Option<(Hash32, u64)>,
     applied_target: Option<u64>,
     completed_recovery: Option<u64>,
-    capability_sample: Option<(u64,u64)>,
+    capability_sample: Option<CapabilityAttempt>,
+    capability_revision: u64,
     pending_cuts: Vec<super::resume_suite::api::HistoricalCut>,
 }
 
@@ -711,7 +720,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
             }))).collect::<M1Result<_>>()?;
         capture = Some(RuntimeCapture::open(attempt, &run.input.scenario.run_id, &run.input.profile, &run.genesis_ref)?);
         Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
-            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, pending_cuts: Vec::new() })
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new() })
     } else { None };
     let mut hub = Hub {
         trace: File::options()
@@ -2763,6 +2772,15 @@ impl Hub<'_> {
         Ok(())
     }
 
+    fn resume_capability_source_changed(&mut self) -> M1Result<()> {
+        if let Some(live)=&mut self.live {
+            live.capability_revision=live.capability_revision.checked_add(1)
+                .ok_or_else(||problem("capability evidence revision overflow"))?;
+            self.resume_schedule_gov_poll(self.now.tick.saturating_add(1))?;
+        }
+        Ok(())
+    }
+
     fn resume_sample_capabilities(&mut self) -> M1Result<()> {
         use super::resume_suite::downstream::live::capability::{DriverCapabilities, DriverQueueSnapshot};
         use super::force_suite::types::SubmissionBudget;
@@ -2773,7 +2791,11 @@ impl Hub<'_> {
         }
         let height = run.l1.finalized_slot;
         let included = run.l1.included_slot;
-        if live.capability_sample == Some((height, included)) || height < run.l1.config.genesis_origin {
+        let nonce = run.l1.next_nonce;
+        let revision = live.capability_revision;
+        if height < run.l1.config.genesis_origin || live.capability_sample.as_ref().is_some_and(|prior|
+            (prior.finalized,prior.included,prior.nonce,prior.revision) == (height,included,nonce,revision)
+                && prior.retry_at.is_none_or(|due| self.now.tick < due)) {
             return Ok(());
         }
         if !RESUME_SIGNERS.iter().any(|reader| {
@@ -2798,8 +2820,12 @@ impl Hub<'_> {
         let (cert_reads, certifier)=run.l1.cursor_with_trace(l1_reader_name(ResumeReader::Certifier),height)?;
         let (batcher,certifier)=match (batcher,certifier) {
             (Ok(a),Ok(b))=>(a,b),
-            (Err(batch_services::accepted_view::ReadError::Wait(_)),_) |
-            (_,Err(batch_services::accepted_view::ReadError::Wait(_))) => return Ok(()),
+            (Err(batch_services::accepted_view::ReadError::Wait(reason)),_) |
+            (_,Err(batch_services::accepted_view::ReadError::Wait(reason))) => {
+                let raw=self.resume_raw(&json!({"delivery":at,"finalized_prefix":prefix,
+                    "reason":reason,"named_cursor_reads":[batch_reads,cert_reads]}))?;
+                return self.log("ResumeCapabilityWait",None,json!({"raw_ref":raw,"reason":reason}));
+            }
             (Err(err),_)|(_,Err(err))=>return Err(err.into()),
         };
         let batch=run.delivery.as_mut().expect("batch relay");
@@ -2819,19 +2845,33 @@ impl Hub<'_> {
             l1_prefix:prefix.clone(),observed_tick_us:self.now.tick,next_nonce,through_block:hi,
             source_ref:source.clone(),releases,
         })?;
+        let expiry=lo.checked_mul(slot_s).and_then(|seconds|seconds.checked_mul(SECOND))
+            .ok_or_else(||problem("driver quote expiry overflow"))?;
+        let broadcast_by=expiry.checked_sub(1).ok_or_else(||problem("driver quote has no release interval"))?;
         let commitment=self.resume_raw(&json!({"source_ref":source,"l1_prefix":prefix,
-            "as_of_tick_us":self.now.tick,"first_slot":lo,"last_slot":hi}))?;
+            "as_of_tick_us":self.now.tick,"first_slot":lo,"last_slot":hi,
+            "broadcast_by_us":broadcast_by,"valid_until_us":expiry}))?;
         let write=self.resume_raw(&json!({"source_ref":source,"l1_prefix":prefix,"observed_tick_us":self.now.tick,
             "next_nonce":next_nonce,"first_writable_slot":lo}))?;
-        let expiry=lo*slot_s*SECOND;
         let budget=SubmissionBudget {as_of_tick_us:self.now.tick,
-            broadcast_by_us:expiry-1,inclusion_min_s:lo*slot_s,inclusion_max_s:hi*slot_s,
+            broadcast_by_us:broadcast_by,inclusion_min_s:lo*slot_s,inclusion_max_s:hi*slot_s,
             valid_until_us:expiry,commitment_ref:commitment};
         let driver=DriverCapabilities {l1_prefix:prefix,budget,write_ref:Some(write),queue_ref:Some(queue_ref)};
         let run=self.upstream.as_mut().expect("resume");
         let sample=Arc::new(run.delivery.as_mut().expect("batch relay").live.sample_capabilities(at,driver)?);
         let delay=run.input.profile.reader_delays_us.signer;
-        self.live.as_mut().expect("live").capability_sample=Some((height,included));
+        let period=run.clock.governance_poll_us;
+        let root=self.root.parent().ok_or_else(||problem("missing attempt root"))?;
+        let raw: Value=serde_json::from_slice(&super::force_suite::config::reference_bytes(root,sample.evidence_ref())?)?;
+        let missing=raw["missing"].as_array().ok_or_else(||problem("capability sample omitted missing set"))?;
+        let retry_at=(!missing.is_empty()).then(||self.now.tick.saturating_add(period));
+        self.live.as_mut().expect("live").capability_sample=Some(CapabilityAttempt {
+            finalized:height,included,nonce,revision,retry_at,
+        });
+        if let Some(tick)=retry_at {
+            self.log("ResumeCapabilityWait",None,json!({"raw_ref":sample.evidence_ref(),"missing":missing}))?;
+            self.resume_schedule_gov_poll(tick)?;
+        }
         for (i,reader) in RESUME_SIGNERS.into_iter().enumerate() {
             self.schedule(self.now.tick + delay[i] + 1,
                 Event::ResumeCapability(reader,self.now.tick,Arc::clone(&sample)))?;
@@ -3108,6 +3148,7 @@ impl Hub<'_> {
                     };
                     let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
                         .ok_or_else(|| problem("downstream fault requires a batch relay"))?.live.feedback(at, input)?;
+                    self.resume_capability_source_changed()?;
                     self.resume_batch_outputs(outputs)?;
                     continue;
                 }
@@ -3313,6 +3354,7 @@ impl Hub<'_> {
                     let at = self.resume_delivery()?;
                     let run = self.upstream.as_mut().expect("RESUME runtime");
                     let released = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, intent)?;
+                    self.resume_capability_source_changed()?;
                     self.resume_batch_outputs(released)?;
                 }
                 DownstreamOutput::View(view) => {
@@ -3340,7 +3382,12 @@ impl Hub<'_> {
                 }
                 DownstreamOutput::Wait(wait) => self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
                     "l1_position":wait.l1_position,"missing":wait.missing}))?,
-                DownstreamOutput::Evidence(reference) => self.log("ResumeBatchEvidence", None, json!({"raw_ref":reference}))?,
+                DownstreamOutput::Evidence(reference) => {
+                    if reference.path.starts_with("rs03/batch-terminal/") {
+                        self.resume_capability_source_changed()?;
+                    }
+                    self.log("ResumeBatchEvidence", None, json!({"raw_ref":reference}))?;
+                }
                 DownstreamOutput::WakeAt(tick) => self.schedule(tick, Event::ResumeBatchPoll)?,
             }
         }
@@ -3366,6 +3413,12 @@ impl Hub<'_> {
             let prior = self.upstream.as_ref().and_then(|run| run.delivery.as_ref()).map(|_|before.clone());
             self.public.commit_resume_position(next, &delivery)?;
             if let Some(prior) = prior {
+                let next = self.public.replay.public_state();
+                if prior.branch != next.branch || prior.entries.len() != next.entries.len()
+                    || was_halted != matches!(next.tail, poc_viewer_gfr::Tail::Halt { .. })
+                {
+                    self.resume_capability_source_changed()?;
+                }
                 let at = self.resume_delivery()?;
                 let coverage = self.public.public_l1().finalized_tip().ok_or_else(||problem("uncovered G commit"))?.height;
                 let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut().expect("batch relay")
