@@ -702,24 +702,31 @@ pub(in crate::m1_smoke) struct UpstreamRun {
     pub package: PathBuf,
     pub manifest: NativeManifest,
     pub inputs: PublicInputs,
+    delivery_probe: bool,
 }
 
 impl UpstreamRun {
-    pub fn load(input: BoundInput, root: &Path, probe: bool) -> PortResult<Self> {
+    pub fn load(
+        input: BoundInput,
+        root: &Path,
+        probe: bool,
+        delivery_probe: bool,
+    ) -> PortResult<Self> {
         let invocation = std::env::var_os("RESUME_SUITE_INVOCATION")
             .ok_or_else(|| problem("missing RESUME_SUITE_INVOCATION"))?;
         let package = root.canonicalize()?;
         let manifest = NativeManifest::load(&package, Path::new(&invocation), &input, true)?;
         let inputs = native_inputs(&input, &package, &manifest)?;
         check(
-            probe,
-            "RESUME full pipeline requires accepted RS03 and RS04 registration",
+            probe || delivery_probe,
+            "RESUME full pipeline awaits unified governance-to-Hub registration",
         )?;
         Ok(Self {
             input,
             package,
             manifest,
             inputs,
+            delivery_probe,
         })
     }
 
@@ -745,9 +752,18 @@ impl UpstreamRun {
                                     role: ServiceRole::Publisher,
                                     ..
                                 }
-                        )
+                        ) || self.delivery_probe
+                            && matches!(
+                                op,
+                                FaultOperation::Service {
+                                    role: ServiceRole::Batcher
+                                        | ServiceRole::Certifier
+                                        | ServiceRole::DaWrite,
+                                    ..
+                                }
+                            )
                     }),
-                    "upstream probe accepts only real Espresso and Publisher fault operations",
+                    "fault operation is outside this RESUME probe's connected service lanes",
                 )?;
                 let last_tick = match batch.trigger {
                     Trigger::Tick { tick_us } => tick_us,
@@ -787,16 +803,34 @@ impl UpstreamRun {
                 clock.publisher_link_us,
             ),
         )?;
-        let l1 = crate::m1_smoke::l1::SuiteL1::start_resume(
+        let mut l1 = crate::m1_smoke::l1::SuiteL1::start_resume(
             root,
             &public.inputs,
             &self.manifest.runtime_tools,
         )?;
+        let delivery = self
+            .delivery_probe
+            .then(|| {
+                BatchRelay::open(
+                    attempt,
+                    &public,
+                    &mut l1,
+                    self.input.profile.sequence_window_blocks,
+                )
+            })
+            .transpose()?;
         Ok((
             public,
             UpstreamRuntime {
                 upstream,
                 l1,
+                delivery,
+                batcher_driver: self
+                    .manifest
+                    .runtime_tools
+                    .get("RESUME_SUITE_BATCHER_DRIVER")
+                    .cloned(),
+                delivery_probe: self.delivery_probe,
                 publisher_l1: crate::m1_smoke::l1::Reader::resume_suite(),
                 evidence: Artifacts::new(
                     attempt.to_owned(),
@@ -818,6 +852,9 @@ pub(in crate::m1_smoke) struct UpstreamRuntime {
     upstream: super::upstream::Upstream,
     pub l1: crate::m1_smoke::l1::SuiteL1,
     pub publisher_l1: crate::m1_smoke::l1::Reader,
+    pub delivery: Option<BatchRelay>,
+    pub batcher_driver: Option<PathBuf>,
+    pub delivery_probe: bool,
     evidence: Artifacts,
     pub facts: BTreeMap<u64, u64>,
     pub enqueued_through: BTreeMap<super::api::Cid, u64>,
@@ -873,5 +910,467 @@ impl super::api::DeliveredBytes for RegionalBytes<'_> {
             "material was not delivered to the Publisher",
         )?;
         reference_bytes(self.root, reference)
+    }
+}
+
+use super::{
+    api::{
+        Delivery, DeliveryInput, DerivationInput, DownstreamOutput, DownstreamPort, L1Enqueue,
+        L1Lane, TxIntent,
+    },
+    downstream::{
+        ArtifactStore, BatchingConfig, Downstream, DownstreamConfig, GReplay, GRow, RowAcceptance,
+    },
+};
+use batch_services::{accepted_view::ReadError, transaction::LegacyTerms};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+
+pub(in crate::m1_smoke) const DELIVERY_READERS: [ReaderId; 6] = [
+    ReaderId::DA,
+    ReaderId::DB,
+    ReaderId::Signer0,
+    ReaderId::Signer1,
+    ReaderId::Signer2,
+    ReaderId::Certifier,
+];
+
+/// Each consumer gets only references issued in its owned event lane.
+struct ScopedArtifacts {
+    root: PathBuf,
+    released: RefCell<BTreeSet<(String, String)>>,
+}
+
+impl ScopedArtifacts {
+    fn create(root: &Path) -> Rc<Self> {
+        Rc::new(Self {
+            root: root.to_owned(),
+            released: RefCell::new(BTreeSet::new()),
+        })
+    }
+    fn release(&self, reference: &FileRef) {
+        self.released
+            .borrow_mut()
+            .insert((reference.path.clone(), reference.sha256.clone()));
+    }
+}
+
+impl super::api::DeliveredBytes for ScopedArtifacts {
+    fn read(&self, reference: &FileRef) -> PortResult<Vec<u8>> {
+        check(
+            self.released
+                .borrow()
+                .contains(&(reference.path.clone(), reference.sha256.clone())),
+            "material was not delivered to this downstream lane",
+        )?;
+        reference_bytes(&self.root, reference)
+    }
+}
+
+pub(in crate::m1_smoke) struct BatchRelay {
+    service: Downstream,
+    artifacts: ArtifactStore,
+    service_scope: Rc<ScopedArtifacts>,
+    reader_scopes: BTreeMap<ReaderId, Rc<ScopedArtifacts>>,
+    g_rows: BTreeMap<ReaderId, Vec<GRow>>,
+    source_bound: BTreeMap<super::api::ResultKey, (FileRef, FileRef)>,
+    pub certifier_gfr: DeliveryPublicReader,
+    pub da: Vec<(ReaderId, super::api::Hash32, FileRef)>,
+}
+
+impl BatchRelay {
+    pub fn open(
+        root: &Path,
+        public: &Public,
+        l1: &mut crate::m1_smoke::l1::SuiteL1,
+        n: u64,
+    ) -> PortResult<Self> {
+        let genesis = l1.deliver("d-a", 0)?;
+        let genesis_hash = batch_services::crypto::decode_fixed(
+            genesis.raw_block()["hash"]
+                .as_str()
+                .ok_or_else(|| problem("missing Anvil genesis hash"))?,
+            "Anvil genesis hash",
+        )?;
+        let artifacts = ArtifactStore::new(root.to_owned());
+        let names = DELIVERY_READERS
+            .into_iter()
+            .map(|role| (role, l1_reader_name(role).to_owned()))
+            .collect();
+        let mut keys = l1.delivery_keys()?;
+        keys.service.source_fixture = BatchingConfig::SOURCE.to_owned();
+        let mut service = Downstream::open(DownstreamConfig {
+            artifacts: artifacts.clone(),
+            driver: l1.config.clone(),
+            l1_genesis: super::api::Hash32::new(genesis_hash),
+            config: public.inputs.config.clone(),
+            genesis: public.inputs.genesis.clone(),
+            dep: public.inputs.dep.clone(),
+            sequence_window_blocks: n,
+            readers: names,
+            batching: Some(BatchingConfig {
+                service: keys.service,
+                batcher_reader: BATCHER_L1_READER.to_owned(),
+                certifier_reader: l1_reader_name(ReaderId::Certifier).to_owned(),
+                batcher_g: ReaderId::GfrA,
+                certifier_g: ReaderId::Certifier,
+                submitter_key: keys.submitter,
+                certifier_key: keys.certifier,
+                da_key: keys.da,
+                initial_terms: Self::terms(1),
+            }),
+        })?;
+        let service_scope = ScopedArtifacts::create(root);
+        service.bind_service_bytes(service_scope.clone());
+        let reader_scopes = DELIVERY_READERS
+            .into_iter()
+            .map(|role| {
+                let scope = ScopedArtifacts::create(root);
+                service.bind_reader_bytes(role, scope.clone())?;
+                Ok((role, scope))
+            })
+            .collect::<PortResult<_>>()?;
+        let certifier_gfr = DeliveryPublicReader::for_resume(
+            l1_reader_name(ReaderId::Certifier),
+            &public.replay,
+            public.ordering_capacity(),
+        )?;
+        Ok(Self {
+            service,
+            artifacts,
+            service_scope,
+            reader_scopes,
+            g_rows: BTreeMap::new(),
+            source_bound: BTreeMap::new(),
+            certifier_gfr,
+            da: Vec::new(),
+        })
+    }
+
+    fn terms(nonce: u64) -> LegacyTerms {
+        LegacyTerms {
+            nonce,
+            gas_price: 1_000_000_000,
+            gas_limit: 2_000_000,
+        }
+    }
+
+    pub fn enable_batcher(&mut self, at: Delivery, path: PathBuf) -> PortResult<FileRef> {
+        self.service.enable_batcher_process(at, path, [1; 32])
+    }
+
+    pub fn note_result(&mut self, key: super::api::ResultKey, ancestry_ref: FileRef) {
+        self.source_bound
+            .entry(key)
+            .or_insert_with(|| (ancestry_ref.clone(), ancestry_ref));
+    }
+
+    pub fn note_publication(
+        &mut self,
+        key: super::api::ResultKey,
+        source_ref: FileRef,
+    ) -> PortResult<()> {
+        self.source_bound
+            .get_mut(&key)
+            .ok_or_else(|| problem("public completeness missing the native ancestry ref"))?
+            .0 = source_ref;
+        Ok(())
+    }
+
+    pub fn l1_read(
+        &mut self,
+        at: Delivery,
+        reader: ReaderId,
+        block: FinalizedBlock,
+        block_ref: FileRef,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        let scope = self
+            .reader_scopes
+            .get(&reader)
+            .ok_or_else(|| problem("unknown derivation reader"))?
+            .clone();
+        scope.release(&block_ref);
+        let commitments = block
+            .accepted()
+            .iter()
+            .map(|row| row.commitment())
+            .collect::<Vec<_>>();
+        let mut output = self.service.derive(
+            at,
+            reader,
+            DerivationInput::FinalizedL1 { block, block_ref },
+        )?;
+        for commitment in commitments {
+            match self.service.retrieve_da(at, commitment) {
+                Ok(verified) => {
+                    let reference = self.artifacts.record(
+                        "hub-da-receipt",
+                        &json!({"commitment": verified.commitment()}),
+                    )?;
+                    let dir = self.artifacts.root().join("gfr-evidence");
+                    let content = verified.payload();
+                    let hash = poc_types::hex(&Sha256::digest(content));
+                    let body_ref = FileRef {
+                        path: format!("gfr-evidence/{hash}.bin"),
+                        sha256: hash.clone(),
+                    };
+                    let file = dir.join(format!("{hash}.bin"));
+                    if file.exists() {
+                        check(fs::read(&file)? == content, "DA artifact content conflict")?;
+                    } else {
+                        durable_file(&file, content)?;
+                    }
+                    scope.release(&body_ref);
+                    // The Hub schedules this payload as its own delivery, with a separate id.
+                    output.push(DownstreamOutput::Evidence(reference));
+                    // The caller separately dispatches pending DA objects on the reader lane.
+                    self.da.push((reader, commitment, body_ref));
+                }
+                Err(err)
+                    if err
+                        .downcast_ref::<ReadError>()
+                        .is_some_and(|err| matches!(err, ReadError::Wait(_))) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(output)
+    }
+
+    pub fn deliver_da(
+        &mut self,
+        at: Delivery,
+        reader: ReaderId,
+        commitment: super::api::Hash32,
+        body_ref: FileRef,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        self.service.derive(
+            at,
+            reader,
+            DerivationInput::DaBody {
+                commitment,
+                body_ref,
+            },
+        )
+    }
+
+    pub fn fault(
+        &mut self,
+        at: Delivery,
+        input: DeliveryInput,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        self.service.delivery(at, input)
+    }
+
+    pub fn service_l1(
+        &mut self,
+        at: Delivery,
+        block: FinalizedBlock,
+        reference: FileRef,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        self.service_scope.release(&reference);
+        self.service.delivery(
+            at,
+            DeliveryInput::FinalizedL1 {
+                block,
+                block_ref: reference,
+            },
+        )
+    }
+
+    pub fn update_cursor(
+        &mut self,
+        l1: &mut crate::m1_smoke::l1::SuiteL1,
+        reader: &str,
+        height: u64,
+    ) -> PortResult<()> {
+        match l1.cursor(reader, height)? {
+            Ok(cursor) => self.service.observe_current_cursor(cursor),
+            Err(ReadError::Wait(_)) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn commit(
+        &mut self,
+        at: Delivery,
+        reader: ReaderId,
+        prior: &PublicReplayState,
+        current: &PublicReplayState,
+        delivery: &RecordDelivery,
+        coverage: super::api::L1Position,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        let old = self.g_rows.entry(reader).or_default();
+        let record = delivery.record();
+        let common = prior
+            .entries
+            .iter()
+            .zip(&current.entries)
+            .take_while(|(old, new)| old.block.native_hash == new.block.native_hash)
+            .count();
+        check(
+            old.len() == prior.entries.len(),
+            "downstream G projection lost its previous committed prefix",
+        )?;
+        let raw_replay_ref = self.artifacts.record(
+            "hub-gfr-record",
+            &json!({
+                "position": record.position, "record_id": delivery.id(), "events":record.events,
+                "event_ids":delivery.event_ids(),
+            }),
+        )?;
+        let replay_ref = self.artifacts.record(
+            "hub-gfr-coverage",
+            &GReplay {
+                raw_replay_ref: raw_replay_ref.clone(),
+                control_coverage: coverage,
+            },
+        )?;
+        self.service_scope.release(&raw_replay_ref);
+        self.service_scope.release(&replay_ref);
+        let cut_ref = match &record.input_ref {
+            InputRef::L1(control) if control.kind == poc_types::domain::ReplayKind::Resume => {
+                let supports = match reader {
+                    ReaderId::GfrA => ReaderId::DA,
+                    ReaderId::GfrB => ReaderId::DB,
+                    ReaderId::Certifier => ReaderId::Certifier,
+                    _ => return Err(problem("no committed G lane for this reader")),
+                };
+                Some((
+                    control.position,
+                    self.service
+                        .historical_cut(supports, control.position)
+                        .ok_or_else(|| {
+                            problem("missing independently derived cut for this reader")
+                        })?
+                        .cut_ref
+                        .clone(),
+                ))
+            }
+            _ => None,
+        };
+        let tail = current.entries[common..]
+            .iter()
+            .map(|entry| {
+                let (source_ref, physical_ancestry_ref) = match &entry.source {
+                    GlobalSource::Regional(key) => {
+                        self.source_bound.get(key).cloned().ok_or_else(|| {
+                            problem("G commit does not reference a retained regional proof")
+                        })?
+                    }
+                    GlobalSource::Derived { .. } => {
+                        let (_, cut_ref) = cut_ref
+                            .as_ref()
+                            .ok_or_else(|| problem("derived G requires its cut ref"))?;
+                        (cut_ref.clone(), cut_ref.clone())
+                    }
+                };
+                self.service_scope.release(&source_ref);
+                self.service_scope.release(&physical_ancestry_ref);
+                Ok(GRow::new(
+                    entry,
+                    RowAcceptance {
+                        height: entry.block.state.metadata.height,
+                        accept_seq: at.event_id,
+                        accepted_us: at.delivered_tick_us,
+                        source_ref,
+                        physical_ancestry_ref,
+                    },
+                ))
+            })
+            .collect::<PortResult<Vec<_>>>()?;
+        let change = if let Some((resume_position, cut_ref)) = cut_ref {
+            let old_prefix_ref = self.artifacts.record("hub-old-g", old)?;
+            let mut new = old[..common].to_vec();
+            new.extend_from_slice(&tail);
+            let new_prefix_ref = self.artifacts.record("hub-new-g", &new)?;
+            for reference in [&old_prefix_ref, &new_prefix_ref, &cut_ref] {
+                self.service_scope.release(reference);
+            }
+            *old = new;
+            GChange::Replace {
+                resume_position,
+                old_prefix_ref,
+                new_prefix_ref,
+                cut_ref,
+            }
+        } else if let Some(start) = tail.first() {
+            check(
+                common == old.len(),
+                "ordinary G append changed a committed row",
+            )?;
+            let rows_ref = self.artifacts.record("hub-g-append", &tail)?;
+            self.service_scope.release(&rows_ref);
+            let first_height = start.state.metadata.height;
+            let last_height = tail.last().expect("nonempty G").state.metadata.height;
+            old.extend(tail);
+            GChange::Append {
+                first_height,
+                last_height,
+                rows_ref,
+            }
+        } else {
+            GChange::Lifecycle
+        };
+        let cid = match &current.tail {
+            Tail::Next(d) => Some(d.cid),
+            _ => None,
+        };
+        self.service.delivery(
+            at,
+            DeliveryInput::GCommitted(GCommit {
+                reader,
+                previous: prior.pc.clone(),
+                position: record.position.clone(),
+                before_branch: prior.branch,
+                after_branch: current.branch,
+                cid,
+                change,
+                replay_ref,
+            }),
+        )
+    }
+
+    pub fn poll(
+        &mut self,
+        at: Delivery,
+        l1: &crate::m1_smoke::l1::SuiteL1,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        if !l1.lane_available(L1Lane::Batch) {
+            return Ok(Vec::new());
+        }
+        self.service
+            .set_transaction_terms(Self::terms(l1.next_nonce))?;
+        self.service.delivery(at, DeliveryInput::Poll)
+    }
+
+    pub fn transmit(
+        &mut self,
+        at: Delivery,
+        l1: &mut crate::m1_smoke::l1::SuiteL1,
+        intent: TxIntent,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        check(
+            intent.lane == L1Lane::Batch,
+            "batch relay received another L1 lane",
+        )?;
+        let ack = self.artifacts.record(
+            "hub-batch-ack",
+            &json!({
+                "delivery":at,"tx_hash":intent.tx_hash,"raw_ref":intent.raw_tx_ref,
+                "request_or_job_ref":intent.request_or_job_ref,"nonce":intent.nonce,
+            }),
+        )?;
+        reference_bytes(self.artifacts.root(), &ack)?;
+        let action = L1Enqueue {
+            lane: intent.lane,
+            action_id: intent.action_id,
+            raw_tx_ref: intent.raw_tx_ref,
+            tx_hash: intent.tx_hash,
+            nonce: intent.nonce,
+            request_or_job_ref: intent.request_or_job_ref,
+            release_seq: at.event_id,
+        };
+        let receipt = l1.enqueue(self.artifacts.root(), at.delivered_tick_us, action, false)?;
+        self.service
+            .delivery(at, DeliveryInput::EnqueueReceipt(receipt))
     }
 }

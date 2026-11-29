@@ -464,9 +464,9 @@ struct RouteAttempts {
 }
 
 use super::resume_suite::{
-    api::{Delivery as ResumeDelivery, PublisherStage, RegionalResult as ResumeRegional, UpstreamInput, UpstreamOutput},
+    api::{Delivery as ResumeDelivery, DeliveryInput as ResumeDeliveryInput, DownstreamOutput, FileRef as ResumeFileRef, PublisherStage, ReaderId as ResumeReader, RegionalResult as ResumeRegional, UpstreamInput, UpstreamOutput},
     config::{FaultBatch as ResumeFaultBatch, FaultOperation as ResumeFaultOperation, ServiceRole as ResumeService, Trigger as ResumeTrigger},
-    runtime::{UpstreamRun, UpstreamRuntime},
+    runtime::{BATCHER_L1_READER, DELIVERY_READERS, UpstreamRun, UpstreamRuntime, l1_reader_name},
 };
 
 enum Event {
@@ -476,6 +476,11 @@ enum Event {
     ResumeMine(u64),
     ResumeFinalize(u64),
     ResumeL1(u64),
+    ResumeBatcherL1(u64),
+    ResumeDerivationL1(ResumeReader, u64),
+    ResumeDa(ResumeReader, Hash32, ResumeFileRef),
+    ResumeBatchPoll,
+    ResumeCertifierOrder(FinalizedBlock),
     Actions(u32),
     ApplyRecords(u32, Arc<[(u64, RecordDelivery)]>),
     Grant(u32, p::input::Kind),
@@ -1932,6 +1937,7 @@ impl Hub {
                 ack_ref: run.bytes(&ack.encode_to_vec())?,
             };
             run.enqueued_through.insert(key.cid, height);
+            if let Some(relay) = &mut run.delivery { relay.note_result(key, input.ancestry_ref.clone()); }
             return self.schedule(self.now.tick, Event::ResumeUpstream(UpstreamInput::Regional(input)));
         }
         let due = if self.force && self.suite.is_none() && self.scenario.is_none() && !self.resume && selected_branch(&result) == 0 && height == 11 {
@@ -2363,6 +2369,18 @@ impl Hub {
         }).collect::<Vec<_>>();
         let slots = run.cutoff / l1::L1_SLOT_US;
         let finality = run.clock.l1_finality_us;
+        if run.delivery_probe {
+            let path = run.batcher_driver.clone().ok_or_else(|| problem("missing bound RESUME_SUITE_BATCHER_DRIVER"))?;
+            let actual = std::env::var_os("RESUME_SUITE_BATCHER_DRIVER").map(PathBuf::from)
+                .ok_or_else(|| problem("missing RESUME_SUITE_BATCHER_DRIVER"))?;
+            check(path.canonicalize()? == actual.canonicalize()? && path.is_file(), "Batcher driver path differs from invocation")?;
+            let at = self.resume_delivery()?;
+            let opened = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
+                .expect("batch relay").enable_batcher(at, path)?;
+            self.log("ResumeBatcherOpened", None, json!({"raw_ref":opened}))?;
+            self.resume_schedule_batch_reads(0)?;
+            self.schedule(150_000, Event::ResumeBatchPoll)?;
+        }
         for (tick, batch) in timed {
             self.schedule(tick, Event::ResumeFault(batch, None))?;
         }
@@ -2398,6 +2416,19 @@ impl Hub {
             let input = match operation {
                 ResumeFaultOperation::Espresso { mode } => UpstreamInput::OrderingMode(mode),
                 ResumeFaultOperation::Service { role: ResumeService::Publisher, running } => UpstreamInput::PublisherRunning(running),
+                ResumeFaultOperation::Service { role, running } => {
+                    let input = match role {
+                        ResumeService::Batcher => ResumeDeliveryInput::BatcherRunning(running),
+                        ResumeService::Certifier => ResumeDeliveryInput::CertifierRunning(running),
+                        ResumeService::DaWrite => ResumeDeliveryInput::DaWritable(running),
+                        _ => return Err(problem("unsupported fault lane in this RESUME probe")),
+                    };
+                    let at = self.resume_delivery()?;
+                    let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
+                        .ok_or_else(|| problem("downstream fault requires the delivery probe"))?.fault(at, input)?;
+                    self.resume_batch_outputs(outputs)?;
+                    continue;
+                }
                 _ => return Err(problem("upstream probe received a downstream fault")),
             };
             self.resume_upstream_step(input)?;
@@ -2405,21 +2436,29 @@ impl Hub {
         Ok(())
     }
 
-    fn resume_upstream_step(&mut self, input: UpstreamInput) -> M1Result<()> {
-        let run = self.upstream.as_mut().expect("RESUME upstream");
+    fn resume_delivery(&mut self) -> M1Result<ResumeDelivery> {
+        let run = self.upstream.as_ref().expect("RESUME runtime");
         check(self.next_id < run.input.profile.limits.max_events, "RESUME scheduler bound")?;
         self.next_id += 1;
-        let at = ResumeDelivery {
+        Ok(ResumeDelivery {
             event_id: self.next_id, producer_seq: self.next_id, produced_tick_us: self.now.tick,
             delivered_tick_us: self.now.tick, causal_wave: self.now.wave,
-        };
-        let outputs = run.step(&self.public, at, input)?;
+        })
+    }
+
+    fn resume_upstream_step(&mut self, input: UpstreamInput) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let outputs = self.upstream.as_mut().expect("RESUME upstream").step(&self.public, at, input)?;
         for output in outputs {
             match output {
                 UpstreamOutput::WakeAt(tick) => self.resume_poll_at(tick)?,
                 UpstreamOutput::Finalized(row, raw_ref) => {
                     self.log("ResumeEspressoFinalized", None, json!({"q":row.proposal.q,
                         "theta_us":row.proposal.theta_us.0,"raw_ref":raw_ref}))?;
+                    if let Some(run) = self.upstream.as_ref().filter(|run| run.delivery.is_some()) {
+                        let tick = self.now.tick + run.input.profile.reader_delays_us.certifier;
+                        self.schedule(tick, Event::ResumeCertifierOrder(row.clone()))?;
+                    }
                     self.schedule(self.now.tick, Event::ResumeOrder(row))?;
                 }
                 UpstreamOutput::Publication(row) => {
@@ -2442,9 +2481,14 @@ impl Hub {
                 UpstreamOutput::Path(path) => self.log("ResumePublisherPath",None,json!({"region":path.region,
                     "ready":path.ready,"publisher_id":path.publisher_id,"endpoint_id":path.endpoint_id,
                     "observed_tick_us":path.observed_tick_us,"raw_ref":path.evidence_ref}))?,
-                UpstreamOutput::Complete(row) => self.log("ResumePublicComplete",None,json!({"key":row.key,
-                    "q":row.first_complete.q,"message_index":row.first_complete.message_index,
-                    "theta_us":row.theta_us,"raw_ref":row.provenance_ref}))?,
+                UpstreamOutput::Complete(row) => {
+                    if let Some(relay) = self.upstream.as_mut().and_then(|r|r.delivery.as_mut()) {
+                        relay.note_publication(row.key,row.provenance_ref.clone())?;
+                    }
+                    self.log("ResumePublicComplete",None,json!({"key":row.key,
+                        "q":row.first_complete.q,"message_index":row.first_complete.message_index,
+                        "theta_us":row.theta_us,"raw_ref":row.provenance_ref}))?;
+                }
             }
         }
         Ok(())
@@ -2466,6 +2510,7 @@ impl Hub {
         l1::ready(&l1.apply(l1_adapter::Action::Tick { reference_us: self.now.tick })?)?;
         l1::ready(&l1.apply(l1_adapter::Action::Finalize { through_height: slot })?)?;
         self.log("L1Finalized", None, json!({"height":slot}))?;
+        self.resume_schedule_batch_reads(slot)?;
         self.schedule(self.now.tick, Event::ResumeL1(slot))
     }
 
@@ -2478,6 +2523,98 @@ impl Hub {
         run.publisher_l1.receive(publisher.verified_block(), &self.public.inputs)?;
         self.log("L1ReaderVisible", None, json!({"reader":"public-a","height":slot}))?;
         self.replay_upstream_prefix()
+    }
+
+    fn resume_schedule_batch_reads(&mut self, slot: u64) -> M1Result<()> {
+        let run = self.upstream.as_ref().expect("RESUME runtime");
+        if run.delivery.is_none() { return Ok(()); }
+        let delays = run.input.profile.reader_delays_us;
+        self.schedule(self.now.tick, Event::ResumeBatcherL1(slot))?;
+        for reader in DELIVERY_READERS {
+            let lag = match reader {
+                ResumeReader::DA => delays.d[0],
+                ResumeReader::DB => delays.d[1],
+                ResumeReader::Signer0 => delays.signer[0],
+                ResumeReader::Signer1 => delays.signer[1],
+                ResumeReader::Signer2 => delays.signer[2],
+                ResumeReader::Certifier => delays.certifier,
+                _ => unreachable!("derivation lanes"),
+            };
+            self.schedule(self.now.tick + lag, Event::ResumeDerivationL1(reader, slot))?;
+        }
+        Ok(())
+    }
+
+    fn resume_batch_l1(&mut self, reader: Option<ResumeReader>, slot: u64) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        let service_lane = reader.is_none() || reader == Some(ResumeReader::Certifier);
+        let name = reader.map_or(BATCHER_L1_READER, l1_reader_name);
+        let run = self.upstream.as_mut().expect("RESUME runtime");
+        let (block, commands) = run.l1.deliver_with_commands(name, slot)?;
+        let reference = run.bytes(&serde_json::to_vec(&json!({"reader":name,"commands":commands,
+            "block":block.verified_block()}))?)?;
+        let relay = run.delivery.as_mut().expect("batch relay");
+        let mut outputs = Vec::new();
+        if service_lane {
+            outputs.extend(relay.service_l1(at, block.clone(), reference.clone())?);
+            relay.update_cursor(&mut run.l1, name, slot)?;
+        }
+        if let Some(reader) = reader {
+            if reader == ResumeReader::Certifier {
+                relay.certifier_gfr.receive_l1(&block, &self.public.inputs)?;
+            }
+            outputs.extend(relay.l1_read(at, reader, block, reference)?);
+        }
+        let da = std::mem::take(&mut relay.da);
+        self.resume_batch_outputs(outputs)?;
+        for (reader, commitment, body_ref) in da {
+            self.schedule(self.now.tick, Event::ResumeDa(reader, commitment, body_ref))?;
+        }
+        if reader == Some(ResumeReader::Certifier) { self.resume_certifier_replay()?; }
+        Ok(())
+    }
+
+    fn resume_certifier_replay(&mut self) -> M1Result<()> {
+        loop {
+            let at = self.resume_delivery()?;
+            let relay = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut().expect("batch relay");
+            let (_, next) = relay.certifier_gfr.plan_resume_position(&self.public)?;
+            let Some(next) = next else { return Ok(()); };
+            let prior = relay.certifier_gfr.state().clone();
+            let delivery = RecordDelivery::from_replay(&next, prior.records.len())?;
+            let coverage = relay.certifier_gfr.l1_coverage()
+                .ok_or_else(|| problem("Certifier G has no finalized control coverage"))?;
+            let outputs = relay.commit(at, ResumeReader::Certifier, &prior, next.public_state(),
+                &delivery, L1Position { block: coverage.height, tx: u64::MAX, log: u64::MAX })?;
+            relay.certifier_gfr.commit_resume_position(next);
+            self.resume_batch_outputs(outputs)?;
+        }
+    }
+
+    fn resume_batch_outputs(&mut self, outputs: Vec<DownstreamOutput>) -> M1Result<()> {
+        for output in outputs {
+            match output {
+                DownstreamOutput::Batch(intent) => {
+                    let at = self.resume_delivery()?;
+                    let run = self.upstream.as_mut().expect("RESUME runtime");
+                    let released = run.delivery.as_mut().expect("batch relay").transmit(at, &mut run.l1, intent)?;
+                    self.resume_batch_outputs(released)?;
+                }
+                DownstreamOutput::View(view) => {
+                    let tip = view.d.as_ref().map(|d| json!({"height":d.height,"native_hash":d.native_hash,
+                        "origin":d.origin,"post_state_root":d.post_state_root,"prefix_ref":d.prefix_ref}));
+                    self.log("ResumeDerivationView", None, json!({"reader":view.reader,"d":tip,
+                        "inbox_cursor":view.inbox_cursor,"missing":view.missing}))?;
+                }
+                DownstreamOutput::Cut(cut) => self.log("ResumeHistoricalCut", None, json!({"reader":cut.reader,
+                    "position":cut.pair.resume_recorded,"raw_ref":cut.cut_ref}))?,
+                DownstreamOutput::Wait(wait) => self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
+                    "l1_position":wait.l1_position,"missing":wait.missing}))?,
+                DownstreamOutput::Evidence(reference) => self.log("ResumeBatchEvidence", None, json!({"raw_ref":reference}))?,
+                DownstreamOutput::WakeAt(tick) => self.schedule(tick, Event::ResumeBatchPoll)?,
+            }
+        }
+        Ok(())
     }
 
     fn replay_upstream_prefix(&mut self) -> M1Result<()> {
@@ -2496,7 +2633,16 @@ impl Hub {
             let was_halted = matches!(before.tail, poc_viewer_gfr::Tail::Halt { .. });
             let old = before.entries.iter().map(|row| row.block.native_hash).collect::<Vec<_>>();
             let delivery = RecordDelivery::from_replay(&next, sequence)?;
+            let prior = self.upstream.as_ref().and_then(|run| run.delivery.as_ref()).map(|_|before.clone());
             self.public.commit_resume_position(next, &delivery)?;
+            if let Some(prior) = prior {
+                let at = self.resume_delivery()?;
+                let coverage = self.public.public_l1().finalized_tip().ok_or_else(||problem("uncovered G commit"))?.height;
+                let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut().expect("batch relay")
+                    .commit(at, ResumeReader::GfrA, &prior, self.public.replay.public_state(), &delivery,
+                        L1Position { block: coverage, tx: u64::MAX, log: u64::MAX })?;
+                self.resume_batch_outputs(outputs)?;
+            }
             self.record_committed_replay(before_height, old, vec![(sequence as u64, delivery)], None)?;
             let state = self.public.replay.public_state();
             if !was_halted && matches!(state.tail, poc_viewer_gfr::Tail::Halt { .. }) {
@@ -2650,6 +2796,27 @@ impl Hub {
                 Event::ResumeMine(slot) => self.resume_upstream_mine(slot)?,
                 Event::ResumeFinalize(slot) => self.resume_upstream_finalize(slot)?,
                 Event::ResumeL1(slot) => self.resume_upstream_l1(slot)?,
+                Event::ResumeBatcherL1(slot) => self.resume_batch_l1(None, slot)?,
+                Event::ResumeDerivationL1(reader, slot) => self.resume_batch_l1(Some(reader), slot)?,
+                Event::ResumeCertifierOrder(row) => {
+                    self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
+                        .expect("batch relay").certifier_gfr.receive_espresso(row, self.now.tick)?;
+                    self.resume_certifier_replay()?;
+                }
+                Event::ResumeDa(reader, commitment, body_ref) => {
+                    let at = self.resume_delivery()?;
+                    let outputs = self.upstream.as_mut().expect("RESUME runtime").delivery.as_mut()
+                        .expect("batch relay").deliver_da(at, reader, commitment, body_ref)?;
+                    self.resume_batch_outputs(outputs)?;
+                }
+                Event::ResumeBatchPoll => {
+                    let at = self.resume_delivery()?;
+                    let run = self.upstream.as_mut().expect("RESUME runtime");
+                    let period = run.clock.governance_poll_us;
+                    let outputs = run.delivery.as_mut().expect("batch relay").poll(at, &run.l1)?;
+                    self.resume_batch_outputs(outputs)?;
+                    self.schedule(self.now.tick + period, Event::ResumeBatchPoll)?;
+                }
                 Event::Actions(node) => self.manager_actions(node).await?,
                 Event::ApplyRecords(node, records) => self.apply_manager_records(node, &records)?,
                 Event::Grant(node, kind) => {
@@ -4046,7 +4213,7 @@ impl Hub {
     fn complete(&mut self) -> M1Result<()> {
         if let Some(run) = &self.upstream {
             let state = self.public.replay.public_state();
-            let summary = json!({"scope":"upstream_native_probe","run_id":run.input.scenario.run_id,
+            let summary = json!({"scope":if run.delivery.is_some() {"native_delivery_probe"} else {"upstream_native_probe"}, "run_id":run.input.scenario.run_id,
                 "virtual_cutoff_us":run.cutoff,"height":state.entries.len(),"branch":state.branch,
                 "pc":state.pc,"halted":matches!(state.tail,poc_viewer_gfr::Tail::Halt{..}),
                 "fault_batches": run.facts});
