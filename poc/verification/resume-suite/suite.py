@@ -4,6 +4,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from archive import Archive, REPO, decode, digest, l1_position, order, position, uint
+from p1_evidence import force_window, publisher_path
 from prefixes import hex_value
 from rules import DRIVER_READER, SIGNERS, issue, recovery_reason
 
@@ -520,6 +521,18 @@ def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
         eq(True if reconcile else None, "case/control-release-reconcile", "governance",
            "original driver submit and subsequent same-hash/nonce/command reconciliation", True, release,
            release and release["source"], release and release["tick_us"])
+        if name == "P1" and set(hits) == {1, 2}:
+            try:
+                publisher_path(archive, manifest, scenario, case, public)
+            except (OSError, KeyError) as error:
+                eq(None, "P1/publisher-originals", "publisher", "sealed Publisher queue and endpoint originals",
+                   "actual h2 held/reopened and independently verified h69 recorded", str(error))
+            try:
+                force_window(archive, events, case, public,
+                             decode(archive.ref(scenario["profile"]).raw))
+            except (OSError, KeyError) as error:
+                eq(None, "P1/force-window-budget", "governance", "actual early per-signer observations and budget",
+                   "two verified earliest Force activation bounds", str(error))
     if name in {"E2", "E2-freeze-theta", "E3b", "P1"}:
         cover = min((p["finalized_us"] for p in public.values() if p["key_us"] >= 24_000_000), default=None)
         if cover is not None:

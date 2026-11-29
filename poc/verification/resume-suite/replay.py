@@ -50,10 +50,12 @@ def pelg(data, label):
     reader.check(bool(source) and live in (0, 1), "invalid finalized publication header")
     finalized_us = reader.uint(8)
     reader.check(finalized_us >= proposal_us, "finalization before proposal")
-    objects = []
+    objects, messages = [], []
     for index in range(reader.count(1024)):
         reader.check(reader.uint(4) == 0x47465201, "unexpected publication codec")
-        obj = WIRE.Reader(reader.frame(65_536), label)
+        message = reader.frame(65_536)
+        messages.append(digest(message))
+        obj = WIRE.Reader(message, label)
         obj.expect(b"GFRP\x00\x01")
         tag = obj.uint(1)
         obj.check(tag in (0, 1), "unknown publication message")
@@ -66,7 +68,7 @@ def pelg(data, label):
         obj.finish(None)
     reader.check(live or not objects, "frozen-timestamp block contains publication objects")
     return reader.finish(dict(source=source, q=q, key_us=key_us, finalized_us=finalized_us,
-                              proposal_us=proposal_us, live=bool(live), objects=objects))
+                              proposal_us=proposal_us, live=bool(live), objects=objects, message_sha256=messages))
 
 
 def h3rs(raw, label):

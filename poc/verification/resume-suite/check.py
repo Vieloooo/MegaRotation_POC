@@ -107,6 +107,7 @@ def make_report(manifest, scenario, manifest_blob, input_sha, argv, results, sco
                         else ["此报告以本次归档的虚拟时间、角色和实际原始证据为限。"]),
         **({"recovery_enter": results.recovery_enter} if results.recovery_enter is not None else {}),
         **({"control_release_evidence": results.release_details} if results.release_details else {}),
+        **({"publisher_evidence": results.publisher_evidence} if results.publisher_evidence is not None else {}),
         **({"long_rounds": results.long_rounds} if results.long_rounds else {}),
     }
 
