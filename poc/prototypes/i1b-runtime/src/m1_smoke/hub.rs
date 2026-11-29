@@ -494,6 +494,7 @@ enum Event {
     ResumeL1(u64),
     ResumeSecondaryL1(u64),
     ResumeFreeze,
+    ResumeReleaseReader(u64),
     ResumeReopenGfrB,
     ResumeRedeliverGfrBCut,
     ResumeBatcherL1(u64),
@@ -672,9 +673,25 @@ impl LiveX05 {
 struct LiveBoundary {
     selector: boundary::Boundary,
     receipt_stream: File,
-    controls: BTreeMap<L1Position, super::resume_suite::api::ResumePair>,
+    controls: BTreeMap<L1Position, BoundaryControl>,
     held_tx: Option<BoundaryTx>,
     batch_sources: Option<BoundaryBatchSources>,
+    gfr_b_stream: Option<GfrBStream>,
+    finalized_l1: BTreeMap<u64, (Hash32, ResumeFileRef, u64)>,
+    held_reader_inputs: BTreeMap<u64, Vec<(ResumeDelivery, HeldGfrB)>>,
+    recorded_reader_wait: bool,
+}
+
+struct BoundaryControl {
+    pair: super::resume_suite::api::ResumePair,
+    activation_us: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GfrBStream {
+    L1,
+    Watermark,
+    Cut,
 }
 
 #[derive(Default)]
@@ -749,7 +766,15 @@ impl LiveBoundary {
             .open(root.join("boundary-receipts.jsonl"))?;
         let batch_sources = matches!(input.scenario.case_id.as_str(),
             "B1-recovery-b60" | "B1-recovery-b61" | "B1-recovery-b62").then(BoundaryBatchSources::default);
-        Ok(Some(Self { selector, receipt_stream, controls: BTreeMap::new(), held_tx: None, batch_sources }))
+        let gfr_b_stream = match input.scenario.case_id.as_str() {
+            "B1-l1-reader-delay" => Some(GfrBStream::L1),
+            "B1-espresso-reader-delay" => Some(GfrBStream::Watermark),
+            "B1-cut-reader-delay" => Some(GfrBStream::Cut),
+            _ => None,
+        };
+        Ok(Some(Self { selector, receipt_stream, controls: BTreeMap::new(), held_tx: None, batch_sources,
+            gfr_b_stream, finalized_l1: BTreeMap::new(), held_reader_inputs: BTreeMap::new(),
+            recorded_reader_wait: false }))
     }
 
     fn write_receipts(&mut self, receipts: &[boundary::Receipt]) -> M1Result<()> {
@@ -2960,7 +2985,7 @@ impl Hub<'_> {
         let live = self.live.as_mut().expect("RESUME live");
         let x05 = live.x05.as_mut().expect("X05");
         let boundary = live.boundary.as_mut().expect("X05 boundary");
-        let pair = boundary.controls.get(&cut.pair.resume_recorded).cloned()
+        let pair = boundary.controls.get(&cut.pair.resume_recorded).map(|control| control.pair.clone())
             .ok_or_else(|| problem("GFR B applied before the boundary saw its finalized receipt"))?;
         let mut cut_pair = cut.pair.clone();
         check(cut_pair.receipt_ref.sha256 == pair.receipt_ref.sha256, "GFR B cut has a different control receipt")?;
@@ -3087,9 +3112,16 @@ impl Hub<'_> {
         self.capture_resume_event(at, "hub", "gfr_b", "x05_duplicate", evidence, None, None)
     }
 
-    fn resume_deliver_cut(&mut self, mut pending: PendingHistoricalCut) -> M1Result<()> {
+    fn resume_deliver_cut(&mut self, pending: PendingHistoricalCut) -> M1Result<()> {
+        if cut_recipient(pending.cut.reader) == ResumeReader::GfrB && self.resume_gfr_b_gate(GfrBStream::Cut) {
+            return self.resume_offer_gfr_b(HeldGfrB::Cut(pending), None);
+        }
         let mut at = self.resume_delivery()?;
         at.produced_tick_us = pending.produced.produced_tick_us;
+        self.resume_receive_cut(pending, at)
+    }
+
+    fn resume_receive_cut(&mut self, mut pending: PendingHistoricalCut, at: ResumeDelivery) -> M1Result<()> {
         pending.delivered = Some(at);
         let reader = cut_recipient(pending.cut.reader);
         self.capture_resume_event(at, resume_capture_reader(pending.cut.reader), resume_capture_reader(reader),
@@ -3599,7 +3631,7 @@ impl Hub<'_> {
             live.applied_target=Some(basis.target.anchor.block.height);
             live.completed_recovery = None;
             if let Some(boundary) = &mut live.boundary {
-                let pair = boundary.controls.get(&basis.position).cloned()
+                let pair = boundary.controls.get(&basis.position).map(|control| control.pair.clone())
                     .ok_or_else(|| problem("boundary activation lacks the verified paired receipt"))?;
                 boundary.observe(at, boundary::Observation::ResumeActivated {
                     pair: &pair, branch: commit.after_branch, anchor_height: basis.target.anchor.block.height,
@@ -4014,6 +4046,12 @@ impl Hub<'_> {
             let value = value.as_str().ok_or_else(|| problem("missing verified L1 hash"))?;
             Ok(Hash32::new(batch_services::crypto::decode_fixed(value, "verified L1 hash")?))
         };
+        if self.resume_gfr_b_gate(GfrBStream::L1) {
+            let reference = self.resume_raw(original)?;
+            let frontier = &mut self.live.as_mut().expect("live").boundary.as_mut().expect("boundary").finalized_l1;
+            check(frontier.insert(block.height(), (hash(&original["hash"])?, reference, self.now.tick)).is_none(),
+                "duplicate finalized source for named L1 offer")?;
+        }
         for requirement in block.overrides()? {
             let event = |name: &str, position: L1Position| {
                 original["events"].as_array().into_iter().flatten().find(|event| {
@@ -4048,7 +4086,8 @@ impl Hub<'_> {
             let at = self.resume_delivery()?;
             let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("boundary");
             boundary.observe(at, boundary::Observation::ResumeFinalized { pair: &pair, activation_us })?;
-            check(boundary.controls.insert(pair.resume_recorded, pair).is_none(), "duplicate boundary finalized position")?;
+            check(boundary.controls.insert(pair.resume_recorded, BoundaryControl { pair, activation_us }).is_none(),
+                "duplicate boundary finalized position")?;
         }
         for accepted in block.accepted() {
             let wire = accepted.submission();
@@ -4068,6 +4107,13 @@ impl Hub<'_> {
     }
 
     fn resume_gfr_b_l1(&mut self, slot: u64) -> M1Result<()> {
+        if slot != 0 && self.resume_gfr_b_gate(GfrBStream::L1) {
+            return self.resume_offer_gfr_b(HeldGfrB::L1(slot), None);
+        }
+        self.resume_receive_gfr_b_l1(slot, None)
+    }
+
+    fn resume_receive_gfr_b_l1(&mut self, slot: u64, delivered: Option<ResumeDelivery>) -> M1Result<()> {
         let live = self.live.as_mut().expect("governance");
         let actor = live.readers.get_mut(&ResumeReader::GfrB).expect("public B");
         if actor.public.is_stopped() {
@@ -4080,7 +4126,7 @@ impl Hub<'_> {
             "reader":"public-b","commands":commands,"block":block.verified_block(),
         }))?)?;
         actor.public.receive_l1(&block, &self.public.inputs)?;
-        let at = self.resume_delivery()?;
+        let at = match delivered { Some(at) => at, None => self.resume_delivery()? };
         if let Some(x05) = self.live.as_mut().expect("live").x05.as_mut() {
             x05.record_gfr_b(reader_recovery::InputKind::L1, at, reference.clone());
         }
@@ -4091,6 +4137,16 @@ impl Hub<'_> {
 
     fn resume_reader_ordering(&mut self, reader: ResumeReader, row: FinalizedBlock, reference: ResumeFileRef)
         -> M1Result<()> {
+        if reader == ResumeReader::GfrB && self.resume_gfr_b_gate(GfrBStream::Watermark) {
+            return self.resume_offer_gfr_b(HeldGfrB::Ordering(row, reference), None);
+        }
+        self.resume_receive_ordering(reader, row, reference, None)
+    }
+
+    fn resume_receive_ordering(
+        &mut self, reader: ResumeReader, row: FinalizedBlock, reference: ResumeFileRef,
+        delivered: Option<ResumeDelivery>,
+    ) -> M1Result<()> {
         let live = self.live.as_mut().expect("governance");
         let actor = live.readers.get_mut(&reader).expect("reader");
         if actor.public.is_stopped() {
@@ -4103,13 +4159,88 @@ impl Hub<'_> {
         if RESUME_SIGNERS.contains(&reader) {
             self.resume_signer_input(reader, produced, SignerInput::Espresso(reference.clone()))?;
         }
-        let mut at = self.resume_delivery()?;
+        let mut at = match delivered { Some(at) => at, None => self.resume_delivery()? };
         at.produced_tick_us = produced;
         if reader == ResumeReader::GfrB && let Some(x05) = self.live.as_mut().expect("live").x05.as_mut() {
             x05.record_gfr_b(reader_recovery::InputKind::Espresso, at, reference.clone());
         }
         self.capture_resume_event(at, "espresso", resume_capture_reader(reader), "espresso_delivery", reference, None, None)?;
         self.resume_follower_replay(reader)
+    }
+
+    fn resume_gfr_b_gate(&self, stream: GfrBStream) -> bool {
+        self.live.as_ref().and_then(|live| live.boundary.as_ref())
+            .and_then(|boundary| boundary.gfr_b_stream) == Some(stream)
+    }
+
+    fn resume_offer_gfr_b(&mut self, input: HeldGfrB, origin: Option<ResumeDelivery>) -> M1Result<()> {
+        let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("named boundary");
+        let ready = boundary.held_reader_inputs.keys().next().copied().filter(|tick| *tick <= self.now.tick);
+        if origin.is_none() && let Some(tick) = ready {
+            self.resume_release_gfr_b(tick)?;
+        }
+        let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("named boundary");
+        let (object, raw_ref, produced_tick_us) = match &input {
+            HeldGfrB::L1(slot) => {
+                let (hash, reference, finalized_at) = boundary.finalized_l1.get(slot)
+                    .ok_or_else(|| problem("named L1 offer has not reached the authority's finalized source"))?;
+                (boundary::ReaderObject::L1 { block: *slot, block_hash: *hash }, reference.clone(), *finalized_at)
+            }
+            HeldGfrB::Ordering(row, reference) =>
+                (boundary::ReaderObject::Watermark { q: row.proposal.q, theta_us: row.proposal.theta_us.0 },
+                    reference.clone(), row.finalized_at_us.0),
+            HeldGfrB::Cut(pending) => {
+                let cut = &pending.cut;
+                (boundary::ReaderObject::Cut { position: cut.pair.resume_recorded, tx_hash: cut.pair.tx_hash },
+                    cut.cut_ref.clone(), pending.produced.produced_tick_us)
+            }
+        };
+        let (at, origin) = if let Some(origin) = origin {
+            (ResumeDelivery { delivered_tick_us: self.now.tick, causal_wave: self.now.wave, ..origin }, origin)
+        } else {
+            let mut at = self.resume_delivery()?;
+            at.produced_tick_us = produced_tick_us;
+            (at, at)
+        };
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("named boundary");
+        let decision = boundary.observe(at, boundary::Observation::ReaderOffer {
+            origin, reader: ResumeReader::GfrB, object, raw_ref: &raw_ref,
+        })?;
+        match decision.route {
+            boundary::Route::Pass => match input {
+                HeldGfrB::L1(slot) => self.resume_receive_gfr_b_l1(slot, Some(at)),
+                HeldGfrB::Ordering(row, reference) => self.resume_receive_ordering(ResumeReader::GfrB, row, reference, Some(at)),
+                HeldGfrB::Cut(pending) => self.resume_receive_cut(pending, at),
+            },
+            boundary::Route::HoldUntilTick { tick_us } => {
+                check(tick_us > self.now.tick, "named reader hold did not advance time")?;
+                let wait = if !boundary.recorded_reader_wait {
+                    boundary.recorded_reader_wait = true;
+                    boundary.controls.values().next().map(|control| {
+                        let position = ReplayPosition { key_us: control.activation_us,
+                            kind: ReplayKind::Resume, index: ReplayIndex::L1(control.pair.resume_recorded) };
+                        super::resume_suite::api::Wait {
+                            reader: ResumeReader::GfrB, l1_position: Some(control.pair.resume_recorded),
+                            next_gfr_position: Some(position), missing: vec![format!("held named input {object:?}")],
+                        }
+                    })
+                } else { None };
+                let queue = boundary.held_reader_inputs.entry(tick_us).or_default();
+                let first = queue.is_empty();
+                queue.push((origin, input));
+                if let Some(wait) = wait.as_ref() { self.capture_resume_reader_wait(wait)?; }
+                if first { self.schedule(tick_us, Event::ResumeReleaseReader(tick_us))?; }
+                Ok(())
+            }
+            boundary::Route::HoldUntilBlock { .. } => Err(problem("named reader hold needs an actual tick")),
+        }
+    }
+
+    fn resume_release_gfr_b(&mut self, tick: u64) -> M1Result<()> {
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("named boundary");
+        let Some(pending) = boundary.held_reader_inputs.remove(&tick) else { return Ok(()); };
+        for (origin, input) in pending { self.resume_offer_gfr_b(input, Some(origin))?; }
+        Ok(())
     }
 
     fn resume_schedule_batch_reads(&mut self, slot: u64) -> M1Result<()> {
@@ -4466,6 +4597,7 @@ impl Hub<'_> {
                     self.resume_batch_outputs(outputs)?;
                 }
                 Event::ResumeSecondaryL1(slot) => self.resume_gfr_b_l1(slot)?,
+                Event::ResumeReleaseReader(tick) => self.resume_release_gfr_b(tick)?,
                 Event::ResumeFreeze => {
                     if self.events.first_key_value().is_some_and(|(key, _)| key.tick == self.now.tick) {
                         self.schedule(self.now.tick, Event::ResumeFreeze)?;
