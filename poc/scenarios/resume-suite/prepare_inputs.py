@@ -85,7 +85,7 @@ def generate():
     e3b.append(tick(68_000_000, espresso("running")))
     case("E3b", e3b, "每个短窗口只 finalized 一条空心跳。持续恢复前三次新鲜观察须齐备，参考 b35/h74，验证 h′+11。",
          adapters=["确认短窗口只输出一条空 PELG，完整旧 h2 未公开"])
-    case("E3b-reconcile", [*e3b, *sorted_outage(68_750_000, 82_000_000)],
+    case("E3b-reconcile", e3b,
          "第二次中断必须晚于实测原请求释放。缺 act 水位时在原位等，再只应用原交易一次。",
          adapters=["将第二次停机与原请求实际释放关联"])
     p1 = [{"trigger": {"kind": "publisher_before_submit", "height": 2,

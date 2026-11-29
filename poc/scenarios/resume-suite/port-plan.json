@@ -205,7 +205,11 @@
     },
     "E3b-reconcile": {
       "kind": "heartbeat_windows",
-      "sustained_from_us": 68000000
+      "sustained_from_us": 68000000,
+      "reconcile": {
+        "not_before_us": 68750000,
+        "restore_us": 82000000
+      }
     }
   }
 }

@@ -81,7 +81,7 @@ pub(crate) enum ReaderObject {
 
 ## 首轮串行矩阵
 
-[机器可读顺序](../../../scenarios/resume-suite/boundary-matrix-serial.json)为 E2、E2 晚一块、B1、B1 晚一块、B1 恢复首批 b60/b61/b62、三种具名控制输入等待、DA 等待、E3b。先保留未施加定向门之前的原始请求与 Gateway 位置，再对照迟收臂。各臂均从自己的 Scenario 启动，用原有种子。E3b-reconcile 暂留原有第二次定时停机输入，本轮矩阵只验 E3b 短窗。第二次停机还需实际首次 RESUME 释放与停机的因果证据。
+[机器可读顺序](../../../scenarios/resume-suite/boundary-matrix-serial.json)为 E2、E2 晚一块、B1、B1 晚一块、B1 恢复首批 b60/b61/b62、三种具名控制输入等待、DA 等待、E3b。先保留未施加定向门之前的原始请求与 Gateway 位置，再对照迟收臂。各臂均从自己的 Scenario 启动，用原有种子。E3b 后执行 E3b-reconcile，第二次停序须有同次原 RESUME 的实际释放和对账证据。
 
 在同一通过独立复核且已完成 Hub 接线的干净集成 checkout 执行。二进制、review card 和 SHA 使用协调者登记值。每次创建新的尝试目录并由 runner 持唯一重任务锁。
 
@@ -113,3 +113,17 @@ Hub 在目标 L1 槽的 `Mine(block)` 之前重投扣留原件。重投放行后
 7 项 Rust 叶检查和 10 项 runner 测试覆盖摘要绑定、原 E2 兼容、迟收原交易重投与漂移、实际新锚三槽、具名控制输入和 DA、E3b 已提议内容及停机闭端点。RS05 12 项自检与 40 份生成文件对照通过。Rust 用已构建原生 crate 的公开类型和缓存依赖在独立叶测试中验证。正式矩阵为 `NOT_RUN`。
 
 原生输入预检另覆盖 E2、B1 具名 L1 等待、DA 等待和 E3b，状态均为 `PREPARED / NOT_RUN`。
+
+## E3b-reconcile 的实际释放触发
+
+`Decision` 增加 `ordering: Vec<OrderingChange>`。每项含 `mode: EspressoMode, tick_us: u64, cause: Delivery`。以下三个 `Observation` 接在实际 Hub 位置：
+
+```rust
+ResumeReleased { intent: &'a TxIntent, release_ref: &'a FileRef },
+ResumeReconciled { intent: &'a TxIntent, reconcile_ref: &'a FileRef },
+OrderingTransitionApplied { change: OrderingChange, raw_ref: &'a FileRef },
+```
+
+`ResumeReleased` 只消费当前运行第一笔已由 Gateway 实际发出的原始 RESUME。签名、持久 outbox 准备、排队和首次对账都保留原位。已证明实际发出的未知应答也可作为释放来源。首笔释放产生 `StopFinalized` 在 `max(68_750_000,release.tick)`，`Running` 在 `82_000_000`，同 tick 的停止安排到后续因果波。首次释放到 82 秒或之后标记未命中。第二次停序已从 v1 的定时 fault 列表移出，统计仍保留原有短窗。
+
+Hub 调用现有排序停启入口，并用真实效果回执调用 `OrderingTransitionApplied`。同一次事务期间继续用原有 outbox 对账。实际 recheck 回调保留同一 lane、action ID、hash、nonce、原交易和请求 FileRef，再调用 `ResumeReconciled`。配对回执串联首次释放、停止、同原件实际对账和恢复。重复调用无第二次调度。不同事务、倒序恢复或改变原件会拒绝。停机中实际出现新 finalized PELG 时，保留它并记未命中。GFR 的 WAIT、原位应用、L1 交易状态和后续 D 继续由实际组件输出。

@@ -14,6 +14,7 @@
     "B1-l1-reader-delay",
     "B1-espresso-reader-delay",
     "DA-reader-wait",
-    "E3b"
+    "E3b",
+    "E3b-reconcile"
   ]
 }
