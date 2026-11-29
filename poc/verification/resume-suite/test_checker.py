@@ -19,7 +19,7 @@ from d_inputs import advance
 from prefixes import projection
 from replay import pelg
 from rules import GState, Results, motion, recovery_reason, target_height
-from suite import Case, FREEZE_US, cross_progress, frozen_g, long_coverage, long_schedule, terminal
+from suite import Case, FREEZE_US, cross_progress, directed_t11, frozen_g, long_coverage, long_schedule, terminal
 
 SAMPLES = REPO / "poc/docs/resume-suite/rs01/interface-samples"
 
@@ -361,6 +361,47 @@ class CheckerTest(unittest.TestCase):
                          "no-causally-linked-recovery-control")
         self.assertEqual(cross_progress(results, start, stop, espresso, batcher, restored, [], [], True, events),
                          "recovered-without-eligible-control")
+
+    def test_t11_directed_boundary_is_not_an_automatic_recovery(self):
+        for equality in (False, True):
+            with self.subTest(equality=equality):
+                target, block, act = (67, 40, 90_000_000) if equality else (68, 41, 92_000_000)
+                name = "E2-t11-expire-equality" if equality else "E2-t11-late-expired"
+                l1pos = (block, 0, 1)
+                pos = (act, "resume", l1pos)
+                tx = "0x" + "11"*32
+                apply = {"branch_after": 1,
+                         "effects": [{"kind": "reset", "resume_position":dict(zip(("block","tx","log"),l1pos)),
+                                      "target_height":target}],
+                         "events": [{"body": {kind: payload}} for kind, payload in (
+                             ("BranchClosed", {}), ("Resumed", {}),
+                             ("SessionAssigned", {}) if equality else ("SessionClosed", {"reason":"Expired"}),
+                         )]}
+                raw_ref = self.put("directed-apply.json", apply)
+                auth_ref = self.put("authorized.json", {"target":target})
+                archive = Archive(self.root)
+                loc = {"artifact":"directed-apply.json","record":"whole file"}
+                event = SimpleNamespace(reader="gfr_a", tick=act+1000, position=pos,
+                                        row={"outcome":"COMMITTED","kind":"g_replace","seq":1},
+                                        raw=archive.ref(raw_ref), location=loc)
+                match = SimpleNamespace(target=target, position=l1pos, tx_hash=tx, act_us=act)
+                results = Results()
+                results.l1_raw_tx[tx] = "ab"*32
+                results.d_frontiers["d_a"] = SimpleNamespace(resumes=[match], source=loc)
+                results.d_cuts["d_a",l1pos] = (0, {"native_hash":"ab"}, match)
+                results.g_history["gfr_a"].append(GState(1,event.tick,["ab"],None,None,pos,1,loc))
+                events = [event]
+                if equality:
+                    timer = (act,"expire",(target+1,))
+                    events.append(SimpleNamespace(reader="gfr_a",tick=event.tick,position=timer,
+                                                  row={"outcome":"COMMITTED","kind":"g_expire","seq":2},
+                                                  raw=None,location=loc))
+                    results.g_history["gfr_a"].append(GState(2,event.tick,["ab"],target,None,timer,1,loc))
+                manifest = {"last_tick_us":act+2000,"directed_authorization":{
+                    "raw_tx_sha256":"ab"*32,"request_sha256":auth_ref["sha256"],"request_ref":auth_ref}}
+                directed_t11(archive,manifest,{"case_id":name},Case(results,manifest),events,{"expire_us":12_000_000})
+                self.assertFalse(results.gaps or results.differences)
+                self.assertNotIn("governance/eligible-release",results.passed)
 
 
 if __name__ == "__main__":

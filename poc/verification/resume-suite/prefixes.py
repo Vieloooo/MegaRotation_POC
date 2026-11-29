@@ -1,6 +1,7 @@
 """Verify the original RS03 reader-local chains and optional RS04 projections."""
 
 from archive import decode
+from rules import DRIVER_READER
 
 
 def hex_value(value):
@@ -73,6 +74,12 @@ def l1_records(archive, reference, reader, delivered):
         if source.sha256 not in delivered:
             raise FileNotFoundError(f"{reader} original delivery for {source.relative}")
         original = decode(source.raw)
+        if "verified_block" in original:
+            if original["gateway_reader"] != DRIVER_READER.get(reader):
+                raise ValueError(f"verified L1 block belongs to a different named gateway: {source.relative}")
+            if original["height"] != value["block"]["height"]:
+                raise ValueError(f"named L1 delivery height differs at {source.relative}")
+            original = original["verified_block"]
         block = original["header_and_transactions"]
         number = int(block["number"], 16)
         hash_ = hex_value(block["hash"])

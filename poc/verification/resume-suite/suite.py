@@ -3,7 +3,7 @@
 from itertools import zip_longest
 from pathlib import Path
 
-from archive import Archive, REPO, decode, digest, position, uint
+from archive import Archive, REPO, decode, digest, l1_position, order, position, uint
 from prefixes import hex_value
 from rules import DRIVER_READER, SIGNERS, issue, recovery_reason
 
@@ -13,6 +13,10 @@ SHORT_NO_CONTROL = {
     "B1-certifier-b30": 3, "B1-certifier-b31": 3, "DA-reader-wait": 2, "E2-one-signer": 1,
 }
 STOP_ONLY = {"E2-quorum-after-expire"}
+DIRECTED_T11 = {
+    "E2-t11-late-expired": (68, 41, 92_000_000),
+    "E2-t11-expire-equality": (67, 40, 90_000_000),
+}
 POSITIVES = {
     "E2": 68, "E2-freeze-theta": 68, "E3b": 74, "E3b-reconcile": 74, "P1": 68, "P1-path-late": 70,
     "B1": 70, "B1-certifier-b32": 70, "E2-E-first": 70, "E2-B-first": 70, "E2-late-control": 68,
@@ -59,7 +63,8 @@ def capture(archive, manifest, scenario, case):
     source = archive.ref(original)
     payload = decode(source.raw)
     valid = (manifest.get("execution") == "EXECUTED" and manifest.get("synthetic") is False
-             and manifest["layer"] == "end_to_end" and manifest.get("checkout_before", {}).get("dirty") is False
+             and (manifest["layer"] == "end_to_end" or scenario["case_id"] in DIRECTED_T11 and
+                  manifest["layer"] == "component") and manifest.get("checkout_before", {}).get("dirty") is False
              and manifest.get("runtime", {}).get("exit_code") == 0 and manifest["termination"] == "complete"
              and payload.get("termination") == "complete" and payload.get("schema_version") == 1
              and payload.get("run_id") == scenario["run_id"]
@@ -307,6 +312,86 @@ def terminal(case, scenario):
         case.check(False, "case/control-count", "l1", "recovery case sees successful controls", ">0", 0, facts.source)
 
 
+def directed_t11(archive, manifest, scenario, case, events, profile):
+    """Directed authorized control is a state-machine endpoint, not an E2 auto-RESUME."""
+    name = scenario["case_id"]
+    target, block, act = DIRECTED_T11[name]
+    equal_timer = name == "E2-t11-expire-equality"
+    results = case.results
+    d = results.d_frontiers.get("d_a")
+    matches = [] if d is None else [r for r in d.resumes if (r.target, r.position[0]) == (target, block)]
+    if not case.check(True if len(matches) == 1 else None, "T11/receipt", "l1",
+                      "directed authorized transaction has actual paired successful Set/Resume",
+                      {"target": target, "block": block}, [r.position for r in matches], d.source if d else None):
+        return
+    resume, = matches
+    raw = results.l1_raw_tx.get(resume.tx_hash)
+    if not case.check(True if raw is not None else None, "T11/original-transaction", "l1",
+                      "original authorized transaction bytes from real driver", resume.tx_hash, raw, d.source):
+        return
+    if equal_timer:
+        authorization = manifest.get("directed_authorization")
+        references = []
+        if authorization and authorization.get("request_ref"):
+            references.append(authorization["request_ref"])
+        for event in events:
+            if event.row["kind"] in {"control_release", "governance_release"} and event.raw is not None:
+                released = decode(event.raw.raw)
+                if released.get("tx_hash") is not None and hex_value(released["tx_hash"]) == hex_value(resume.tx_hash):
+                    if released.get("request_or_job_ref"):
+                        references.append(released["request_or_job_ref"])
+        if not case.check(None if not authorization or not references else
+                          authorization.get("raw_tx_sha256") == raw and any(
+                              archive.ref(ref).sha256 == authorization.get("request_sha256") for ref in references),
+                          "T11/directed-proof", "governance", "directed h67 selection binds original request and transaction",
+                          authorization, raw, d.source):
+            return
+    cut = results.d_cuts.get(("d_a", resume.position))
+    apply = (act, "resume", resume.position)
+    commits = [e for e in committed_g(events, "gfr_a", manifest["last_tick_us"]) if e.position == apply]
+    if not case.check(True if cut and len(commits) == 1 else None, "T11/positioned-cut", "g",
+                      "one real named application with exact independently derived cut", apply,
+                      [e.row["seq"] for e in commits], d.source):
+        return
+    event, = commits
+    verified = next((g for g in results.g_history["gfr_a"] if g.seq == event.row["seq"]), None)
+    if not case.check(True if event.raw and verified else None, "T11/replayed-position", "g",
+                      "independently verified original G position", apply, verified, event.location, event.tick):
+        return
+    body = decode(event.raw.raw)
+    lifecycle = [kind for e in body["events"] for kind in e["body"]]
+    outcomes = {kind: value for e in body["events"] for kind, value in e["body"].items()}
+    reset = [effect for effect in body["effects"] if effect["kind"] == "reset"]
+    expiry = (10+target+1)*1_000_000 + profile["expire_us"]
+    cutoff_ok = expiry == act if equal_timer else expiry < act
+    case.check(resume.act_us == act and cutoff_ok and len(reset) == 1
+               and l1_position(reset[0]["resume_position"]) == resume.position and reset[0]["target_height"] == target
+               and verified.hashes[-1] == cut[1]["native_hash"],
+               "T11/applied-guard", "g", "actual receipt key and h' cut match the directed guard",
+               {"act_us":act,"expiry_us":act if equal_timer else act-1_000_000,"target":target},
+               {"act_us":resume.act_us,"expiry_us":expiry,"reset":reset}, event.location, event.tick)
+    ordered = [e for e in committed_g(events, "gfr_a", manifest["last_tick_us"])
+               if e.position is not None and e.position[0] == act]
+    case.check([e.position for e in ordered] == sorted([e.position for e in ordered], key=order),
+               "T11/same-key-order", "g", "all same-key L1 controls precede applicable timers and Espresso",
+               [e.position for e in sorted(ordered, key=lambda e: order(e.position))],
+               [e.position for e in ordered], event.location, event.tick)
+    if equal_timer:
+        timer = next((e for e in ordered if e.position == (act, "expire", (target+1,))), None)
+        case.check(None if timer is None else lifecycle == ["BranchClosed", "Resumed", "SessionAssigned"]
+                   and timer.row["seq"] > event.row["seq"]
+                   and any(g.seq == timer.row["seq"] and g.halted_height == target
+                           for g in results.g_history["gfr_a"]), "T11/equality", "g",
+                   "assign on the actual Resume, then apply same-key Expire",
+                   ["BranchClosed","Resumed","SessionAssigned","Expire"],
+                   lifecycle + (["Expire"] if timer else []), event.location, event.tick)
+    else:
+        case.check(lifecycle == ["BranchClosed", "Resumed", "SessionClosed"]
+                   and outcomes.get("SessionClosed", {}).get("reason") == "Expired",
+                   "T11/expired", "g", "already expired cut aligns and HALTs without runnable Assign",
+                   ["BranchClosed","Resumed","SessionClosed:Expired"], lifecycle, event.location, event.tick)
+
+
 def window(case, start, end, resume):
     facts = case.results
     late_slot = case.manifest.get("case_id") == "E2-first-slot-miss"
@@ -316,6 +401,11 @@ def window(case, start, end, resume):
         if any(row is None for row in rows):
             case.check(None, "case/recovered-g-window", "g", "independently executed public prefix",
                        {"height": h, "readers": ["gfr_a", "gfr_b"]}, None)
+            return
+        if not all(row.get("state_observed", True) for row in rows):
+            case.check(None, "case/G-observed-state", "g", "bind the named original executed G row",
+                       {"height": h, "required": ["native_hash", "post_state_root"]},
+                       [row["reader"] for row in rows if not row.get("state_observed", True)])
             return
         copies = [facts.d_frontiers[reader].by_height.get(h) for reader in ("d_a", "d_b")]
         if any(row is None for row in copies):

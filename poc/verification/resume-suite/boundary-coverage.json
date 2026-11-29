@@ -2489,11 +2489,11 @@
         },
         {
           "condition": "本轮实际 N28 h68/b41 和 h67/b40 及各自等号/晚到时序",
-          "required_layer": "end_to_end",
+          "required_layer": "component",
           "status": "NOT_RUN",
           "actual_evidence": [],
           "observed": "",
-          "missing": "同次 N28 两种真实请求、收录、按位置 cut、公开定时器/Assign。"
+          "missing": "两个独立的 N28 已授权定向臂各自需真实配对收据、按交易位置 cut、实际 GFR 生命周期及同键顺序。晚到臂禁止可运行 Assign，等号臂先 Assign 再处理适用 Expire。"
         }
       ]
     },

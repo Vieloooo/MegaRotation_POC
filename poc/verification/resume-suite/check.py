@@ -15,7 +15,7 @@ from capture_adapter import archived_component
 from case_replay import verify_g
 from replay import compare_g_anchors, final_and_public, positioned_g, public_inputs, replay_d
 from rules import Results, governance_checks, issue, ordered_public
-from suite import Case, capture, faults, scenario_boundary, terminal, wall_pair, zero_signatures
+from suite import DIRECTED_T11, Case, capture, directed_t11, faults, scenario_boundary, terminal, wall_pair, zero_signatures
 
 EXPECTATIONS = "051f1867ad92ead813f64b30ce45e0b4e54ab656"
 SPEC = "c8a923427f7778fef7885f4af2cc53f73ab308aa"
@@ -89,7 +89,8 @@ def make_report(manifest, scenario, manifest_blob, input_sha, argv, results, sco
         row["stream"], row["through"].get("reader_id", ""), row["through"].get("hub_tick_us", -1)))
     return {
         "report_version": "rs05-report-v1", "case_id": scenario["case_id"],
-        "run_id": scenario["run_id"], "layer": "independent_replay" if scope == "interface" else manifest["layer"],
+        "run_id": scenario["run_id"], "layer": ("independent_replay" if scope == "interface" else
+                                               "component" if scenario["case_id"] in DIRECTED_T11 else manifest["layer"]),
         "status": status, "reason": reason,
         "provenance": {
             "spec_commit": SPEC, "expectations_commit": EXPECTATIONS,
@@ -135,6 +136,7 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
     if manifest["termination"] is None:
         raise ValueError("termination is unset for an executed run")
     reason = "missing_evidence"
+    directed = scenario["case_id"] in DIRECTED_T11
     try:
         if not manifest.get("events"):
             raise FileNotFoundError("captured events.jsonl")
@@ -159,7 +161,8 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
             ("d", lambda: replay_d(events, results, archive, profile, materials, manifest)),
             ("g", lambda: compare_g_anchors(events, results)),
             ("g", lambda: verify_g(events, results, public, archive, profile, materials, manifest)),
-            ("governance", lambda: verify_releases(events, results, archive, public, profile, materials)),
+            ("governance", lambda: verify_releases(events, results, archive, public, profile, materials)
+             if not directed else None),
         )
         for stream, run in stages:
             try:
@@ -177,7 +180,10 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
             reached = capture(archive, manifest, scenario, case)
             if reached:
                 hits = faults(archive, manifest, scenario, case)
-                terminal(case, scenario)
+                if directed:
+                    directed_t11(archive, manifest, scenario, case, events, profile)
+                else:
+                    terminal(case, scenario)
                 scenario_boundary(archive, manifest, scenario, events, public, case, hits)
                 wall_pair(archive, manifest, case)
             else:

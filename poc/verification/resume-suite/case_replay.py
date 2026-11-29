@@ -56,8 +56,6 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
         if event.raw is not None and event.raw.sha256 in public and event.row["outcome"] == "COMMITTED":
             block = public[event.raw.sha256]
             tips[reader][block["q"]] = block["key_us"]
-            if public_q[reader] == -1 and block["q"] == 1:
-                public_q[reader] = 0
             while public_q[reader]+1 in tips[reader]:
                 public_q[reader] += 1
         if event.row["outcome"] != "COMMITTED" or event.position is None:
@@ -83,6 +81,22 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
                             {"act": actual_resume.act_us, "cut_available_seq": seq}, event.position, event.raw)
                 blocked.add(reader)
                 continue
+            if event.raw is not None:
+                recorded = decode(event.raw.raw)
+                if "effects" in recorded and "events" in recorded:
+                    actual = [e["body"]["Resumed"] for e in recorded["events"] if "Resumed" in e["body"]]
+                    expected = (actual_resume.target, anchor["metadata"][2], anchor["derived_anchor_id"])
+                    got = None
+                    if len(actual) == 1:
+                        inserted = actual[0]["anchor"]["block"]
+                        got = (inserted["height"], inserted["origin"], hex_value(inserted["block_id"]))
+                    if (got != expected or recorded["branch_before"] != selected[reader]
+                            or recorded["branch_after"] != selected[reader]+1):
+                        results.add(event, "FAIL", "G/resume-actual-anchor", "g",
+                                    "actual published anchor and branch agree with exact independent cut",
+                                    expected, got, event.raw)
+                        blocked.add(reader)
+                        continue
             parts = anchor["metadata"], anchor["accounts"], anchor["native_hash"], anchor["derived_anchor_id"]
             derived = next(entry for entry in results.d_history[named_d] if entry.event_seq == seq)
             hashes = [hex_value(genesis["native_hash"])] + [
@@ -200,17 +214,32 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
             meta, accounts, native = next_meta, out["accounts"], out["native_hash"]
             added[reader, height] = out
         actual = decode(event.outcome.raw)
-        seen = (block["origin"], block["pre_state_root"], hex_value(actual["native_hash"]),
-                hex_value(actual.get("post_state_root", actual.get("state_root"))))
-        wanted = (meta[2], out["pre_state_root"], native, out["post_state_root"])
+        state_root = actual.get("post_state_root", actual.get("state_root"))
+        if actual.get("rows_ref") is not None:
+            rows = decode(archive.ref(actual["rows_ref"]).raw)["rows"]
+            selected_row = next((r for r in rows if r["native_block"]["metadata"]["height"] == h), None)
+            if selected_row is not None:
+                actual = {**actual, "native_hash": selected_row["native_hash"]}
+                state_root = selected_row["native_block"]["post_state_root"]
+        state_observed = actual.get("native_hash") is not None and state_root is not None
+        seen = (block["origin"], block["pre_state_root"])
+        wanted = (meta[2], out["pre_state_root"])
+        if actual.get("native_hash") is not None:
+            seen += (hex_value(actual["native_hash"]),)
+            wanted += (native,)
+        if state_root is not None:
+            seen += (hex_value(state_root),)
+            wanted += (out["post_state_root"],)
         if seen != wanted:
             results.add(event, "FAIL", "G/native-row", "g", "independently executed physical row",
                         wanted, seen, event.outcome)
             blocked.add(reader)
         else:
+            for verified in added.values():
+                verified["state_observed"] = state_observed
             results.g_verified.update(added)
             duty = dict(session=current, last=p["window"][1], region=p["region"])
             branches[reader] = (meta, accounts, native, block["physical"]), duty, resume, current_hashes
             results.g_history[reader].append(GState(event.row["seq"], event.tick, current_hashes, None, out,
                                                     event.position, selected[reader], event.location))
-            results.ok(event, "G/native-row", "g")
+            results.ok(event, "G/native-row" if state_observed else "G/independent-execution", "g")
