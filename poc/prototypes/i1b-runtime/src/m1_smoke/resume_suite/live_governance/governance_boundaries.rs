@@ -1,6 +1,7 @@
 //! Restricted fixtures that drive the production Committee with named events.
 
 use super::*;
+use crate::m1_smoke::resume_suite::api::L1EnqueueReceipt;
 
 const T: u64 = 63_511_000;
 
@@ -497,7 +498,21 @@ fn rs02_boundary_t04_ttl_no_candidate_and_checked_solver() {
 }
 
 fn successor(f: &mut Fixture<'_>, selected: u8) -> TxIntent {
-    for (q, theta) in [(4, 65_450_000), (5, 65_475_000), (6, 65_500_000)] {
+    let previous_q = f
+        .port
+        .state
+        .signers
+        .iter()
+        .take(2)
+        .map(|signer| {
+            serde_json::to_value(signer).unwrap()["observation"]["q"]
+                .as_u64()
+                .unwrap()
+        })
+        .max()
+        .unwrap();
+    for (index, theta) in [65_450_000, 65_475_000, 65_500_000].into_iter().enumerate() {
+        let q = previous_q + 1 + index as u64;
         for signer in 0..2 {
             no_submit(&emit(
                 f,
@@ -992,6 +1007,7 @@ fn rs02_boundary_x04_signer_process_exit_and_single_request_reopen() {
                     theta,
                     Variation {
                         report: Some((2, 63, 4)),
+                        path: Some((2, true)),
                         ..Variation::default()
                     },
                 );
