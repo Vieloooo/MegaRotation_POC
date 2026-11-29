@@ -120,6 +120,13 @@
         }
       }
     },
+    "long_rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["round", "start_us", "end_exclusive_us", "actual_faults"]
+      }
+    },
     "limitations": {
       "type": "array",
       "items": {

@@ -12,14 +12,14 @@ import unittest
 
 from jsonschema import Draft202012Validator
 
-from archive import Archive, HERE, REPO, decode, digest
+from archive import Archive, HERE, REPO, decode, digest, event_row, position
 from authorization import request_slot
 from check import check
 from d_inputs import advance
 from prefixes import projection
 from replay import pelg
-from rules import Results, motion, recovery_reason, target_height
-from suite import Case, long_schedule, terminal
+from rules import GState, Results, motion, recovery_reason, target_height
+from suite import Case, FREEZE_US, cross_progress, frozen_g, long_coverage, long_schedule, terminal
 
 SAMPLES = REPO / "poc/docs/resume-suite/rs01/interface-samples"
 
@@ -143,6 +143,7 @@ class CheckerTest(unittest.TestCase):
         results = Results()
         results.l1_finalized = {7: 15_500_000}
         results.release_frontier = 16_000_000
+        results.signing_frontier = 16_000_000
         row = {"native_hash": "abc", "post_state_root": "def", "metadata": [2, 12_000_000, 4],
                "kept": ["transfer"], "tick_us": 13_021_000}
         for reader in ("d_a", "d_b"):
@@ -211,6 +212,155 @@ class CheckerTest(unittest.TestCase):
         changed["state"]["requests"]["history"]["1"]["stage"] = {"ABANDONED": "EXPIRED"}
         changed["state"]["requests"]["active"] = 2
         request_slot(changed, run, cfg, 8, history)
+
+    def e1_signature_capture(self, signer_count, signatures):
+        scenario = decode((self.root / self.manifest["scenario"]["path"]).read_bytes())
+        scenario["case_id"] = "E1"
+        scenario["end"]["hard_end_us"] = 16_000_000
+        self.manifest["scenario"] = self.put("e1.signature.json", scenario)
+        profile = decode((self.root / scenario["profile"]["path"]).read_bytes())
+        self.rows = self.rows[:1]
+        self.rows[0].update(kind="setup", replay_position=None, l1_position=None, public_key_us=None, outcome_ref=None)
+        self.rows[0]["delivery"].update(produced_tick_us=0, delivered_tick_us=0)
+        signers = []
+        for signer in range(signer_count):
+            raw = self.put(f"signer{signer}.json", {"input": signer})
+            row = self.add("signer_observation", f"signer{signer}", raw)
+            row["delivery"].update(produced_tick_us=15_000_000, delivered_tick_us=15_000_000)
+            signers.append({"observation": {"signer_id": signer, "delivered_event": {
+                "run_id": self.run_id, "recipient": f"signer-{signer}", "raw_ref": raw,
+                "event_id": row["delivery"]["event_id"], "delivered_us": 15_000_000,
+            }}})
+        signers += [{"observation": None}] * (3 - signer_count)
+        history = {}
+        if signatures:
+            history["1"] = {"payload": {"request_id": 1, "control_seq": 1, "target_height": 68},
+                            "stage": {"ABANDONED": "SEND_GUARD_LOST"}, "released": False,
+                            "digest": [1]*32, "signatures": {
+                                str(signer): {"signer": signer, "address": [signer]*20,
+                                              "digest": [1]*32, "bytes": [2]*65}
+                                for signer in range(signatures)}}
+        raw = self.put("governance.json", {
+            "binding": {"run_id": self.run_id, "config_hash": profile["config_ref"]},
+            "state": {"last_tick": 16_000_000, "requests": {"active": None, "history": history},
+                      "signers": signers, "outbox": None, "sign_refs": [None, None, None]},
+        })
+        end = self.add("governance_frontier", "hub", raw)
+        end["delivery"].update(produced_tick_us=16_000_000, delivered_tick_us=16_000_000)
+
+    def test_e1_durable_unreleased_signatures_fail(self):
+        for signatures in (1, 2):
+            with self.subTest(signatures=signatures):
+                self.e1_signature_capture(3, signatures)
+                report = self.report("case")
+                self.assertEqual(report["status"], "FAIL")
+                first = report["first_difference"]
+                self.assertEqual(first["check_id"], "case/zero-signatures")
+                self.assertEqual(first["actual"]["request_id"], 1)
+                self.assertEqual(first["at"]["hub_tick_us"], 16_000_000)
+
+    def test_e1_empty_history_needs_all_three_original_observations(self):
+        for signers, expected in ((2, "INCONCLUSIVE"), (3, "PASS")):
+            with self.subTest(signers=signers):
+                self.e1_signature_capture(signers, 0)
+                coverage = {row["check_id"]: row["status"] for row in self.report("case")["coverage"]}
+                self.assertEqual(coverage["case/zero-signatures"], expected)
+
+    def frozen_sample(self, mutation=None):
+        def pc(key, q):
+            return (b"\x00\x01" + key.to_bytes(8, "big") + b"\x04" + q.to_bytes(8, "big")).hex()
+        first, last = pc(FREEZE_US-1_000, 11), pc(FREEZE_US-500, 12)
+        template = self.ref("scenario.synthetic.json")
+        projections = []
+        for kind, key in (("g_append", first), ("g_commit", last)):
+            row = self.add(kind, "gfr_a", template)
+            row.update(replay_position=key, public_key_us=position(key)[0])
+            row["delivery"].update(produced_tick_us=FREEZE_US, delivered_tick_us=FREEZE_US)
+            projections.append(row)
+        hashes = ["01"*32, "02"*32]
+        mark = {"tick_us": FREEZE_US, "branch": 1, "height": 1, "native_hash": hashes[-1],
+                "replay_position": last, "g_event_seq": projections[-1]["seq"]}
+        if mutation:
+            mutation(mark)
+        ref = self.put("frozen.json", mark)
+        marker = self.add("g_freeze", "gfr_a", ref)
+        marker["delivery"].update(produced_tick_us=FREEZE_US, delivered_tick_us=FREEZE_US)
+        raw_archive = Archive(self.root)
+        events = []
+        results = Results()
+        for row in (*projections, marker):
+            event = event_row(row, self.run_id, {"artifact": "events", "record": f"line {row['seq']}"})
+            event.raw = raw_archive.ref(row["raw_ref"])
+            events.append(event)
+        for index, e in enumerate(events[:2]):
+            results.g_history["gfr_a"].append(GState(
+                e.row["seq"], e.tick, hashes, None, {} if index == 0 else None, e.position, 1, e.location))
+        manifest = {"frozen_prefix": ref}
+        frozen = frozen_g(raw_archive, manifest, Case(results, manifest), events)
+        return results, frozen
+
+    def test_freeze_uses_last_lifecycle_commit_and_requires_position(self):
+        results, frozen = self.frozen_sample()
+        self.assertIsNotNone(frozen)
+        self.assertEqual(frozen.position[2], (12,))
+        self.assertFalse(results.gaps or results.differences)
+        results, frozen = self.frozen_sample(lambda mark: mark.pop("replay_position"))
+        self.assertIsNone(frozen)
+        self.assertEqual(results.gaps[0]["check_id"], "long/frozen-pc")
+
+    def test_freeze_wrong_branch_with_correct_hash_is_contradiction(self):
+        results, frozen = self.frozen_sample(lambda mark: mark.update(branch=0))
+        self.assertIsNone(frozen)
+        self.assertEqual(results.differences[0]["check_id"], "long/frozen-pc")
+
+    def test_short_stop_counts_control_after_actual_restore_to_next_round(self):
+        scenario = decode((REPO / "poc/scenarios/resume-suite/cases/resume-long-v2.json").read_bytes())
+        hits = {batch["id"]: batch["trigger"]["tick_us"] for batch in scenario["fault_batches"]}
+        results = Results()
+        results.release_frontier = FREEZE_US
+        results.l1_finalized = {1: 1}
+        results.d_frontiers["d_a"] = SimpleNamespace(block=1, controls=[], batches=[], resumes=[])
+        after = hits[6]+400_000
+        results.g_history["gfr_a"].append(GState(1, after, ["01"*32], None, {"metadata": [0]},
+                                                    (after, "espresso", (2,)), 0,
+                                                    {"artifact": "G", "record": "post restore"}))
+        public = {str(q): {"q": q, "source": "E", "key_us": key, "finalized_us": key+1000, "live": True}
+                  for q, key in [(1, hits[5]-5_000), (2, after-2_000)]}
+        results.control_releases["late"] = {"tick_us": after}
+        long_coverage(Case(results, {}), hits, [], public)
+        self.assertFalse(results.long_rounds[2]["zero_control_short"])
+        self.assertEqual(results.long_rounds[2]["releases"], ["late"])
+        self.assertTrue(results.long_rounds[3]["intermittent_complete"])
+        del hits[10]
+        results.control_releases.clear()
+        long_coverage(Case(results, {}), hits, [], public)
+        self.assertTrue(results.long_rounds[2]["zero_control_short"])
+        self.assertEqual(results.long_rounds[3]["status"], "fault-or-observation-boundary-unavailable")
+
+    def test_cross_round_needs_restored_paths_and_can_progress_without_reason(self):
+        results = Results()
+        start, restored, stop = 1000, 2000, 3000
+        results.d_frontiers["d_a"] = SimpleNamespace(resumes=[])
+        self.assertEqual(cross_progress(results, start, stop, None, None, restored, ["unrelated"], [], True, []),
+                         "original-restoration-or-control-prefix-missing")
+        events = []
+        for i, who in enumerate(("signer0", "signer1")):
+            seq = 2*i+1
+            source = {"artifact": "journal", "record": who}
+            results.g_history[who].append(GState(seq, 1900, ["h0"], None, None,
+                                                (1800, "espresso", (1,)), 0, source))
+            results.d_history[who].append(SimpleNamespace(event_seq=seq+1, tick_us=1950,
+                                                         by_height={}, source=source, block=1))
+            results.l1_read[f"signer-{i}"] = {1: 1950}
+            events.append(SimpleNamespace(reader=who, tick=1900,
+                                          row={"seq": seq, "kind": "g_commit", "outcome": "COMMITTED"}))
+        results.g_history["gfr_a"].append(GState(5, 2500, ["h0", "h1"], None, {"metadata": [1]},
+                                                     (2400, "espresso", (2,)), 0, {}))
+        espresso, batcher = {"tick_us": 2200}, {"tick_us": 2700}
+        self.assertEqual(cross_progress(results, start, stop, espresso, batcher, restored, ["unrelated"], [], True, events),
+                         "no-causally-linked-recovery-control")
+        self.assertEqual(cross_progress(results, start, stop, espresso, batcher, restored, [], [], True, events),
+                         "recovered-without-eligible-control")
 
 
 if __name__ == "__main__":

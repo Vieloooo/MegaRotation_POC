@@ -2,11 +2,11 @@
 
 from collections import defaultdict
 
-from archive import decode
+from archive import decode, position
 from native_probe import load_old_oracles
 from prefixes import hex_value
 from replay import WIRE
-from rules import DRIVER_READER, G_READERS, SIGNERS
+from rules import DRIVER_READER, G_READERS, GState, SIGNERS
 
 
 def plan(descriptor, label):
@@ -44,7 +44,9 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
     base = (genesis_meta, genesis["state"]["accounts"], hex_value(genesis["native_hash"]),
             hex_value(genesis["anchor"]["block"]["block_id"]))
     branches = defaultdict(lambda: (base, None, None, [hex_value(genesis["native_hash"])]))
+    selected = defaultdict(int)
     tips = defaultdict(dict)
+    public_q = defaultdict(lambda: -1)
     witness_by_seq = {event.row["seq"]: (original, first) for event, original, first in results.g_witnesses}
     blocked, halted = set(), set()
     for event in events:
@@ -54,6 +56,10 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
         if event.raw is not None and event.raw.sha256 in public and event.row["outcome"] == "COMMITTED":
             block = public[event.raw.sha256]
             tips[reader][block["q"]] = block["key_us"]
+            if public_q[reader] == -1 and block["q"] == 1:
+                public_q[reader] = 0
+            while public_q[reader]+1 in tips[reader]:
+                public_q[reader] += 1
         if event.row["outcome"] != "COMMITTED" or event.position is None:
             continue
         previous, duty, resume, hashes = branches[reader]
@@ -61,10 +67,12 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
         key, kind, index = event.position
         observations = results.l1_read.get(DRIVER_READER[reader], {})
         view = max((h for h, tick in observations.items() if tick <= event.tick), default=-1)
+        watermark = tips[reader].get(public_q[reader], -1)
+        required_l1 = max(0, (key-10_000_000+1_999_999)//2_000_000)
         if event.row["kind"] in {"gfr_resume", "g_replace"} and kind == "resume":
             named_d = {"gfr_a": "d_a", "gfr_b": "d_b"}.get(reader, reader)
             raw_cut = results.d_cuts.get((named_d, index))
-            if raw_cut is None or view < index[0] or max(tips[reader].values(), default=-1) < key:
+            if raw_cut is None or view < index[0] or watermark < key:
                 results.add(event, "INCONCLUSIVE", "G/resume-original", "g", "RESUME eligible at public key",
                             "named historical cut and same-reader Espresso watermark", None, event.outcome)
                 blocked.add(reader)
@@ -80,18 +88,55 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
             hashes = [hex_value(genesis["native_hash"])] + [
                 derived.by_height[h]["native_hash"] for h in range(1, actual_resume.target + 1)]
             branches[reader] = parts, None, actual_resume, hashes
+            selected[reader] += 1
             halted.discard(reader)
-            results.g_history[reader].append((event.row["seq"], event.tick, hashes, None, None))
+            results.g_history[reader].append(GState(event.row["seq"], event.tick, hashes, None, None,
+                                                    event.position, selected[reader], event.location))
             results.ok(event, "G/resume-original", "g")
             continue
-        if kind == "expire" and event.row["kind"] in {"gfr_expire", "g_expire"}:
+        if kind == "expire" and event.row["kind"] in {"gfr_expire", "g_expire", "g_commit"}:
             height, = index
             expected = (10 + height) * 1_000_000 + profile["expire_us"]
-            if (height == meta[0] + 1 and key == expected
-                    and max(tips[reader].values(), default=-1) >= key and view >= max(0, (key-10_000_000)//2_000_000)):
+            if reader not in halted and height == meta[0] + 1 and key == expected and watermark >= key and view >= required_l1:
+                if event.row["kind"] == "g_commit":
+                    record = decode(event.raw.raw)
+                    expected = (reader, event.position, selected[reader], selected[reader], height)
+                    actual = (record["reader"], position(record["position"]), record["branch_before"],
+                              record["branch_after"], record["input"].get("height"))
+                    if actual != expected:
+                        results.add(event, "FAIL", "G/expire-commit", "g", "Expire preserves selected G",
+                                    expected, actual, event.raw)
+                        blocked.add(reader)
+                        continue
                 halted.add(reader)
-                results.g_history[reader].append((event.row["seq"], event.tick, hashes.copy(), meta[0], None))
+                results.g_history[reader].append(GState(event.row["seq"], event.tick, hashes.copy(), meta[0], None,
+                                                        event.position, selected[reader], event.location))
                 results.ok(event, "G/public-halt", "g")
+            continue
+        if event.row["kind"] == "g_commit":
+            if event.raw is None:
+                continue
+            record = decode(event.raw.raw)
+            if not {"reader", "position", "branch_before", "branch_after", "input", "effects"} <= record.keys():
+                continue
+            if (kind == "espresso" and (public_q[reader] < index[0] or tips[reader].get(index[0]) != key)
+                    or watermark < key or view < required_l1
+                    or kind in {"force", "resume", "expire"}
+                    or any(effect["kind"] != "duty" for effect in record["effects"])):
+                continue  # An unsupported transition cannot stand in for a verified p*.
+            input_ = ({"kind": "espresso", "q": index[0]} if kind == "espresso" else
+                      {"kind": "session_end", "session": dict(zip(("beta", "r"), index, strict=True))})
+            expected = (reader, event.position, selected[reader], selected[reader], input_)
+            actual = (record["reader"], position(record["position"]), record["branch_before"],
+                      record["branch_after"], record["input"])
+            if actual != expected:
+                results.add(event, "FAIL", "G/lifecycle-commit", "g", "original lifecycle commit preserves selected G branch",
+                            expected, actual, event.raw)
+                blocked.add(reader)
+                continue
+            results.g_history[reader].append(GState(event.row["seq"], event.tick, hashes, meta[0] if reader in halted else None,
+                                                    None, event.position, selected[reader], event.location))
+            results.ok(event, "G/lifecycle-commit", "g")
             continue
         if event.row["kind"] != "g_append":
             continue
@@ -102,7 +147,7 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
         block, descriptor, original_event = original
         p = plan(descriptor, original_event.raw.relative)
         h = block["height"]
-        if view < max(block["origin"], (key-10_000_000)//2_000_000):
+        if view < max(block["origin"], required_l1):
             results.add(event, "INCONCLUSIVE", "G/l1-frontier", "g", "same-reader original finalized L1 read",
                         {"reader": DRIVER_READER[reader], "origin": block["origin"], "key": key}, view,
                         original_event.raw)
@@ -129,7 +174,8 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
             active &= p["region"] == expected_region
         earliest_expire = (11 + meta[0]) * 1_000_000 + profile["expire_us"]
         session_end = (11 + p["window"][1]) * 1_000_000 + profile["session_end_grace_us"]
-        if (reader in halted or not registered or not active or kind != "espresso" or tips[reader].get(index[0]) != key
+        if (reader in halted or p["beta"] != selected[reader] or not registered or not active
+                or kind != "espresso" or public_q[reader] < index[0] or tips[reader].get(index[0]) != key
                 or index[0] < complete[0][0] or complete[1] >= session_end or key >= earliest_expire
                 or block["parent"] != physical or not p["window"][0] <= h <= p["window"][1]
                 or h <= meta[0] or block["timestamp_us"] != (10+h)*1_000_000):
@@ -139,6 +185,7 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
             blocked.add(reader)
             continue
         current_hashes = hashes.copy()
+        added = {}
         for height in range(meta[0] + 1, h + 1):
             basis = p["anchor"]
             origin = min(basis["origin"] + height - basis["height"], max(basis["origin"], (height+5)//2))
@@ -151,7 +198,7 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
                        reader=reader, region=p["region"], physical=(height == h))
             current_hashes.append(out["native_hash"])
             meta, accounts, native = next_meta, out["accounts"], out["native_hash"]
-            results.g_verified[reader, height] = out
+            added[reader, height] = out
         actual = decode(event.outcome.raw)
         seen = (block["origin"], block["pre_state_root"], hex_value(actual["native_hash"]),
                 hex_value(actual.get("post_state_root", actual.get("state_root"))))
@@ -161,7 +208,9 @@ def verify_g(events, results, public, archive, profile, materials, manifest):
                         wanted, seen, event.outcome)
             blocked.add(reader)
         else:
+            results.g_verified.update(added)
             duty = dict(session=current, last=p["window"][1], region=p["region"])
             branches[reader] = (meta, accounts, native, block["physical"]), duty, resume, current_hashes
-            results.g_history[reader].append((event.row["seq"], event.tick, current_hashes, None, out))
+            results.g_history[reader].append(GState(event.row["seq"], event.tick, current_hashes, None, out,
+                                                    event.position, selected[reader], event.location))
             results.ok(event, "G/native-row", "g")

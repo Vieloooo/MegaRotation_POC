@@ -15,7 +15,7 @@ from capture_adapter import archived_component
 from case_replay import verify_g
 from replay import compare_g_anchors, final_and_public, positioned_g, public_inputs, replay_d
 from rules import Results, governance_checks, issue, ordered_public
-from suite import Case, capture, faults, scenario_boundary, terminal, wall_pair
+from suite import Case, capture, faults, scenario_boundary, terminal, wall_pair, zero_signatures
 
 EXPECTATIONS = "051f1867ad92ead813f64b30ce45e0b4e54ab656"
 SPEC = "c8a923427f7778fef7885f4af2cc53f73ab308aa"
@@ -104,6 +104,7 @@ def make_report(manifest, scenario, manifest_blob, input_sha, argv, results, sco
         "coverage": [{"check_id": key, "status": value} for key, value in sorted(coverage.items())],
         "limitations": (["接口模式仅核对证据封套和公共位置形状。"] if scope == "interface"
                         else ["此报告以本次归档的虚拟时间、角色和实际原始证据为限。"]),
+        **({"long_rounds": results.long_rounds} if results.long_rounds else {}),
     }
 
 
@@ -179,12 +180,17 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
                 terminal(case, scenario)
                 scenario_boundary(archive, manifest, scenario, events, public, case, hits)
                 wall_pair(archive, manifest, case)
+            else:
+                zero_signatures(case, scenario["case_id"])
+                if scenario["case_id"] == "resume-long-v2":
+                    hits = faults(archive, manifest, scenario, case)
+                    scenario_boundary(archive, manifest, scenario, events, public, case, hits)
         except ERRORS as error:
             case.check(None, "suite/endpoint-input", "schedule", "raw required endpoint inputs",
                        "usable independently verifiable originals", str(error), manifest_blob.loc())
         if reason == "missing_evidence" and any(row["check_id"] == "suite/fault-not-hit" for row in results.gaps):
             reason = "fault_not_hit"
-        if reason == "missing_evidence" and any(row["check_id"] == "long/quota" for row in results.gaps):
+        if reason == "missing_evidence" and {row["check_id"] for row in results.gaps} == {"long/quota"}:
             reason = "coverage_insufficient"
     return make_report(manifest, scenario, manifest_blob, input_sha, argv, results, scope, reason)
 
