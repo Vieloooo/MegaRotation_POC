@@ -4,7 +4,8 @@ from itertools import zip_longest
 from pathlib import Path
 
 from archive import Archive, REPO, decode, digest, position, uint
-from rules import issue
+from prefixes import hex_value
+from rules import DRIVER_READER, SIGNERS, issue, recovery_reason
 
 STREAMS = ("frames", "controls", "batches", "g_rows", "d_rows", "fault_receipts")
 SHORT_NO_CONTROL = {
@@ -27,6 +28,9 @@ FIRST_OBSERVATION = {
 }
 COUNTS_END = {"E1": 16_000_000, "E1-freeze-theta": 16_000_000, "E3a": 19_510_000}
 FAULT_START_US = (50, 325, 600, 875, 1150, 1425)
+FREEZE_US = 1_800_000_000
+DRAIN_US = 1_860_000_000
+G_COMMITS = {"g_append", "g_commit", "gfr_resume", "g_replace", "gfr_expire", "g_expire"}
 
 
 class Case:
@@ -216,9 +220,25 @@ def long_schedule(scenario, case):
     return starts
 
 
+def zero_signatures(case, name):
+    results = case.results
+    if name in {"E1", "E1-freeze-theta"}:
+        end = COUNTS_END[name]
+        first = min((proof for proof in results.control_signatures.values() if proof["tick_us"] <= end),
+                    key=lambda proof: (proof["tick_us"], proof["request_id"], proof["signer"]), default=None)
+        if first:
+            case.check(False, "case/zero-signatures", "governance", "E1 zero durable signatures through 16s",
+                       0, first, first["original"], first["tick_us"])
+        else:
+            case.check(True if results.signing_frontier == end else None,
+                       "case/zero-signatures", "governance", "all three signers' durable history through 16s",
+                       end, results.signing_frontier)
+
+
 def terminal(case, scenario):
     """Apply case bounds to replay facts. An absent fact holds its own gate open."""
     name, results = scenario["case_id"], case.results
+    zero_signatures(case, name)
     complete = case.manifest["termination"] == "complete"
     frontiers = results.d_frontiers
     prefix_ready = all(reader in frontiers for reader in ("d_a", "d_b"))
@@ -246,8 +266,10 @@ def terminal(case, scenario):
         case.check(len(controls) == 0, "case/zero-controls", "l1", "zero valid Force/RESUME",
                    0, len(controls), facts.source)
         last = results.release_frontier
-        case.check(None if last is None else not results.releases and last >= COUNTS_END.get(
-            name, scenario["end"]["hard_end_us"]), "case/no-release", "governance",
+        end = COUNTS_END.get(name, scenario["end"]["hard_end_us"])
+        sent = [row for row in results.control_releases.values() if row["tick_us"] <= end]
+        case.check(False if sent else True if last is not None and last >= end else None,
+                   "case/no-release", "governance",
             "complete controlled outbox covers interval without a transaction", "zero released control", last)
         if prefix_ready and name != "E2-one-signer":
             window(case, SHORT_NO_CONTROL[name], SHORT_NO_CONTROL[name], None)
@@ -403,50 +425,291 @@ def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
         eq(True if len(keys) == 1 else None, "case/reconcile", "l1", "lost reply reconciles original hash and nonce",
            "one original transaction identity", list(keys))
     if name == "resume-long-v2":
-        starts = long_schedule(scenario, case)
-        if len(hits) == len(scenario["fault_batches"]):
-            long_terminal(archive, manifest, case, starts)
+        long_schedule(scenario, case)
+        long_terminal(archive, manifest, case, hits, events, public)
 
 
-def long_terminal(archive, manifest, case, starts):
+def committed_g(events, reader, end):
+    return [e for e in events if e.reader == reader and e.row["outcome"] == "COMMITTED"
+            and e.row["kind"] in G_COMMITS and e.tick <= end]
+
+
+def frozen_g(archive, manifest, case, events):
+    """Bind the immutable freeze to the last entire authoritative G commit."""
     facts = case.results
-    last = next((row for row in reversed(facts.g_history["gfr_a"]) if row[1] <= 1_800_000_000), None)
     reference = manifest.get("frozen_prefix")
-    if reference is None or last is None:
-        case.check(None, "long/frozen", "g", "actual G selected at 1,800 virtual seconds", "positioned original", None)
-        return
+    actual = committed_g(events, "gfr_a", FREEZE_US)
+    if reference is None or not actual:
+        case.check(None, "long/frozen", "g", "actual G selected at 1,800 virtual seconds",
+                   "original freeze and authoritative G commits", None)
+        return None
+    verified = {row.seq: row for row in facts.g_history["gfr_a"]}
+    missing_commit = next((e for e in actual if e.position is None or e.row["seq"] not in verified), None)
+    if missing_commit is not None:
+        case.check(None, "long/frozen-pc", "g", "the original committed G prefix is independently replayed",
+                   missing_commit.row["seq"], None, missing_commit.location, missing_commit.tick)
+        return None
+    previous = max(actual, key=lambda e: (e.tick, e.row["seq"]))
+    last = verified[previous.row["seq"]]
     original = archive.ref(reference)
     freeze = decode(original.raw)
-    hashes = last[2]
-    keys = (freeze.get("height"), freeze.get("native_hash"), freeze.get("tick_us"))
-    case.check(keys == (len(hashes)-1, hashes[-1], 1_800_000_000), "long/frozen", "g",
-               "actual G prefix digest and endpoint", (len(hashes)-1, hashes[-1], 1_800_000_000),
-               keys, original.loc())
-    if last[4] and freeze.get("replay_position") is not None:
-        case.check(position(freeze["replay_position"]) == last[4]["position"], "long/frozen-pc", "g",
-                   "last independently executed G position", last[4]["position"], freeze["replay_position"],
-                   original.loc())
+    required = {"replay_position", "branch", "height", "native_hash", "tick_us", "g_event_seq"}
+    missing = {key for key in required if freeze.get(key) is None}
+    if missing:
+        case.check(None, "long/frozen-pc", "g", "complete frozen G branch and position binding",
+                   sorted(required), sorted(missing), original.loc(), FREEZE_US)
+        return None
+    hashes = last.hashes
+    wanted = (last.position, last.branch, len(hashes)-1, hashes[-1], FREEZE_US, last.seq)
+    try:
+        seen = (position(freeze["replay_position"]), freeze["branch"], freeze["height"],
+                hex_value(freeze["native_hash"]), freeze["tick_us"], freeze["g_event_seq"])
+    except (TypeError, ValueError):
+        seen = freeze
+    if not case.check(seen == wanted and all(uint(freeze[key]) for key in ("branch", "height", "tick_us", "g_event_seq")),
+                      "long/frozen-pc", "g", "actual p*, branch, height and hash at frozen Hub tick",
+                      wanted, seen, original.loc(), FREEZE_US):
+        return None
+    markers = [e for e in events if e.row["kind"] == "g_freeze" and e.reader == "gfr_a"
+               and e.row["outcome"] == "COMMITTED" and e.raw is not None and e.raw.sha256 == original.sha256]
+    if not case.check(None if not markers else len(markers) == 1 and markers[0].tick == FREEZE_US
+                      and markers[0].row["seq"] > last.seq, "long/freeze-drain", "g",
+                      "original freeze marker is committed after the final G causal wave",
+                      {"tick_us": FREEZE_US, "after_seq": last.seq},
+                      [e.row["seq"] for e in markers], original.loc(), FREEZE_US):
+        return None
+    return last
+
+
+def frozen_delivery(case, frozen):
+    facts, hashes = case.results, frozen.hashes
+    height = len(hashes)-1
     for reader in ("d_a", "d_b"):
-        d = facts.d_frontiers.get(reader)
-        if d is None or len(hashes) - 1 not in d.by_height:
-            case.check(None, "long/dual-d", "d", "each original derivation reaches frozen fork at 1860s",
-                       {"reader": reader, "height": len(hashes)-1}, None, original.loc())
+        candidates = [d for d in facts.d_history[reader] if d.tick_us <= DRAIN_US
+                      and all(h in d.by_height for h in range(1, height+1))]
+        if not candidates:
+            case.check(None, f"long/dual-d/{reader}", "d", "original derivation reaches frozen branch by 1860s",
+                       {"reader": reader, "height": height, "branch": frozen.branch}, None, frozen.source)
             continue
-        seen = [d.by_height[h]["native_hash"] for h in range(1, len(hashes))]
-        mismatch = next((h for h, (a, b) in enumerate(zip(hashes[1:], seen), 1) if a != b), None)
-        case.check(mismatch is None and d.tick_us <= 1_860_000_000, "long/dual-d", "d",
-                   "dual D preserves same selected G prefix", None, mismatch, d.source)
-    kinds = {value["reason"] for value in facts.releases.values()}
-    chosen = [value["tick_us"] for value in facts.releases.values()]
-    any_short_zero = any(not any(start <= tick < start + 1_000_000 for tick in chosen) for start in (starts[2], starts[4]))
-    any_cross = any(starts[5] <= tick <= 1_800_000_000 for tick in chosen)
-    any_regular = False
-    for resume in (r for d in facts.d_frontiers.values() for r in d.resumes):
-        start, following = (facts.g_verified.get(("gfr_a", h)) for h in (resume.target + 1, resume.target + 11))
-        any_regular |= bool(start and following and start["session"][0] == following["session"][0]
-                            and start["session"][1] + 1 == following["session"][1])
-    required = {"HALTED_D_ADVANCED", "HASH_DIVERGENCE"}
-    needed = required <= kinds and any_short_zero and any_cross and any_regular
-    case.check(True if needed else None, "long/quota", "schedule", "required observations across six actual rounds",
-               ["HALTED_D_ADVANCED", "HASH_DIVERGENCE", "zero-control short", "cross-layer recovery", "regular"],
-               dict(reasons=sorted(kinds), short_zero=any_short_zero, cross_layer=any_cross, regular=any_regular))
+        first = None
+        for d in candidates:
+            mismatch = next((h for h in range(1, height+1) if hashes[h] != d.by_height[h]["native_hash"]), None)
+            if mismatch is None:
+                case.check(True, f"long/dual-d/{reader}", "d", "", None, None)
+                break
+            if first is None:
+                first = mismatch, d
+        else:
+            mismatch, d = first
+            case.check(False, f"long/dual-d/{reader}", "d", "original D matches selected frozen prefix",
+                       hashes[mismatch], {"height": mismatch, "hash": d.by_height[mismatch]["native_hash"]},
+                       d.source, d.tick_us)
+
+
+def long_terminal(archive, manifest, case, hits, events, public):
+    frozen = frozen_g(archive, manifest, case, events)
+    if frozen is not None:
+        frozen_delivery(case, frozen)
+    long_coverage(case, hits, events, public)
+
+
+def espresso_progress(public, start, stop):
+    blocks = sorted((b for b in public.values() if b["finalized_us"] < stop),
+                    key=lambda b: (b["source"], b["q"]))
+    for a, b in zip(blocks, blocks[1:]):
+        if (b["finalized_us"] >= start and a["source"] == b["source"] and b["q"] == a["q"]+1
+                and b["key_us"] > a["key_us"] and b["live"]):
+            return {"tick_us": b["finalized_us"], "q": b["q"], "key_us": b["key_us"]}
+    return None
+
+
+def batcher_progress(facts, start, stop, minimum_height=0):
+    frontier = facts.d_frontiers.get("d_a")
+    if frontier is None:
+        return None
+    for batch in frontier.batches:
+        sent = facts.l1_send_ticks.get(batch.tx_hash, -1)
+        mined = facts.l1_mined.get(batch.position[0], -1)
+        if not start <= sent <= mined < stop:
+            continue
+        original = next((source for tick, source in facts.batch_releases[batch.tx_hash]
+                         if start <= tick <= sent), None)
+        if original is None:
+            continue
+        for d in facts.d_history["d_a"]:
+            if not mined <= d.tick_us < stop:
+                continue
+            for h, row in d.by_height.items():
+                if h >= minimum_height and row["cause"][:2] == ("batch", batch.position):
+                    return {"tick_us": mined, "tx_hash": batch.tx_hash, "position": batch.position,
+                            "height": h, "native_hash": row["native_hash"], "original": original}
+    return None
+
+
+def observed_reasons(facts, reader, start, stop, d_reader=None):
+    updates = sorted([(g.seq, g.tick_us, g, None) for g in facts.g_history[reader] if g.tick_us < stop]
+                     + [(d.event_seq, d.tick_us, None, d) for d in facts.d_history[d_reader or reader]
+                        if d.tick_us < stop], key=lambda row: row[0])
+    g = d = None
+
+    def witness():
+        if g is None or d is None:
+            return None
+        d_hashes = [g.hashes[0], *(d.by_height[h]["native_hash"] for h in sorted(d.by_height))]
+        reason = recovery_reason(g.hashes, d_hashes, g.halted_height)
+        return ({"kind": reason[0], "height": reason[1], "g_seq": g.seq, "d_seq": d.event_seq,
+                 "g_source": g.source, "d_source": d.source} if reason else None)
+
+    first = 0
+    while first < len(updates) and updates[first][1] < start:
+        _, _, new_g, new_d = updates[first]
+        g, d = new_g or g, new_d or d
+        first += 1
+    ready = g is not None and d is not None
+    reasons = []
+    if prior := witness():
+        reasons.append({**prior, "tick_us": start})
+    for _, at, new_g, new_d in updates[first:]:
+        g, d = new_g or g, new_d or d
+        if current := witness():
+            if not reasons or (current["kind"], current["height"]) != (reasons[-1]["kind"], reasons[-1]["height"]):
+                reasons.append({**current, "tick_us": at})
+    return ready, reasons
+
+
+def no_reason_through(facts, reader, start, stop, events):
+    known, reasons = observed_reasons(facts, reader, start, stop)
+    committed = [e for e in committed_g(events, reader, stop) if e.tick < stop]
+    last_l1 = max((b for b, t in facts.l1_read.get(DRIVER_READER[reader], {}).items()
+                   if t < stop), default=None)
+    checked = {g.seq for g in facts.g_history[reader]}
+    covered_g = bool(committed and committed[-1].row["seq"] in checked
+                     and all(e.row["seq"] in checked for e in committed if e.tick >= start))
+    covered_d = last_l1 is not None and any(d.tick_us < stop and d.block >= last_l1 for d in facts.d_history[reader])
+    return known and not reasons and covered_g and covered_d
+
+
+def round_control(facts, start, stop):
+    receipts = facts.d_frontiers.get("d_a")
+    horizon = max((b for b, t in facts.l1_finalized.items() if t < stop), default=None)
+    releases = [h for h, row in facts.control_releases.items() if start <= row["tick_us"] < stop]
+    controls, unknown = [], False
+    if receipts:
+        for row in receipts.controls:
+            block = row["position"][0]
+            tick = facts.l1_mined.get(block)
+            if tick is None:
+                unknown = True
+            elif start <= tick < stop:
+                controls.append({"position": row["position"], "kind": row["kind"], "tick_us": tick})
+    closed = (not unknown and facts.release_frontier is not None and facts.release_frontier >= stop-1
+              and horizon is not None and receipts is not None and receipts.block >= horizon)
+    return closed, releases, controls
+
+
+def cross_progress(facts, start, stop, espresso, batcher, restored, release_hashes, controls, closed, events):
+    """Credit the round only when the two actual restorations lead to relevant progress."""
+    if espresso is None or batcher is None or not closed:
+        return "original-restoration-or-control-prefix-missing"
+    d = facts.d_frontiers["d_a"]
+    for resume in d.resumes:
+        release = facts.releases.get(resume.tx_hash)
+        if (resume.tx_hash not in release_hashes or release is None
+                or not max(restored, espresso["tick_us"]) <= release["tick_us"] < stop
+                or facts.l1_mined.get(resume.position[0], stop) >= stop):
+            continue
+        witnesses = release.get("reason_witnesses", [])
+        # Earlier unrelated reasons do not count merely because a tx followed the joint stop.
+        fresh = False
+        for witness in witnesses:
+            reader = witness["reader"]
+            known, old = observed_reasons(facts, reader, start-1, start)
+            if not known:
+                continue
+            same = [reason for reason in old if (reason["kind"], reason["height"]) ==
+                    (witness["kind"], witness["height"])]
+            new_source = any(g.seq == witness["g_seq"] and g.tick_us >= start for g in facts.g_history[reader]) or any(
+                state.event_seq == witness["d_seq"] and state.tick_us >= start for state in facts.d_history[reader])
+            fresh |= not same and new_source
+        applied = next((g for g in facts.g_history["gfr_a"] if g.position[1:] == ("resume", resume.position)
+                        and release["tick_us"] <= g.tick_us < stop), None)
+        if fresh and applied:
+            adopted = batcher_progress(facts, applied.tick_us, stop, resume.target+1)
+            if adopted and any(g.row and g.branch == applied.branch and g.seq > applied.seq
+                               and applied.tick_us <= g.tick_us <= adopted["tick_us"]
+                               and adopted["height"] < len(g.hashes)
+                               and g.hashes[adopted["height"]] == adopted["native_hash"]
+                               for g in facts.g_history["gfr_a"]):
+                return "recovered-with-verified-control"
+    if not release_hashes and not controls:
+        readers = [reader for reader in SIGNERS if no_reason_through(facts, reader, restored, stop, events)]
+        if len(readers) >= 2 and any(g.row and restored <= g.tick_us < stop for g in facts.g_history["gfr_a"]):
+            return "recovered-without-eligible-control"
+        return "no-control-eligibility-unproven"
+    return "no-causally-linked-recovery-control"
+
+
+def long_coverage(case, hits, events, public):
+    facts = case.results
+    windows = ((1, 2), (3, 4), (5, 6), (7, 8, 9, 10, 11, 12), (13, 14), (15, 16, 17))
+    rows = []
+    facts.long_rounds = rows
+    for i, ids in enumerate(windows):
+        start, end = hits.get(ids[0]), hits.get(windows[i+1][0]) if i+1 < len(windows) else FREEZE_US+1
+        row = {"round": i, "start_us": start, "end_exclusive_us": end,
+               "actual_faults": {str(k): hits[k] for k in ids if k in hits}}
+        rows.append(row)
+        if start is None or end is None or any(k not in hits for k in ids):
+            row["status"] = "fault-or-observation-boundary-unavailable"
+            continue
+        times = [hits[k] for k in ids]
+        if any(a >= b for a, b in zip(times, times[1:])) or times[-1] >= end:
+            row["status"] = "fault-order-contradiction"
+            case.check(False, f"long/round-{i}-order", "schedule", "causal native stop and restore receipt order",
+                       "strictly ordered within round", times, tick=start)
+            continue
+        closed, release_hashes, controls = round_control(facts, start, end)
+        row.update(control_prefix_complete=closed, releases=release_hashes, accepted_controls=controls)
+        _, reasons = observed_reasons(facts, "gfr_a", start, end, d_reader="d_a")
+        row["reasons"] = reasons
+        if i in (0, 2, 3, 5):
+            row["espresso_progress"] = espresso_progress(public, times[1], end)
+        if i in (1, 4, 5):
+            key = "certifier_delivery_progress" if i == 4 else "batcher_progress"
+            row[key] = batcher_progress(facts, times[-1], end)
+        if i in (2, 4):
+            g = next((g for g in facts.g_history["gfr_a"] if g.row and times[-1] <= g.tick_us < end), None)
+            row["post_restore_g"] = g and {"seq": g.seq, "tick_us": g.tick_us, "original": g.source}
+            progress = (row.get("espresso_progress") and g) if i == 2 else row.get("certifier_delivery_progress")
+            row["zero_control_short"] = bool(closed and not release_hashes and not controls and progress)
+        if i == 3:
+            stops = [(a, b) for a, b in zip(times[::2], times[1::2])]
+            row["intermittent_pairs"] = [
+                {"stop_us": a, "restore_us": b, "progress": espresso_progress(
+                    public, b, times[2*j+2] if j < 2 else end)}
+                for j, (a, b) in enumerate(stops)]
+            row["intermittent_complete"] = len(stops) == 3
+        if i == 5:
+            row["cross_layer"] = cross_progress(
+                facts, start, end, row["espresso_progress"], row["batcher_progress"], times[-1],
+                release_hashes, controls, closed, events)
+    kinds = {r["kind"] for row in rows for r in row.get("reasons", [])}
+    kinds.update(w["kind"] for r in facts.releases.values() if r["tick_us"] <= FREEZE_US
+                 for w in r.get("reason_witnesses", []))
+    history = facts.g_history["gfr_a"]
+    first = {(g.branch, g.row["metadata"][0]): g for g in history
+             if g.row and g.tick_us <= FREEZE_US and g.row.get("session") == (g.branch, 0)}
+    regular = any((started := first.get((applied.branch, len(applied.hashes))))
+                  and following.row and following.tick_us <= FREEZE_US
+                  and applied.seq < started.seq < following.seq and following.branch == applied.branch
+                  and following.row.get("session") == (applied.branch, 1)
+                  and following.row["metadata"][0] == len(applied.hashes) + 10
+                  for applied in history if applied.position[1] == "resume" for following in history)
+    coverage = dict(halt_d="HALTED_D_ADVANCED" in kinds, divergence="HASH_DIVERGENCE" in kinds,
+                    short_zero=any(row.get("zero_control_short") for row in rows),
+                    intermittent=bool(rows[3].get("intermittent_complete")),
+                    cross_layer=rows[5].get("cross_layer", "").startswith("recovered-"),
+                    regular=regular)
+    case.check(True if all(coverage.values()) else None, "long/quota", "schedule",
+               "required observations over actual round boundaries",
+               {name: True for name in coverage}, coverage, tick=FREEZE_US)

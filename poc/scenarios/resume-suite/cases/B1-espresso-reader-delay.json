@@ -40,38 +40,6 @@
           "running": true
         }
       ]
-    },
-    {
-      "id": 3,
-      "trigger": {
-        "kind": "tick",
-        "tick_us": 75999000
-      },
-      "operations": [
-        {
-          "op": "withhold",
-          "reader": "gfr_b",
-          "stream": "espresso",
-          "object_key": "theta/76000000",
-          "withheld": true
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "trigger": {
-        "kind": "tick",
-        "tick_us": 77200000
-      },
-      "operations": [
-        {
-          "op": "withhold",
-          "reader": "gfr_b",
-          "stream": "espresso",
-          "object_key": "theta/76000000",
-          "withheld": false
-        }
-      ]
     }
   ],
   "end": {

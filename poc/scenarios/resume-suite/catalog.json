@@ -226,7 +226,7 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "匹配 b33 实际交易内配对位置，报告引用未命中"
+        "RS06 具名实际 RESUME cut 等待选择器"
       ],
       "check": "A 先应用，B 在同一个公开位置 WAIT，补真实 cut 后原位原子重放。"
     },
@@ -235,7 +235,9 @@
       "input_status": "PREPARED",
       "execution": "NOT_RUN",
       "layer": "end_to_end",
-      "required_adapters": [],
+      "required_adapters": [
+        "RS06 具名实际 RESUME L1 等待选择器"
+      ],
       "check": "B 缺 finalized L1 前缀；补齐后才承担同一职责。"
     },
     "B1-espresso-reader-delay": {
@@ -244,7 +246,7 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "通过实际 θ 定位首个覆盖 act 的 PELG，再按具名读者扣留"
+        "RS06 具名实际 RESUME 水位等待选择器"
       ],
       "check": "B 缺持续公开水位，不能越过原 act 键。"
     },
@@ -254,7 +256,7 @@
       "execution": "NOT_RUN",
       "layer": "end_to_end",
       "required_adapters": [
-        "按真实 b7/h2 收据解析 DA commitment"
+        "RS06 具名已接纳批次 DA 等待选择器"
       ],
       "check": "已接纳 h2 的 DA 过 b31 仍缺。读者原位 WAIT，匹配承诺的 DA 补齐后正常执行，零控制。"
     },

@@ -1,0 +1,1693 @@
+//! External routing choices over real, immutable objects offered by the Hub.
+
+use std::{collections::BTreeMap, path::Path};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{
+    PortResult,
+    api::{Delivery, FileRef, Hash32, L1Lane, L1Position, ReaderId, ResumePair, TxIntent, VERSION},
+    config::{BoundInput, EspressoMode, FaultOperation, Trigger},
+};
+use crate::m1_smoke::{
+    check,
+    force_suite::{config::reference_bytes, request::Inclusion},
+    problem,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Route {
+    Pass,
+    HoldUntilBlock { block: u64 },
+    HoldUntilTick { tick_us: u64 },
+}
+
+pub(crate) struct Decision {
+    pub route: Route,
+    pub receipts: Vec<Receipt>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Status {
+    Hit,
+    Release,
+    Miss,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Receipt {
+    pub schema_version: u16,
+    pub run_id: String,
+    pub case_id: String,
+    pub plan: FileRef,
+    pub tick_us: u64,
+    pub delivery: Option<Delivery>,
+    pub status: Status,
+    pub reason: &'static str,
+    pub route: Route,
+    pub object: Option<Value>,
+}
+
+pub(crate) enum Observation<'a> {
+    Tx {
+        next_block: u64,
+        origin: Delivery,
+        intent: &'a TxIntent,
+        class: TxClass,
+    },
+    ResumeFinalized {
+        pair: &'a ResumePair,
+        activation_us: u64,
+    },
+    ResumeActivated {
+        pair: &'a ResumePair,
+        branch: u64,
+        anchor_height: u64,
+        anchor_native_hash: Hash32,
+        raw_ref: &'a FileRef,
+    },
+    BatchAccepted {
+        batch: &'a AcceptedBatch,
+    },
+    ReaderOffer {
+        origin: Delivery,
+        reader: ReaderId,
+        object: ReaderObject,
+        raw_ref: &'a FileRef,
+    },
+    OrderingOffer {
+        origin: Delivery,
+        empty_heartbeat: bool,
+        raw_ref: &'a FileRef,
+    },
+    OrderingFinalized {
+        offer_event_id: Option<u64>,
+        q: u64,
+        theta_us: u64,
+        message_count: usize,
+        raw_ref: &'a FileRef,
+    },
+    Clock,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "range", rename_all = "snake_case")]
+pub(crate) enum TxClass {
+    Other,
+    Resume,
+    Batch(BatchRange),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct BatchRange {
+    pub branch: u64,
+    pub first: u64,
+    pub last: u64,
+    pub parent_native_hash: Hash32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct AcceptedBatch {
+    pub position: L1Position,
+    pub tx_hash: Hash32,
+    pub first: u64,
+    pub last: u64,
+    pub commitment: Hash32,
+    pub raw_ref: FileRef,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "stream", rename_all = "snake_case")]
+pub(crate) enum ReaderObject {
+    Cut {
+        position: L1Position,
+        tx_hash: Hash32,
+    },
+    L1 {
+        block: u64,
+        block_hash: Hash32,
+    },
+    Watermark {
+        q: u64,
+        theta_us: u64,
+    },
+    Da {
+        commitment: Hash32,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ResumeStream {
+    Cut,
+    L1,
+    Watermark,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Rule {
+    DeferResumeOneBlock {
+        reference_first_block: u64,
+    },
+    HoldRecoveryBatch {
+        release_block: u64,
+    },
+    HoldResumeReader {
+        reader: ReaderId,
+        stream: ResumeStream,
+        until_tick_us: u64,
+    },
+    HoldAcceptedDa {
+        readers: Vec<ReaderId>,
+        covers_height: u64,
+        until_tick_us: u64,
+    },
+    HeartbeatWindows {
+        sustained_from_us: u64,
+    },
+}
+
+#[derive(Deserialize)]
+struct Invocation {
+    run_id: String,
+    case_id: Option<String>,
+    scenario: Option<FileRef>,
+    boundary_plan_ref: Option<FileRef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    schema_version: u16,
+    case_id: String,
+    rule: Rule,
+}
+
+#[derive(PartialEq)]
+struct Control {
+    pair: ResumePair,
+    activation_us: u64,
+}
+
+#[derive(PartialEq, Serialize)]
+struct Anchor {
+    pair: ResumePair,
+    branch: u64,
+    anchor_height: u64,
+    anchor_native_hash: Hash32,
+    raw_ref: FileRef,
+}
+
+struct Pending {
+    object: Value,
+    route: Route,
+    released: bool,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum ReaderKey {
+    Cut(u64, u64, u64),
+    L1(u64),
+    Watermark(u64),
+    Da,
+}
+
+impl ReaderObject {
+    fn key(self) -> ReaderKey {
+        match self {
+            Self::Cut { position, .. } => ReaderKey::Cut(position.block, position.tx, position.log),
+            Self::L1 { block, .. } => ReaderKey::L1(block),
+            Self::Watermark { q, .. } => ReaderKey::Watermark(q),
+            Self::Da { .. } => ReaderKey::Da,
+        }
+    }
+}
+
+struct HeldTx {
+    lane: L1Lane,
+    action_id: String,
+    tx_hash: Hash32,
+    nonce: u64,
+    pending: Pending,
+}
+
+struct Window {
+    start: u64,
+    end: u64,
+    offer: Option<(u64, Value)>,
+    finalized: Option<Value>,
+    invalid: bool,
+    reported: bool,
+}
+
+struct Enabled {
+    run_id: String,
+    case_id: String,
+    plan_ref: FileRef,
+    rule: Rule,
+    last_tick: u64,
+    hard_end: u64,
+    finished: bool,
+    control: Option<Control>,
+    anchor: Option<Anchor>,
+    accepted: Option<AcceptedBatch>,
+    tx: Option<HeldTx>,
+    readers: BTreeMap<(ReaderId, ReaderKey), Pending>,
+    reader_misses: BTreeMap<ReaderId, Value>,
+    ordering: BTreeMap<u64, Pending>,
+    windows: Vec<Window>,
+    ordering_stopped_from: Option<u64>,
+    finalized_ordering: BTreeMap<u64, Value>,
+}
+
+pub(crate) struct Boundary(Option<Enabled>);
+
+struct Note {
+    status: Status,
+    reason: &'static str,
+    route: Route,
+    object: Option<Value>,
+}
+
+impl Note {
+    fn new(status: Status, reason: &'static str, route: Route, object: Value) -> Self {
+        Self {
+            status,
+            reason,
+            route,
+            object: Some(object),
+        }
+    }
+
+    fn miss(reason: &'static str, object: Option<Value>) -> Self {
+        Self {
+            status: Status::Miss,
+            reason,
+            route: Route::Pass,
+            object,
+        }
+    }
+}
+
+impl Boundary {
+    pub(crate) fn load(
+        attempt: &Path,
+        invocation: &FileRef,
+        input: &BoundInput,
+    ) -> PortResult<Self> {
+        let root = attempt.canonicalize()?;
+        let doc: Invocation = serde_json::from_slice(&reference_bytes(&root, invocation)?)?;
+        check(
+            doc.run_id == input.scenario.run_id,
+            "boundary invocation run ID mismatch",
+        )?;
+        let Some(plan_ref) = doc.boundary_plan_ref else {
+            return Ok(Self(None));
+        };
+        check(
+            doc.case_id.as_deref() == Some(input.scenario.case_id.as_str()),
+            "boundary invocation case mismatch",
+        )?;
+        let scenario = doc
+            .scenario
+            .ok_or_else(|| problem("boundary scenario FileRef missing"))?;
+        check(
+            scenario.sha256 == input.scenario_sha256,
+            "boundary invocation scenario mismatch",
+        )?;
+        reference_bytes(&root, &scenario)?;
+        let plan: Plan = serde_json::from_slice(&reference_bytes(&root, &plan_ref)?)?;
+        check(
+            plan.schema_version == VERSION && plan.case_id == input.scenario.case_id,
+            "boundary plan version or case differs",
+        )?;
+        let (ordering_stopped_from, windows) = plan.rule.validate(input)?;
+        let hard_end = input.scenario.end.hard_end_us;
+        Ok(Self(Some(Enabled {
+            run_id: doc.run_id,
+            case_id: plan.case_id,
+            plan_ref,
+            rule: plan.rule,
+            last_tick: 0,
+            hard_end,
+            finished: false,
+            control: None,
+            anchor: None,
+            accepted: None,
+            tx: None,
+            readers: BTreeMap::new(),
+            reader_misses: BTreeMap::new(),
+            ordering: BTreeMap::new(),
+            windows,
+            ordering_stopped_from,
+            finalized_ordering: BTreeMap::new(),
+        })))
+    }
+
+    pub(crate) fn observe(&mut self, at: Delivery, input: Observation<'_>) -> PortResult<Decision> {
+        let mut notes = Vec::new();
+        let mut route = Route::Pass;
+        let mut receipts = Vec::new();
+        if let Some(state) = self.0.as_mut() {
+            let now = at.delivered_tick_us;
+            check(
+                !state.finished && (state.last_tick..=state.hard_end).contains(&now),
+                "boundary observation out of order or after stop",
+            )?;
+            check(
+                at.produced_tick_us <= now,
+                "boundary observation precedes production",
+            )?;
+            state.last_tick = now;
+            state.close_windows(now, &mut notes);
+            route = state.observe(at, input, &mut notes)?;
+            receipts = notes
+                .into_iter()
+                .map(|note| state.receipt(now, Some(at), note))
+                .collect();
+        }
+        Ok(Decision { route, receipts })
+    }
+
+    pub(crate) fn finish(&mut self, tick_us: u64) -> PortResult<Vec<Receipt>> {
+        let Some(state) = self.0.as_mut() else {
+            return Ok(Vec::new());
+        };
+        if state.finished {
+            return Ok(Vec::new());
+        }
+        check(
+            (state.last_tick..=state.hard_end).contains(&tick_us),
+            "invalid boundary terminal tick",
+        )?;
+        state.finished = true;
+        let mut notes = Vec::new();
+        state.close_windows(tick_us, &mut notes);
+        state.unreleased(&mut notes);
+        Ok(notes
+            .into_iter()
+            .map(|note| state.receipt(tick_us, None, note))
+            .collect())
+    }
+}
+
+impl Rule {
+    fn validate(&self, input: &BoundInput) -> PortResult<(Option<u64>, Vec<Window>)> {
+        let hard = input.scenario.end.hard_end_us;
+        let last_block = input.profile.limits.l1_through_block;
+        match self {
+            Self::DeferResumeOneBlock {
+                reference_first_block,
+            } => {
+                check(
+                    (1..last_block).contains(reference_first_block),
+                    "invalid RESUME delay reference slot",
+                )?;
+            }
+            Self::HoldRecoveryBatch { release_block } => {
+                check(
+                    (1..=last_block).contains(release_block),
+                    "invalid recovery batch release slot",
+                )?;
+            }
+            Self::HoldResumeReader { until_tick_us, .. } => {
+                check(
+                    (1..=hard).contains(until_tick_us),
+                    "invalid reader delay end",
+                )?;
+            }
+            Self::HoldAcceptedDa {
+                readers,
+                covers_height,
+                until_tick_us,
+            } => {
+                let mut unique = readers.clone();
+                unique.sort_unstable();
+                unique.dedup();
+                check(
+                    !readers.is_empty()
+                        && unique.len() == readers.len()
+                        && (1..=input.profile.limits.dep_through_height).contains(covers_height)
+                        && (1..=hard).contains(until_tick_us),
+                    "invalid named DA delay",
+                )?;
+            }
+            Self::HeartbeatWindows { sustained_from_us } => {
+                return windows(input, *sustained_from_us);
+            }
+        }
+        Ok((None, Vec::new()))
+    }
+}
+
+fn windows(input: &BoundInput, sustained: u64) -> PortResult<(Option<u64>, Vec<Window>)> {
+    let mut windows = Vec::new();
+    let mut start = None;
+    let mut stopped = false;
+    let mut stopped_from = None;
+    for batch in &input.scenario.fault_batches {
+        let Trigger::Tick { tick_us } = batch.trigger else {
+            continue;
+        };
+        if tick_us > sustained {
+            break;
+        }
+        for operation in &batch.operations {
+            let FaultOperation::Espresso { mode } = operation else {
+                continue;
+            };
+            match mode {
+                EspressoMode::StopFinalized => {
+                    stopped_from.get_or_insert(tick_us);
+                    if let Some(start) = start.take() {
+                        check(
+                            start < tick_us && tick_us < sustained,
+                            "invalid E3b window interval",
+                        )?;
+                        windows.push(Window {
+                            start,
+                            end: tick_us,
+                            offer: None,
+                            finalized: None,
+                            invalid: false,
+                            reported: false,
+                        });
+                    }
+                    check(!stopped && tick_us < sustained, "duplicate E3b stop")?;
+                    stopped = true;
+                }
+                EspressoMode::Running => {
+                    check(stopped, "E3b reopen without a stop")?;
+                    stopped = false;
+                    if tick_us == sustained {
+                        check(
+                            !windows.is_empty() && sustained <= input.scenario.end.hard_end_us,
+                            "E3b sustained recovery lacks a short window or exceeds end",
+                        )?;
+                        return Ok((stopped_from, windows));
+                    }
+                    start = Some(tick_us);
+                }
+                EspressoMode::FreezeTheta => {
+                    return Err(problem("E3b needs live finalized heartbeats"));
+                }
+            }
+        }
+    }
+    Err(problem(
+        "E3b sustained recovery is absent from scenario service faults",
+    ))
+}
+
+impl Pending {
+    fn new(object: Value, route: Route) -> Self {
+        Self {
+            object,
+            route,
+            released: false,
+        }
+    }
+
+    fn reoffer(&mut self, object: &Value, ready: bool, notes: &mut Vec<Note>) -> PortResult<Route> {
+        check(
+            self.object == *object,
+            "boundary held object or original coordinates changed",
+        )?;
+        if self.released {
+            return Ok(Route::Pass);
+        }
+        if ready {
+            self.released = true;
+            notes.push(Note::new(
+                Status::Release,
+                "same_object_reoffered",
+                Route::Pass,
+                object.clone(),
+            ));
+            Ok(Route::Pass)
+        } else {
+            Ok(self.route)
+        }
+    }
+}
+
+impl Enabled {
+    fn receipt(&self, tick_us: u64, delivery: Option<Delivery>, note: Note) -> Receipt {
+        Receipt {
+            schema_version: VERSION,
+            run_id: self.run_id.clone(),
+            case_id: self.case_id.clone(),
+            plan: self.plan_ref.clone(),
+            tick_us,
+            delivery,
+            status: note.status,
+            reason: note.reason,
+            route: note.route,
+            object: note.object,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        at: Delivery,
+        input: Observation<'_>,
+        notes: &mut Vec<Note>,
+    ) -> PortResult<Route> {
+        match input {
+            Observation::Tx {
+                next_block,
+                origin,
+                intent,
+                class,
+            } => {
+                return self.offer_tx(at, next_block, origin, intent, class, notes);
+            }
+            Observation::ResumeFinalized {
+                pair,
+                activation_us,
+            } => {
+                if matches!(self.rule, Rule::HoldResumeReader { .. }) {
+                    check(
+                        pair.resume_recorded.block == pair.block.height,
+                        "boundary RESUME receipt block differs",
+                    )?;
+                    let receipt = Inclusion {
+                        hash: pair.tx_hash,
+                        block_hash: pair.block.hash,
+                        block: pair.block.height,
+                        tx: pair.resume_recorded.tx,
+                        timestamp_s: pair.timestamp_s,
+                        succeeded: true,
+                        control: Some(pair.resume_recorded),
+                    };
+                    check(
+                        receipt.act_us() == Some(activation_us),
+                        "boundary activation differs from the actual L1 receipt",
+                    )?;
+                    let source = Control {
+                        pair: pair.clone(),
+                        activation_us,
+                    };
+                    match &self.control {
+                        Some(old) if old.pair.resume_recorded == pair.resume_recorded => {
+                            check(*old == source, "boundary RESUME receipt changed")?;
+                        }
+                        Some(_) => {}
+                        None => self.control = Some(source),
+                    }
+                }
+            }
+            Observation::ResumeActivated {
+                pair,
+                branch,
+                anchor_height,
+                anchor_native_hash,
+                raw_ref,
+            } => {
+                if matches!(self.rule, Rule::HoldRecoveryBatch { .. }) {
+                    check(
+                        pair.target_height == anchor_height && anchor_height < u64::MAX,
+                        "boundary recovery anchor height disagrees with the actual control",
+                    )?;
+                    let anchor = Anchor {
+                        pair: pair.clone(),
+                        branch,
+                        anchor_height,
+                        anchor_native_hash,
+                        raw_ref: raw_ref.clone(),
+                    };
+                    match &self.anchor {
+                        Some(old) if old.pair.resume_recorded == pair.resume_recorded => {
+                            check(*old == anchor, "boundary activated anchor changed")?;
+                        }
+                        Some(_) => {}
+                        None => self.anchor = Some(anchor),
+                    }
+                }
+            }
+            Observation::BatchAccepted { batch } => {
+                if let Rule::HoldAcceptedDa { covers_height, .. } = self.rule {
+                    check(
+                        batch.first <= batch.last,
+                        "boundary accepted batch range is inverted",
+                    )?;
+                    if (batch.first..=batch.last).contains(&covers_height) {
+                        match &self.accepted {
+                            Some(old) if old.position == batch.position => {
+                                check(old == batch, "boundary accepted DA commitment changed")?;
+                            }
+                            Some(_) => {}
+                            None => self.accepted = Some(batch.clone()),
+                        }
+                    }
+                }
+            }
+            Observation::ReaderOffer {
+                origin,
+                reader,
+                object,
+                raw_ref,
+            } => {
+                return self.offer_reader(at, origin, reader, object, raw_ref, notes);
+            }
+            Observation::OrderingOffer {
+                origin,
+                empty_heartbeat,
+                raw_ref,
+            } => {
+                return self.offer_ordering(at, origin, empty_heartbeat, raw_ref, notes);
+            }
+            Observation::OrderingFinalized {
+                offer_event_id,
+                q,
+                theta_us,
+                message_count,
+                raw_ref,
+            } => {
+                self.observe_finalized(
+                    at,
+                    offer_event_id,
+                    q,
+                    theta_us,
+                    message_count,
+                    raw_ref,
+                    notes,
+                )?;
+            }
+            Observation::Clock => {}
+        }
+        Ok(Route::Pass)
+    }
+
+    fn offer_tx(
+        &mut self,
+        at: Delivery,
+        next: u64,
+        origin: Delivery,
+        intent: &TxIntent,
+        class: TxClass,
+        notes: &mut Vec<Note>,
+    ) -> PortResult<Route> {
+        if !matches!(
+            self.rule,
+            Rule::DeferResumeOneBlock { .. } | Rule::HoldRecoveryBatch { .. }
+        ) {
+            return Ok(Route::Pass);
+        }
+        check(
+            origin.delivered_tick_us <= at.delivered_tick_us && next > 0,
+            "invalid boundary tx offer coordinate",
+        )?;
+        let mut original = json!({
+            "origin":origin, "lane":intent.lane, "action_id":intent.action_id, "tx_hash":intent.tx_hash,
+            "nonce":intent.nonce, "raw_tx_ref":intent.raw_tx_ref, "request_or_job_ref":intent.request_or_job_ref,
+            "class":class,
+        });
+        if let Some(held) = self.tx.as_mut() {
+            if held.action_id == intent.action_id
+                || held.tx_hash == intent.tx_hash
+                || (held.lane == intent.lane && held.nonce == intent.nonce)
+            {
+                let Route::HoldUntilBlock { block } = held.pending.route else {
+                    unreachable!();
+                };
+                let waiting = !held.pending.released;
+                let route = held.pending.reoffer(&original, next >= block, notes)?;
+                if waiting && next >= block {
+                    let release = notes.last_mut().and_then(|note| note.object.as_mut());
+                    if let Some(object) = release {
+                        object["actual_next_block"] = json!(next);
+                    }
+                    if next > block {
+                        notes.push(Note::miss(
+                            "held_tx_reoffered_after_target_block",
+                            Some(json!({"source": original, "actual_next_block": next, "target_block": block})),
+                        ));
+                    }
+                }
+                return Ok(route);
+            }
+            return Ok(Route::Pass);
+        }
+        let block = match (&self.rule, class, intent.lane) {
+            (
+                Rule::DeferResumeOneBlock {
+                    reference_first_block,
+                },
+                TxClass::Resume,
+                L1Lane::Governance,
+            ) => {
+                original["reference_first_block"] = json!(reference_first_block);
+                next.checked_add(1)
+                    .ok_or_else(|| problem("boundary L1 block overflow"))?
+            }
+            (Rule::HoldRecoveryBatch { release_block }, TxClass::Batch(batch), L1Lane::Batch) => {
+                check(
+                    batch.first <= batch.last,
+                    "boundary offered batch range is inverted",
+                )?;
+                let Some(anchor) = &self.anchor else {
+                    return Ok(Route::Pass);
+                };
+                if (batch.branch, batch.first, batch.parent_native_hash)
+                    != (
+                        anchor.branch,
+                        anchor.anchor_height + 1,
+                        anchor.anchor_native_hash,
+                    )
+                {
+                    return Ok(Route::Pass);
+                }
+                original["actual_resume_anchor"] = json!(anchor);
+                *release_block
+            }
+            _ => return Ok(Route::Pass),
+        };
+        if let Rule::DeferResumeOneBlock {
+            reference_first_block,
+        } = self.rule
+            && next != reference_first_block
+        {
+            notes.push(Note::miss(
+                "reference_first_block_deviation",
+                Some(
+                    json!({"reference_first_block":reference_first_block, "actual_next_block":next,
+                            "source":original}),
+                ),
+            ));
+        }
+        let route = Route::HoldUntilBlock { block };
+        let mut stable = original.clone();
+        let fields = stable.as_object_mut().unwrap();
+        fields.remove("reference_first_block");
+        fields.remove("actual_resume_anchor");
+        let mut pending = Pending::new(stable, route);
+        original["actual_next_block"] = json!(next);
+        if next >= block {
+            pending.released = true;
+            notes.push(Note::miss(
+                "tx_arrived_at_or_past_hold_slot",
+                Some(original),
+            ));
+        } else {
+            notes.push(Note::new(Status::Hit, "original_tx_held", route, original));
+        }
+        self.tx = Some(HeldTx {
+            lane: intent.lane,
+            action_id: intent.action_id.clone(),
+            tx_hash: intent.tx_hash,
+            nonce: intent.nonce,
+            pending,
+        });
+        Ok(if next < block { route } else { Route::Pass })
+    }
+
+    fn reader_deadline(
+        &self,
+        reader: ReaderId,
+        object: ReaderObject,
+    ) -> PortResult<Option<(u64, Value)>> {
+        if let Rule::HoldAcceptedDa {
+            ref readers,
+            until_tick_us,
+            ..
+        } = self.rule
+            && readers.contains(&reader)
+            && let Some(batch) = &self.accepted
+            && object
+                == (ReaderObject::Da {
+                    commitment: batch.commitment,
+                })
+        {
+            return Ok(Some((until_tick_us, json!(batch))));
+        }
+        let (
+            Rule::HoldResumeReader {
+                reader: expected,
+                stream,
+                until_tick_us,
+            },
+            Some(control),
+        ) = (&self.rule, &self.control)
+        else {
+            return Ok(None);
+        };
+        if reader != *expected {
+            return Ok(None);
+        }
+        let pair = &control.pair;
+        let matches = match (stream, object) {
+            (ResumeStream::Cut, ReaderObject::Cut { position, tx_hash }) => {
+                position == pair.resume_recorded && tx_hash == pair.tx_hash
+            }
+            (ResumeStream::L1, ReaderObject::L1 { block, block_hash }) => {
+                if block == pair.block.height {
+                    check(
+                        block_hash == pair.block.hash,
+                        "boundary offered a different finalized L1 block hash",
+                    )?;
+                }
+                block >= pair.block.height
+            }
+            (ResumeStream::Watermark, ReaderObject::Watermark { theta_us, .. }) => {
+                theta_us >= control.activation_us
+            }
+            _ => false,
+        };
+        Ok(matches.then(|| {
+            (
+                *until_tick_us,
+                json!({"pair":pair, "activation_us":control.activation_us}),
+            )
+        }))
+    }
+
+    fn offer_reader(
+        &mut self,
+        at: Delivery,
+        origin: Delivery,
+        reader: ReaderId,
+        object: ReaderObject,
+        raw_ref: &FileRef,
+        notes: &mut Vec<Note>,
+    ) -> PortResult<Route> {
+        let Some((until, basis)) = self.reader_deadline(reader, object)? else {
+            return Ok(Route::Pass);
+        };
+        check(
+            origin.delivered_tick_us <= at.delivered_tick_us,
+            "invalid boundary reader original coordinate",
+        )?;
+        let identity = json!({"origin":origin, "reader":reader, "object":object, "raw_ref":raw_ref,"basis":basis});
+        let key = (reader, object.key());
+        let ready = at.delivered_tick_us >= until;
+        if let Some(pending) = self.readers.get_mut(&key) {
+            return pending.reoffer(&identity, ready, notes);
+        }
+        if ready {
+            if !self.readers.keys().any(|(owner, _)| *owner == reader)
+                && !self.reader_misses.contains_key(&reader)
+            {
+                notes.push(Note::miss(
+                    "reader_offer_after_release_tick",
+                    Some(identity.clone()),
+                ));
+                self.reader_misses.insert(reader, identity);
+            }
+            return Ok(Route::Pass);
+        }
+        let route = Route::HoldUntilTick { tick_us: until };
+        self.readers
+            .insert(key, Pending::new(identity.clone(), route));
+        notes.push(Note::new(Status::Hit, "named_reader_hold", route, identity));
+        Ok(route)
+    }
+
+    fn offer_ordering(
+        &mut self,
+        at: Delivery,
+        origin: Delivery,
+        empty: bool,
+        raw_ref: &FileRef,
+        notes: &mut Vec<Note>,
+    ) -> PortResult<Route> {
+        let Rule::HeartbeatWindows { sustained_from_us } = self.rule else {
+            return Ok(Route::Pass);
+        };
+        let tick = at.delivered_tick_us;
+        check(
+            origin.delivered_tick_us <= tick,
+            "invalid boundary ordering original coordinate",
+        )?;
+        let identity = json!({"origin":origin, "empty_heartbeat":empty, "raw_ref":raw_ref});
+        if let Some(pending) = self.ordering.get_mut(&origin.event_id) {
+            return pending.reoffer(&identity, tick >= sustained_from_us, notes);
+        }
+        if let Some((_, offered)) = self
+            .windows
+            .iter()
+            .filter_map(|w| w.offer.as_ref())
+            .find(|(id, _)| *id == origin.event_id)
+        {
+            check(*offered == identity, "boundary heartbeat original changed")?;
+            return Ok(Route::Pass);
+        }
+        let Some(window) = self
+            .windows
+            .iter_mut()
+            .find(|w| (w.start..w.end).contains(&tick))
+        else {
+            return Ok(Route::Pass);
+        };
+        if empty && !window.invalid && window.offer.is_none() && window.finalized.is_none() {
+            window.offer = Some((origin.event_id, identity));
+            return Ok(Route::Pass);
+        }
+        let route = Route::HoldUntilTick {
+            tick_us: sustained_from_us,
+        };
+        self.ordering
+            .insert(origin.event_id, Pending::new(identity.clone(), route));
+        notes.push(Note::new(
+            Status::Hit,
+            "ordering_offer_kept_queued",
+            route,
+            identity,
+        ));
+        Ok(route)
+    }
+
+    fn observe_finalized(
+        &mut self,
+        at: Delivery,
+        offer_id: Option<u64>,
+        q: u64,
+        theta: u64,
+        count: usize,
+        raw_ref: &FileRef,
+        notes: &mut Vec<Note>,
+    ) -> PortResult<()> {
+        let Rule::HeartbeatWindows { sustained_from_us } = self.rule else {
+            return Ok(());
+        };
+        let original = json!({"offer_event_id":offer_id, "q":q, "theta_us":theta, "message_count":count, "raw_ref":raw_ref});
+        if let Some(previous) = self.finalized_ordering.get(&q) {
+            return check(
+                *previous == original,
+                "boundary finalized ordering object changed",
+            );
+        }
+        let now = at.delivered_tick_us;
+        if now >= sustained_from_us {
+            return Ok(());
+        }
+        self.finalized_ordering.insert(q, original.clone());
+        let Some(window) = self
+            .windows
+            .iter_mut()
+            .find(|w| (w.start..w.end).contains(&now))
+        else {
+            if self.ordering_stopped_from.is_some_and(|start| now >= start) {
+                notes.push(Note::miss(
+                    "finalization_during_ordering_stop",
+                    Some(original),
+                ));
+            }
+            return Ok(());
+        };
+        if !window.invalid
+            && window.finalized.is_none()
+            && count == 0
+            && window
+                .offer
+                .as_ref()
+                .is_some_and(|(id, _)| Some(*id) == offer_id)
+            && (window.start..window.end).contains(&theta)
+        {
+            window.finalized = Some(original);
+        } else {
+            window.invalid = true;
+            notes.push(Note::miss(
+                "unexpected_ordering_finalization_in_short_window",
+                Some(original),
+            ));
+        }
+        Ok(())
+    }
+
+    fn close_windows(&mut self, now: u64, notes: &mut Vec<Note>) {
+        for window in self
+            .windows
+            .iter_mut()
+            .filter(|w| !w.reported && w.end <= now)
+        {
+            window.reported = true;
+            let object = json!({"start_tick_us":window.start, "end_tick_us":window.end,
+                                "offer":window.offer, "finalized":window.finalized});
+            if window.finalized.is_some() && !window.invalid {
+                notes.push(Note::new(
+                    Status::Hit,
+                    "one_finalized_empty_heartbeat",
+                    Route::Pass,
+                    object,
+                ));
+            } else {
+                notes.push(Note::miss(
+                    "short_window_without_exactly_one_empty_finalization",
+                    Some(object),
+                ));
+            }
+        }
+    }
+
+    fn unreleased(&self, notes: &mut Vec<Note>) {
+        match &self.rule {
+            Rule::DeferResumeOneBlock { .. } | Rule::HoldRecoveryBatch { .. } => match &self.tx {
+                None => notes.push(Note::miss("matching_tx_never_offered", None)),
+                Some(tx) if !tx.pending.released => notes.push(Note::miss(
+                    "held_tx_never_reoffered",
+                    Some(tx.pending.object.clone()),
+                )),
+                _ => {}
+            },
+            Rule::HoldResumeReader { reader, .. } => self.missing_reader(*reader, notes),
+            Rule::HoldAcceptedDa { readers, .. } => {
+                for reader in readers {
+                    self.missing_reader(*reader, notes);
+                }
+            }
+            Rule::HeartbeatWindows { .. } => {
+                for window in self.windows.iter().filter(|w| !w.reported) {
+                    notes.push(Note::miss("capture_stopped_before_window_closed", Some(json!({
+                        "start_tick_us":window.start, "end_tick_us":window.end, "offer":window.offer,
+                        "finalized":window.finalized,
+                    }))));
+                }
+                for held in self.ordering.values().filter(|held| !held.released) {
+                    notes.push(Note::miss(
+                        "queued_ordering_offer_never_reoffered",
+                        Some(held.object.clone()),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn missing_reader(&self, reader: ReaderId, notes: &mut Vec<Note>) {
+        let mut seen = false;
+        for held in self
+            .readers
+            .iter()
+            .filter_map(|((owner, _), held)| (*owner == reader).then_some(held))
+        {
+            seen = true;
+            if !held.released {
+                notes.push(Note::miss(
+                    "held_reader_object_never_reoffered",
+                    Some(held.object.clone()),
+                ));
+            }
+        }
+        if !seen && !self.reader_misses.contains_key(&reader) {
+            notes.push(Note::miss(
+                "matching_reader_object_never_offered",
+                Some(json!({"reader":reader})),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::m1_smoke::resume_suite::api::L1BlockRef;
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Input(PathBuf, BoundInput, FileRef);
+
+    fn write(root: &Path, relative: &str, bytes: &[u8]) -> FileRef {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+        FileRef {
+            path: relative.into(),
+            sha256: poc_types::hex(&Sha256::digest(bytes)),
+        }
+    }
+
+    impl Input {
+        fn new(case: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "rs06-boundary-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&root).unwrap();
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/resume-suite");
+            let name = format!("cases/{case}.json");
+            let raw = fs::read(source.join(&name)).unwrap();
+            let scenario: Value = serde_json::from_slice(&raw).unwrap();
+            let scenario_ref = write(&root, &name, &raw);
+            let profile_name = scenario["profile"]["path"].as_str().unwrap();
+            let profile_bytes = fs::read(source.join(profile_name)).unwrap();
+            write(&root, profile_name, &profile_bytes);
+            let profile: Value = serde_json::from_slice(&profile_bytes).unwrap();
+            for r in profile["materials"].as_object().unwrap().values() {
+                let path = r["path"].as_str().unwrap();
+                write(&root, path, &fs::read(source.join(path)).unwrap());
+            }
+            let bound = BoundInput::load(&root.join(name), &root).unwrap();
+            let port: Value =
+                serde_json::from_slice(&fs::read(source.join("port-plan.json")).unwrap()).unwrap();
+            let plan =
+                (!port["routing"][case].is_null()).then(|| {
+                    write(&root, "inputs/boundary-plan.json", &serde_json::to_vec(
+                    &json!({"schema_version":1, "case_id":case, "rule":port["routing"][case]})
+                ).unwrap())
+                });
+            let invocation = write(
+                &root,
+                "inputs/runtime-invocation.json",
+                &serde_json::to_vec(
+                    &json!({"case_id":case, "run_id":bound.scenario.run_id, "scenario":scenario_ref,
+                        "boundary_plan_ref":plan}),
+                )
+                .unwrap(),
+            );
+            Self(root, bound, invocation)
+        }
+
+        fn selector(&self) -> Boundary {
+            Boundary::load(&self.0, &self.2, &self.1).unwrap()
+        }
+    }
+
+    impl Drop for Input {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn delivery(id: u64, tick_us: u64) -> Delivery {
+        Delivery {
+            event_id: id,
+            producer_seq: id,
+            produced_tick_us: tick_us,
+            delivered_tick_us: tick_us,
+            causal_wave: 1,
+        }
+    }
+
+    fn hash(byte: u8) -> Hash32 {
+        Hash32::new([byte; 32])
+    }
+
+    fn reference(name: &str) -> FileRef {
+        FileRef {
+            path: name.into(),
+            sha256: "f".repeat(64),
+        }
+    }
+
+    fn intent(lane: L1Lane) -> TxIntent {
+        TxIntent {
+            lane,
+            action_id: "actual-job".into(),
+            raw_tx_ref: reference("runtime/tx.bin"),
+            tx_hash: hash(5),
+            nonce: 9,
+            request_or_job_ref: reference("runtime/job.json"),
+        }
+    }
+
+    fn pair(height: u64, target: u64) -> ResumePair {
+        ResumePair {
+            block: L1BlockRef {
+                height,
+                hash: hash(7),
+            },
+            timestamp_s: 2 * height,
+            tx_hash: hash(5),
+            request_id: hash(4),
+            control_seq: 1,
+            cursor_set: L1Position {
+                block: height,
+                tx: 4,
+                log: 2,
+            },
+            resume_recorded: L1Position {
+                block: height,
+                tx: 4,
+                log: 3,
+            },
+            cursor_set_rpc_log_index: 6,
+            resume_rpc_log_index: 7,
+            prev_cursor: 1,
+            target_height: target,
+            signed_origin: height - 1,
+            receipt_ref: reference("runtime/control.json"),
+        }
+    }
+
+    #[test]
+    fn rs06_boundary_digest_and_plain_e2() {
+        let input = Input::new("E2");
+        let mut selector = input.selector();
+        assert!(
+            selector
+                .observe(delivery(1, 1), Observation::Clock)
+                .unwrap()
+                .receipts
+                .is_empty()
+        );
+        assert!(selector.finish(1).unwrap().is_empty());
+        let typed = Input::new("E2-late-control");
+        fs::write(typed.0.join("inputs/boundary-plan.json"), b"{}").unwrap();
+        assert!(Boundary::load(&typed.0, &typed.2, &typed.1).is_err());
+        let clean = Input::new("E2-late-control");
+        assert!(Boundary::load(&clean.0, &clean.2, &input.1).is_err());
+    }
+
+    #[test]
+    fn rs06_boundary_late_control_preserves_original_and_next_slot() {
+        let input = Input::new("E2-late-control");
+        let mut selector = input.selector();
+        let origin = delivery(2, 63_500_000);
+        let tx = intent(L1Lane::Governance);
+        let rule = |intent, class, next_block| Observation::Tx {
+            next_block,
+            origin,
+            intent,
+            class,
+        };
+        assert_eq!(
+            selector
+                .observe(origin, rule(&tx, TxClass::Other, 32))
+                .unwrap()
+                .route,
+            Route::Pass
+        );
+        let chosen = selector
+            .observe(origin, rule(&tx, TxClass::Resume, 32))
+            .unwrap();
+        assert_eq!(chosen.route, Route::HoldUntilBlock { block: 33 });
+        assert_eq!(chosen.receipts[0].status, Status::Hit);
+        assert!(
+            selector
+                .observe(origin, rule(&tx, TxClass::Resume, 32))
+                .unwrap()
+                .receipts
+                .is_empty()
+        );
+        let mut replacement = intent(L1Lane::Governance);
+        replacement.raw_tx_ref = reference("runtime/replacement.bin");
+        assert!(
+            selector
+                .observe(origin, rule(&replacement, TxClass::Resume, 32))
+                .is_err()
+        );
+        let release = selector
+            .observe(delivery(3, 66_000_000), rule(&tx, TxClass::Resume, 33))
+            .unwrap();
+        assert_eq!(release.route, Route::Pass);
+        assert_eq!(release.receipts[0].status, Status::Release);
+        assert_eq!(
+            release.receipts[0].object.as_ref().unwrap()["actual_next_block"],
+            33
+        );
+        assert!(
+            selector
+                .observe(delivery(3, 66_000_000), rule(&tx, TxClass::Resume, 33))
+                .unwrap()
+                .receipts
+                .is_empty()
+        );
+        assert!(selector.finish(160_000_000).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rs06_boundary_late_control_reference_drift_is_a_miss() {
+        let input = Input::new("E2-late-control");
+        let mut selector = input.selector();
+        let origin = delivery(1, 63_000_000);
+        let tx = intent(L1Lane::Governance);
+        let verdict = selector
+            .observe(
+                origin,
+                Observation::Tx {
+                    origin,
+                    next_block: 33,
+                    intent: &tx,
+                    class: TxClass::Resume,
+                },
+            )
+            .unwrap();
+        assert_eq!(verdict.route, Route::HoldUntilBlock { block: 34 });
+        assert_eq!(
+            verdict.receipts[0].reason,
+            "reference_first_block_deviation"
+        );
+        assert_eq!(verdict.receipts[0].status, Status::Miss);
+    }
+
+    #[test]
+    fn rs06_boundary_recovers_actual_new_parent_and_all_three_slots() {
+        for slot in [60, 61, 62] {
+            let input = Input::new(&format!("B1-recovery-b{slot}"));
+            let mut selector = input.selector();
+            let pair = pair(34, 73);
+            let at = delivery(1, 78_000_000);
+            selector
+                .observe(
+                    at,
+                    Observation::ResumeActivated {
+                        pair: &pair,
+                        branch: 8,
+                        anchor_height: 73,
+                        anchor_native_hash: hash(9),
+                        raw_ref: &reference("runtime/actual-anchor.bin"),
+                    },
+                )
+                .unwrap();
+            let intent = intent(L1Lane::Batch);
+            let at = delivery(2, 83_000_000);
+            let range = BatchRange {
+                branch: 8,
+                first: 74,
+                last: 75,
+                parent_native_hash: hash(9),
+            };
+            let offer = |range, next_block| Observation::Tx {
+                next_block,
+                origin: at,
+                intent: &intent,
+                class: TxClass::Batch(range),
+            };
+            assert_eq!(
+                selector
+                    .observe(
+                        at,
+                        offer(
+                            BatchRange {
+                                parent_native_hash: hash(8),
+                                ..range
+                            },
+                            42
+                        )
+                    )
+                    .unwrap()
+                    .route,
+                Route::Pass
+            );
+            let selected = selector.observe(at, offer(range, 42)).unwrap();
+            assert_eq!(selected.route, Route::HoldUntilBlock { block: slot });
+            let original = selected.receipts[0].object.as_ref().unwrap();
+            assert_eq!(original["class"]["range"]["last"], 75);
+            let release = selector
+                .observe(delivery(3, 2 * slot * 1_000_000), offer(range, slot))
+                .unwrap();
+            assert_eq!(release.route, Route::Pass);
+            assert_eq!(release.receipts[0].status, Status::Release);
+        }
+    }
+
+    #[test]
+    fn rs06_boundary_named_control_reads_follow_actual_positions() {
+        for (arm, object) in [
+            (
+                "cut",
+                ReaderObject::Cut {
+                    position: pair(33, 73).resume_recorded,
+                    tx_hash: hash(5),
+                },
+            ),
+            (
+                "l1",
+                ReaderObject::L1 {
+                    block: 33,
+                    block_hash: hash(7),
+                },
+            ),
+            (
+                "espresso",
+                ReaderObject::Watermark {
+                    q: 312,
+                    theta_us: 76_000_000,
+                },
+            ),
+        ] {
+            let input = Input::new(&format!("B1-{arm}-reader-delay"));
+            let mut selector = input.selector();
+            let pair = pair(33, 73);
+            assert!(
+                selector
+                    .observe(
+                        delivery(1, 67_500_000),
+                        Observation::ResumeFinalized {
+                            pair: &pair,
+                            activation_us: 76_001_000,
+                        }
+                    )
+                    .is_err()
+            );
+            selector
+                .observe(
+                    delivery(1, 67_500_000),
+                    Observation::ResumeFinalized {
+                        pair: &pair,
+                        activation_us: 76_000_000,
+                    },
+                )
+                .unwrap();
+            let at = delivery(2, 76_700_000);
+            let raw = reference("runtime/reader-object.bin");
+            let offer = |reader| Observation::ReaderOffer {
+                origin: at,
+                reader,
+                object,
+                raw_ref: &raw,
+            };
+            assert_eq!(
+                selector.observe(at, offer(ReaderId::GfrA)).unwrap().route,
+                Route::Pass
+            );
+            assert_eq!(
+                selector.observe(at, offer(ReaderId::GfrB)).unwrap().route,
+                Route::HoldUntilTick {
+                    tick_us: 77_200_000
+                }
+            );
+            let release = selector
+                .observe(delivery(3, 77_200_000), offer(ReaderId::GfrB))
+                .unwrap();
+            assert_eq!(release.receipts[0].status, Status::Release);
+        }
+    }
+
+    #[test]
+    fn rs06_boundary_da_only_after_actual_acceptance_and_per_reader() {
+        let input = Input::new("DA-reader-wait");
+        let mut selector = input.selector();
+        let batch = AcceptedBatch {
+            position: L1Position {
+                block: 8,
+                tx: 3,
+                log: 2,
+            },
+            tx_hash: hash(4),
+            first: 2,
+            last: 3,
+            commitment: hash(9),
+            raw_ref: reference("runtime/actual-inbox.json"),
+        };
+        let at = delivery(1, 14_000_000);
+        let raw = reference("runtime/da.bin");
+        let offer = |reader, commitment| Observation::ReaderOffer {
+            origin: at,
+            reader,
+            object: ReaderObject::Da { commitment },
+            raw_ref: &raw,
+        };
+        assert_eq!(
+            selector
+                .observe(at, offer(ReaderId::DA, hash(9)))
+                .unwrap()
+                .route,
+            Route::Pass
+        );
+        selector
+            .observe(at, Observation::BatchAccepted { batch: &batch })
+            .unwrap();
+        assert_eq!(
+            selector
+                .observe(at, offer(ReaderId::Certifier, hash(9)))
+                .unwrap()
+                .route,
+            Route::Pass
+        );
+        assert_eq!(
+            selector
+                .observe(at, offer(ReaderId::DA, hash(8)))
+                .unwrap()
+                .route,
+            Route::Pass
+        );
+        let hold = Route::HoldUntilTick {
+            tick_us: 64_000_000,
+        };
+        assert_eq!(
+            selector
+                .observe(at, offer(ReaderId::DA, hash(9)))
+                .unwrap()
+                .route,
+            hold
+        );
+        assert_eq!(
+            selector
+                .observe(at, offer(ReaderId::Signer0, hash(9)))
+                .unwrap()
+                .route,
+            hold
+        );
+        assert_eq!(
+            selector
+                .observe(delivery(2, 64_000_000), offer(ReaderId::DA, hash(9)))
+                .unwrap()
+                .receipts[0]
+                .status,
+            Status::Release
+        );
+        let miss = selector.finish(160_000_000).unwrap();
+        assert_eq!(
+            miss.iter()
+                .filter(|row| row.reason == "held_reader_object_never_reoffered")
+                .count(),
+            1
+        );
+        assert_eq!(
+            miss.iter()
+                .filter(|row| row.reason == "matching_reader_object_never_offered")
+                .count(),
+            3
+        );
+        assert!(selector.finish(160_000_000).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rs06_boundary_e3b_records_actual_empty_and_preserves_prior_proposals() {
+        let input = Input::new("E3b");
+        let mut selector = input.selector();
+        let raw = reference("runtime/ordering.bin");
+        let body = delivery(1, 13_000_000);
+        let data = || Observation::OrderingOffer {
+            origin: body,
+            empty_heartbeat: false,
+            raw_ref: &raw,
+        };
+        assert_eq!(
+            selector.observe(body, data()).unwrap().route,
+            Route::HoldUntilTick {
+                tick_us: 68_000_000
+            }
+        );
+        let beat = delivery(2, 13_000_000);
+        assert_eq!(
+            selector
+                .observe(
+                    beat,
+                    Observation::OrderingOffer {
+                        origin: beat,
+                        empty_heartbeat: true,
+                        raw_ref: &raw
+                    }
+                )
+                .unwrap()
+                .route,
+            Route::Pass
+        );
+        selector
+            .observe(
+                delivery(3, 13_001_000),
+                Observation::OrderingFinalized {
+                    offer_event_id: Some(2),
+                    q: 42,
+                    theta_us: 13_000_000,
+                    message_count: 0,
+                    raw_ref: &raw,
+                },
+            )
+            .unwrap();
+        let closed = selector
+            .observe(delivery(4, 13_100_000), Observation::Clock)
+            .unwrap();
+        assert_eq!(closed.receipts[0].reason, "one_finalized_empty_heartbeat");
+        let close_edge = delivery(10, 13_100_000);
+        let duplicate = selector
+            .observe(
+                close_edge,
+                Observation::OrderingFinalized {
+                    offer_event_id: Some(2),
+                    q: 42,
+                    theta_us: 13_000_000,
+                    message_count: 0,
+                    raw_ref: &raw,
+                },
+            )
+            .unwrap();
+        assert!(duplicate.receipts.is_empty());
+        let stopped = selector
+            .observe(
+                close_edge,
+                Observation::OrderingFinalized {
+                    offer_event_id: None,
+                    q: 43,
+                    theta_us: 13_100_000,
+                    message_count: 1,
+                    raw_ref: &raw,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            stopped.receipts[0].reason,
+            "finalization_during_ordering_stop"
+        );
+        assert!(
+            selector
+                .observe(
+                    close_edge,
+                    Observation::OrderingOffer {
+                        origin: beat,
+                        empty_heartbeat: false,
+                        raw_ref: &raw,
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(
+            selector
+                .observe(
+                    close_edge,
+                    Observation::OrderingOffer {
+                        origin: beat,
+                        empty_heartbeat: true,
+                        raw_ref: &raw,
+                    }
+                )
+                .unwrap()
+                .route,
+            Route::Pass
+        );
+        let in_flight = selector
+            .observe(
+                delivery(5, 16_001_000),
+                Observation::OrderingFinalized {
+                    offer_event_id: None,
+                    q: 44,
+                    theta_us: 16_000_000,
+                    message_count: 1,
+                    raw_ref: &raw,
+                },
+            )
+            .unwrap();
+        assert_eq!(in_flight.route, Route::Pass);
+        assert_eq!(in_flight.receipts[0].status, Status::Miss);
+        let sustained = selector.observe(delivery(6, 68_000_000), data()).unwrap();
+        assert_eq!(sustained.route, Route::Pass);
+        assert!(
+            sustained
+                .receipts
+                .iter()
+                .any(|row| row.status == Status::Release)
+        );
+    }
+}

@@ -129,7 +129,9 @@ def bind_runtime_tools(archive, manifest, pins):
         raise Pending("missing native tool bindings: " + ", ".join(sorted(NATIVE_TOOLS - pins.keys())))
     bindings = {}
     for variable, tool in pins.items():
-        if not variable.startswith(("RESUME_SUITE_", "FORCE_SUITE_")) or variable == "RESUME_SUITE_INVOCATION":
+        if not variable.startswith(("RESUME_SUITE_", "FORCE_SUITE_")) or variable in (
+            "RESUME_SUITE_INVOCATION", "RESUME_SUITE_INVOCATION_SHA256"
+        ):
             raise InputError(f"unexpected runtime dependency variable: {variable}")
         declared = Path(tool["path"])
         if not declared.is_absolute():
@@ -161,13 +163,27 @@ def verify_runtime_tools(manifest):
 def write_native_invocation(args, archive, manifest, tools):
     genesis = archive.files["genesis"]
     checked_ref(archive.root, genesis)
+    case_id = manifest["case_id"]
+    plan_file = HERE / "port-plan.json"
+    plan_key = plan_file.relative_to(force.REPO).as_posix()
+    source = archive.files.get(plan_key)
+    plan = load_json(checked_ref(archive.root, source) if source else plan_file)
     invocation = {
         "candidate": args.candidate, "attempt_id": manifest["attempt_id"], "run_id": manifest["run_id"],
+        "case_id": case_id, "scenario": manifest.get("scenario"),
         "wall_pause": manifest["wall_pause"], "inputs": manifest["materials"], "runtime_tools": tools,
         "runtime_tool_sha256": {key: manifest["binary_sha256"][key] for key in tools},
-        "genesis": genesis, "boundary_plan": load_json(HERE / "port-plan.json")["cases"].get(manifest["case_id"]),
+        "genesis": genesis, "boundary_plan": plan["cases"].get(case_id),
         "limits": manifest["limits"],
     }
+    rule = plan["routing"].get(case_id)
+    if rule is not None:
+        if manifest.get("scenario") is None:
+            raise InputError("bound boundary plan requires the original Scenario FileRef")
+        checked_ref(archive.root, manifest["scenario"])
+        document = {"schema_version": 1, "case_id": case_id, "rule": rule}
+        plan_ref = archive.put("boundary_plan", "inputs/boundary-plan.json", force.json_bytes(document))
+        manifest["boundary_plan"] = invocation["boundary_plan_ref"] = plan_ref
     projection = archive.files.get("public_config_projection")
     if projection is not None and not getattr(args, "omit_projection", False):
         checked_ref(archive.root, projection)
@@ -346,7 +362,8 @@ def launch_bound(args, archive, manifest, binary, runtime_env, floor, *, probe=F
     tmp = root / "tmp"
     tmp.mkdir()
     ref = write_native_invocation(args, archive, manifest, runtime_env)
-    overrides = {**runtime_env, "RESUME_SUITE_INVOCATION": str(root / ref["path"]), "TMPDIR": str(tmp),
+    overrides = {**runtime_env, "RESUME_SUITE_INVOCATION": str(root / ref["path"]),
+                 "RESUME_SUITE_INVOCATION_SHA256": ref["sha256"], "TMPDIR": str(tmp),
                  "M1_CANDIDATE": args.candidate, "PYTHONDONTWRITEBYTECODE": "1"}
     manifest["environment_overrides"] = overrides
     mode = "--resume-suite-upstream-probe" if probe else "--resume-suite"

@@ -1,0 +1,2779 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "path": "poc/verification/resume-suite/boundaries.md",
+    "sha256": "2a2330e5c17b21d9cb5e4c0422101fbbb06e751c051cbde0f3291cd7c211a89c",
+    "expectations_commit": "051f1867ad92ead813f64b30ce45e0b4e54ab656"
+  },
+  "checker_checkout_base": "8719e36345592440b7c617ccc9209fa2984e2ba2",
+  "replay_tool": {
+    "path": "poc/verification/resume-suite/boundary_replay.py",
+    "sha256": "085d11939cd868ec7d4a87430855f2113a021c5e203fe3f04727b091cd345e90"
+  },
+  "semantics": {
+    "VERIFIED_AT_LAYER": "所列条件在规定层级已有可复核证据",
+    "PARTIAL": "只证已写的子结论，缺项仍开放",
+    "NOT_RUN": "所列证据条件无对应可用原件"
+  },
+  "formal_case_result": "本索引只用于定向边界，不决定统一集成整案",
+  "evidence": {
+    "before": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/before-n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/before-n28/../manifest.json",
+          "sha256": "1e847312a8df1483e6577fc7958c0b9c5ce713aa57a5f91510f3bb9aec1c906d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/before-n28/raw-rpc-bundle.json",
+          "sha256": "d07ad9edcda5db4f24970ffd76684ee28beb03af63bf063e1df939b3b19bfe4f"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/before-n28/driver-trace.json",
+          "sha256": "0322916dec775345d8c99d0dc6c82da77ccf7361d4bafa0bf614b93802c91a6a"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/before-n28/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/before-n28",
+          "--arm",
+          "before"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cuts": {},
+        "deadline": 31,
+        "height": 2,
+        "kept": 1,
+        "mined": [
+          30,
+          0,
+          0
+        ],
+        "native_hash": "415f7ed4bfcb7497d66bc45250e7cd36aa8eb0c5c7615b551df3bedf67886b6f",
+        "origin": 3,
+        "readers": {
+          "d_a": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 30
+          },
+          "d_b": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 30
+          },
+          "signer0": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 30
+          },
+          "signer1": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 30
+          },
+          "signer2": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 30
+          }
+        },
+        "window": 28
+      },
+      "replay_output_sha256": "92d1f82c4b2b9a9cf52be73bcabf2373ef616122431152e3679c4f3c23d1e7c8",
+      "replay_inputs_sha256": "a697ff606123239ac27e4484131ce5ca4e8531d41cbe87dac99568c5060180f4",
+      "replay_inputs_count": 23
+    },
+    "boundary": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/boundary-n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/boundary-n28/../manifest.json",
+          "sha256": "1e847312a8df1483e6577fc7958c0b9c5ce713aa57a5f91510f3bb9aec1c906d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/boundary-n28/raw-rpc-bundle.json",
+          "sha256": "c89a4ec7a30a9ecf543200cd7a66bf6a2a142672b439380b4277c22fe1e4eb93"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/boundary-n28/driver-trace.json",
+          "sha256": "6544d57a45aee00455cc3baf32cce5623d233b46ad4af7b6844cfb7d4f38bcfd"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/boundary-n28/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/boundary-n28",
+          "--arm",
+          "boundary"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cuts": {},
+        "deadline": 31,
+        "height": 2,
+        "kept": 1,
+        "mined": [
+          31,
+          0,
+          0
+        ],
+        "native_hash": "415f7ed4bfcb7497d66bc45250e7cd36aa8eb0c5c7615b551df3bedf67886b6f",
+        "origin": 3,
+        "readers": {
+          "d_a": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 31
+          },
+          "d_b": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 31
+          },
+          "signer0": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 31
+          },
+          "signer1": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 31
+          },
+          "signer2": {
+            "head": "ac5109f777bd0ae8808470cf93006e76261eace52954a367ef27491294a81f37",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 31
+          }
+        },
+        "window": 28
+      },
+      "replay_output_sha256": "83a91392881a8e8dcd48a092a2b86c337fd6f0e17f81a76d7d974f73921c2f6e",
+      "replay_inputs_sha256": "dcbea883bb452de957b444014efe1529b6b29bad32e6d4035d5237ef86f695d4",
+      "replay_inputs_count": 23
+    },
+    "after": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/after-n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/after-n28/../manifest.json",
+          "sha256": "1e847312a8df1483e6577fc7958c0b9c5ce713aa57a5f91510f3bb9aec1c906d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/after-n28/raw-rpc-bundle.json",
+          "sha256": "5e121a08d60976351187734e178c0008b7d3bfba89255648fc025c10729a69c7"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/after-n28/driver-trace.json",
+          "sha256": "b4d076076cc47961c7e0aacb66c258cef7c0970fabdcc811c8f2ea098751c897"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/after-n28/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/after-n28",
+          "--arm",
+          "after"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cuts": {},
+        "deadline": 31,
+        "height": 2,
+        "kept": 0,
+        "mined": [
+          32,
+          0,
+          0
+        ],
+        "native_hash": "ee6873c9c57960f89561a903e78689d3b16eb38b08b670ebf367a9e75aa1abb0",
+        "origin": 4,
+        "readers": {
+          "d_a": {
+            "head": "e99f06500a47286515ed008dbaabdc60bcd0b523db67322bb38225ce57502abd",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 32
+          },
+          "d_b": {
+            "head": "e99f06500a47286515ed008dbaabdc60bcd0b523db67322bb38225ce57502abd",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 32
+          },
+          "signer0": {
+            "head": "e99f06500a47286515ed008dbaabdc60bcd0b523db67322bb38225ce57502abd",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 32
+          },
+          "signer1": {
+            "head": "e99f06500a47286515ed008dbaabdc60bcd0b523db67322bb38225ce57502abd",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 32
+          },
+          "signer2": {
+            "head": "e99f06500a47286515ed008dbaabdc60bcd0b523db67322bb38225ce57502abd",
+            "height": 3,
+            "missing_log": null,
+            "through_block": 32
+          }
+        },
+        "window": 28
+      },
+      "replay_output_sha256": "ed0975cb2aaf422b389faed165b59e00f9fbb1e49544023e3e91a4c524d35551",
+      "replay_inputs_sha256": "c2fd8c4b47fd263ce4ce2dd4332bc6e4c6a30d9f395cad6fac3b9b2517834c75",
+      "replay_inputs_count": 29
+    },
+    "recover-before": {
+      "producer_commit": "c4de6355d912cd8d804293b2ab07c15f200fa901",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-c4de6355-r2/recover-before-n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-c4de6355-r2/recover-before-n28/../manifest.json",
+          "sha256": "f47a262b18cd825a8bc43e0da9eccff6ca680c4cdc05061ed5c61041c2af15c4"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-c4de6355-r2/recover-before-n28/raw-rpc-bundle.json",
+          "sha256": "5513fe81365999b1a9f42d4c7b7f1fed6fa9813b1846e9ea33199123b5f7e845"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-c4de6355-r2/recover-before-n28/driver-trace.json",
+          "sha256": "07a69740d053b0b59e7d710d1941d2b66e3ff76e318d121cdd67349a77a8d421"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-c4de6355-r2/recover-before-n28/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-c4de6355-r2/recover-before-n28",
+          "--arm",
+          "recover-before"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cuts": {
+          "(33, 0, 1)": "e4ff9f06289446c77148afc7e9a77de957903b33a82f05a8284154264b660f29"
+        },
+        "deadline": 61,
+        "height": 71,
+        "kept": 1,
+        "mined": [
+          60,
+          0,
+          0
+        ],
+        "native_hash": "20a2449120c079f660a2e0e433c468976086c660611354b41caa9914d284932b",
+        "origin": 34,
+        "readers": {
+          "d_a": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 65
+          },
+          "d_b": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 65
+          },
+          "signer0": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 65
+          },
+          "signer1": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 65
+          },
+          "signer2": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 65
+          }
+        },
+        "window": 28
+      },
+      "replay_output_sha256": "8bae7d43cc9837d36fac883f6a0346f4cf94d342158bfe840b3a30ff9b2dffd1",
+      "replay_inputs_sha256": "6e6203daad6a4ee17039a9d13ed8a3a01c95bd321fffdb7f259b0111214793b6",
+      "replay_inputs_count": 79
+    },
+    "recover-boundary": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-boundary-n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-boundary-n28/../manifest.json",
+          "sha256": "1e847312a8df1483e6577fc7958c0b9c5ce713aa57a5f91510f3bb9aec1c906d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-boundary-n28/raw-rpc-bundle.json",
+          "sha256": "4b383885ef398ea606420ce2e1a24516a75e7fd67aec09f14181e4bd5ce2862f"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-boundary-n28/driver-trace.json",
+          "sha256": "d0be6db939b77acc5a58b1ab7429f4c712349994c40c778d78db93a94611e685"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-boundary-n28/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-boundary-n28",
+          "--arm",
+          "recover-boundary"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cuts": {
+          "(33, 0, 1)": "039fb7716ef3bd69fb0db8a67cebc36a35f47d1aebbcbdb70afa1f934ab25520"
+        },
+        "deadline": 61,
+        "height": 71,
+        "kept": 1,
+        "mined": [
+          61,
+          0,
+          0
+        ],
+        "native_hash": "20a2449120c079f660a2e0e433c468976086c660611354b41caa9914d284932b",
+        "origin": 34,
+        "readers": {
+          "d_a": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 66
+          },
+          "d_b": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 66
+          },
+          "signer0": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 66
+          },
+          "signer1": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 66
+          },
+          "signer2": {
+            "head": "0ada54ecc2bcb7b81df1e6b0b6c78546f36f21daa8b0a5520cac10ebcfcf836e",
+            "height": 81,
+            "missing_log": null,
+            "through_block": 66
+          }
+        },
+        "window": 28
+      },
+      "replay_output_sha256": "a5ecef902d1c2689dfc9308aa686ce928c7a8a033644a2ce4a703bf4127979a1",
+      "replay_inputs_sha256": "270fbf8903865da3cc577265b346b4bebfdf272ec945405e021adf63f13c863a",
+      "replay_inputs_count": 79
+    },
+    "recover-after": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-after-n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-after-n28/../manifest.json",
+          "sha256": "1e847312a8df1483e6577fc7958c0b9c5ce713aa57a5f91510f3bb9aec1c906d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-after-n28/raw-rpc-bundle.json",
+          "sha256": "4095021964cb99d23b1abe698f660522c43d178c15fd62892e113161f8cff34a"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-after-n28/driver-trace.json",
+          "sha256": "bd2f35e679e0b3488df1fc57bcaf840c2907d511b54febc957c95b703821b68b"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-after-n28/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/recover-after-n28",
+          "--arm",
+          "recover-after"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cuts": {
+          "(33, 0, 1)": "0e0e1f7beba8e84d6834373cc08815ad7c53748e9f405acb49c5a4c60156f58e"
+        },
+        "deadline": 61,
+        "height": 71,
+        "kept": 0,
+        "mined": [
+          62,
+          0,
+          0
+        ],
+        "native_hash": "2eced6150cb25d6a3d7681f39b84ee8dd011b80ca97cbfde6918499c2e09a2f8",
+        "origin": 34,
+        "readers": {
+          "d_a": {
+            "head": "69f1e460aa260a027c5acd30ba5aeb62a2dc8254c42db2332329eb4e1634944e",
+            "height": 72,
+            "missing_log": null,
+            "through_block": 62
+          },
+          "d_b": {
+            "head": "69f1e460aa260a027c5acd30ba5aeb62a2dc8254c42db2332329eb4e1634944e",
+            "height": 72,
+            "missing_log": null,
+            "through_block": 62
+          },
+          "signer0": {
+            "head": "69f1e460aa260a027c5acd30ba5aeb62a2dc8254c42db2332329eb4e1634944e",
+            "height": 72,
+            "missing_log": null,
+            "through_block": 62
+          },
+          "signer1": {
+            "head": "69f1e460aa260a027c5acd30ba5aeb62a2dc8254c42db2332329eb4e1634944e",
+            "height": 72,
+            "missing_log": null,
+            "through_block": 62
+          },
+          "signer2": {
+            "head": "69f1e460aa260a027c5acd30ba5aeb62a2dc8254c42db2332329eb4e1634944e",
+            "height": 72,
+            "missing_log": null,
+            "through_block": 62
+          }
+        },
+        "window": 28
+      },
+      "replay_output_sha256": "ea4440b9629d89539491c5c0a219cd4eb55f9e9be54d8f7184e91f1872101d43",
+      "replay_inputs_sha256": "8683b3745d2010ab55f839cef1340b3bf70f16b75b78c4f94f071b00054725ee",
+      "replay_inputs_count": 50
+    },
+    "missing-cut": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/missing-cut-n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/missing-cut-n28/../manifest.json",
+          "sha256": "1e847312a8df1483e6577fc7958c0b9c5ce713aa57a5f91510f3bb9aec1c906d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/missing-cut-n28/raw-rpc-bundle.json",
+          "sha256": "c5f51b3fbef0ebdfccaec8d6cdd98bfc3d0256b79bca80b11ae91fb43889b114"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/missing-cut-n28/driver-trace.json",
+          "sha256": "6e9cb672293a5367bccfd5e5a3cb4172fee833392962521e1869dd3b0921b93e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/missing-cut-n28/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/missing-cut-n28",
+          "--arm",
+          "missing-cut"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cuts": {
+          "(33, 0, 1)": "417135fa5fdd3b7aa70c4410796d7f1d0c72b47cde8f94380d7c36a8a0bc859d"
+        },
+        "readers": {
+          "d_a": {
+            "head": "1e158b6bee09efcf6149a2c26d40d57565db7c1d8967b68b46817efa55f9dcb8",
+            "height": 70,
+            "missing_log": null,
+            "through_block": 33
+          },
+          "d_b": {
+            "head": "1e158b6bee09efcf6149a2c26d40d57565db7c1d8967b68b46817efa55f9dcb8",
+            "height": 70,
+            "missing_log": null,
+            "through_block": 33
+          },
+          "signer0": {
+            "head": "1e158b6bee09efcf6149a2c26d40d57565db7c1d8967b68b46817efa55f9dcb8",
+            "height": 70,
+            "missing_log": null,
+            "through_block": 33
+          },
+          "signer1": {
+            "head": "1e158b6bee09efcf6149a2c26d40d57565db7c1d8967b68b46817efa55f9dcb8",
+            "height": 70,
+            "missing_log": null,
+            "through_block": 33
+          },
+          "signer2": {
+            "head": "1e158b6bee09efcf6149a2c26d40d57565db7c1d8967b68b46817efa55f9dcb8",
+            "height": 70,
+            "missing_log": null,
+            "through_block": 33
+          }
+        },
+        "window": 28
+      },
+      "replay_output_sha256": "669831be2aafaca50b296133727aec67b5db5dc7b9e1156c635e69967c95563c",
+      "replay_inputs_sha256": "9e5ec660ddab6d23392f4b6f984805c135d332caaf1ec2e7d4ba5d4116910e48",
+      "replay_inputs_count": 27
+    },
+    "same-block": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/same-block-n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/same-block-n28/../manifest.json",
+          "sha256": "1e847312a8df1483e6577fc7958c0b9c5ce713aa57a5f91510f3bb9aec1c906d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/same-block-n28/raw-rpc-bundle.json",
+          "sha256": "5404fecc92b634f6240fd870dc6baf3f0de8612178a35c9821c1c9e7b408cbb1"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/same-block-n28/driver-trace.json",
+          "sha256": "49b225966829b3f679b775bf222ae67d7dae92f63637e26acd4297c278baf2df"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/same-block-n28/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/matrix-dfb967a5-r1/same-block-n28",
+          "--arm",
+          "same-block"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cuts": {
+          "(9, 0, 1)": "e678e8ace38ff4efc8ffea97aed0ffccfcb4a3516886caa840682e2111e3c23d",
+          "(9, 2, 1)": "4038e381fa970c46348455e62090aa1b403896c40206022599e7084d28af44ac"
+        },
+        "readers": {
+          "d_a": {
+            "head": "9dbcf2f8c1473f5c308624c6c07c5dffac3f36521e70248258d77d8171b00757",
+            "height": 5,
+            "missing_log": null,
+            "through_block": 9
+          },
+          "d_b": {
+            "head": "9dbcf2f8c1473f5c308624c6c07c5dffac3f36521e70248258d77d8171b00757",
+            "height": 5,
+            "missing_log": null,
+            "through_block": 9
+          },
+          "signer0": {
+            "head": "9dbcf2f8c1473f5c308624c6c07c5dffac3f36521e70248258d77d8171b00757",
+            "height": 5,
+            "missing_log": null,
+            "through_block": 9
+          },
+          "signer1": {
+            "head": "9dbcf2f8c1473f5c308624c6c07c5dffac3f36521e70248258d77d8171b00757",
+            "height": 5,
+            "missing_log": null,
+            "through_block": 9
+          },
+          "signer2": {
+            "head": "9dbcf2f8c1473f5c308624c6c07c5dffac3f36521e70248258d77d8171b00757",
+            "height": 5,
+            "missing_log": null,
+            "through_block": 9
+          }
+        },
+        "reopen_wrong_reader": {
+          "offered": {
+            "path": "rs03/d-prefix/dbd3295d286c125c16974a8f24292845858918b284fdf4a26cd3a78b69baedde.json",
+            "sha256": "dbd3295d286c125c16974a8f24292845858918b284fdf4a26cd3a78b69baedde"
+          },
+          "reader": "d_b",
+          "reason": "D prefix belongs to 'd_a', expected 'd_b': rs03/d-prefix/dbd3295d286c125c16974a8f24292845858918b284fdf4a26cd3a78b69baedde.json",
+          "status": "REJECT"
+        },
+        "window": 28,
+        "wrong_cut_overlay": {
+          "cut_sha256": "cc523c7b0cd522251022481f260e8adc5fd7cd75f21296b6bd0ff474cb34e5d1",
+          "reason": "cut Resume position",
+          "requested": [
+            9,
+            2,
+            1
+          ],
+          "status": "REJECT"
+        }
+      },
+      "replay_output_sha256": "fce9912dccaeb8e58b9c813731c53116f1d0e4fa59a179c2ad688ec7dc840080",
+      "replay_inputs_sha256": "5ec1868e6a30f24bb2537a0fef81ac6395e48daf34dd6b8ee1a7b36b5b68a493",
+      "replay_inputs_count": 31
+    },
+    "withdrawal": {
+      "producer_commit": "5d14911b7c828e1fc2d17a0dcd2aca4201a6f989",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/n28",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/n28/../../port-run06.sha256",
+          "sha256": "b08868425b54c6cac69a699c599a03e175b4e1432fea357fab1fd71936a0b317"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/n28/result-00036.json",
+          "sha256": "b8f7f9e7203dc421b8b1fbc69ebfd262ffc158f2237e1a7a3b999b7345de43ec"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/n28/result-00037.json",
+          "sha256": "bfedefa262f706bc73218d640b30896a0f8bf90b4a05c97e971f9092b13359d0"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/n28/result-00038.json",
+          "sha256": "0de3d5f1f6c0a6c024ccb1927f7bfba8b3115ac3ae92ab78c38de81693f92a24"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/n28/result-00040.json",
+          "sha256": "bc6ad3b1cd038d06c86fd797a88a9e76003bed741628bb2e8ef83e9df43b9585"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/n28/rs04-governance/checkpoint.json",
+          "sha256": "feef485d4e010a0b606bd2149ce42187e189596acae38439f6379672d1bdb86e"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/n28",
+          "--arm",
+          "withdrawal"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "digest": "7a0919a190cf459cb2cd25114f9242582a40fd6b1a3e534afa1b06efd4988720",
+        "pre_send_recheck_us": 63531000,
+        "request": {
+          "control_seq": 1,
+          "enabled_mask": 4,
+          "order": [
+            2,
+            0,
+            1
+          ],
+          "request_id": 1,
+          "signed_floor": 3,
+          "signed_origin": 32,
+          "target_height": 68
+        },
+        "signers": [
+          0,
+          1
+        ],
+        "withdrawal_us": 63525000
+      },
+      "replay_output_sha256": "a6dd78708ca936cc276e0fc80e8fe8a90474f88199a9e175cc86bbc619307b97",
+      "replay_inputs_sha256": "c64931d3f51e4b24ab95646af9b824920b5f5e21170ece30a5a3ca7bcfcbf880",
+      "replay_inputs_count": 105
+    },
+    "historical-reopen": {
+      "producer_commit": "d0afeee9363ef6703f51eecfd742915f83aa27f2",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/12/artifacts/derivation-tester-d0afeee-run1/ahead-300",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/12/artifacts/derivation-tester-d0afeee-run1/ahead-300/raw-rpc-bundle.json",
+          "sha256": "6243fed8e1a47a9fa84f753d75fac7e98120200788ad5ab180cfb7f60f5b3495"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/12/artifacts/derivation-tester-d0afeee-run1/ahead-300/checkpoint-first-45.json",
+          "sha256": "5f3877c2baa699b8ff31a836f014cfd1bfcdeb9974f357bb1e3758460e1fed41"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/12/artifacts/derivation-tester-d0afeee-run1/ahead-300/d-a-resumed.json",
+          "sha256": "57299f5177eae7136d483536fc8907c0c27e067dc7918f9f33981ba5a8ad3976"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/12/artifacts/derivation-tester-d0afeee-run1/ahead-300/d-a.json",
+          "sha256": "9805fdf63fb8dcf18447f54bb1bc33689a44f6af3fdf07968e301acaf152df71"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/12/artifacts/derivation-tester-d0afeee-run1/ahead-300",
+          "--arm",
+          "historical-reopen"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "checkpoint_fields": [
+          "action_count",
+          "covered",
+          "current_epoch",
+          "cursor",
+          "cuts",
+          "derived",
+          "epoch_has_output",
+          "genesis",
+          "genesis_origin",
+          "identity",
+          "last_log"
+        ],
+        "checkpoint_sha256": "5f3877c2baa699b8ff31a836f014cfd1bfcdeb9974f357bb1e3758460e1fed41",
+        "independent_reference": {
+          "blocked_at": null,
+          "checker_negative_controls": [
+            "changed_native_hash_rejected",
+            "changed_cut_target_rejected",
+            "missing_receipt_rejected"
+          ],
+          "cuts": 3,
+          "derived": 14,
+          "frontier": 46,
+          "head_native_hash": "6b9fda919294574c113bd0a7053d83ca925b9f44a47b262d599e0e521cf61866",
+          "headers": 47,
+          "receipts": 8,
+          "run": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/12/artifacts/derivation-tester-d0afeee-run1/ahead-300",
+          "source_sha256": "6243fed8e1a47a9fa84f753d75fac7e98120200788ad5ab180cfb7f60f5b3495",
+          "status": "PASS"
+        },
+        "restored_sha256": "57299f5177eae7136d483536fc8907c0c27e067dc7918f9f33981ba5a8ad3976"
+      },
+      "replay_output_sha256": "642db2e0614d257a8a32ad5cc20b87b472ee627c43441d653a7461d465f4d6b7",
+      "replay_inputs_sha256": "8638225fe0bdaea1adc37bfd27d5dbc34860558481a1b0a5759a928fd6762ea3",
+      "replay_inputs_count": 7
+    },
+    "legacy-rollback": {
+      "producer_commit": "2ce2db03356db741285e397598940becbcf6ed6f",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/legacy-rollback",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/legacy-rollback/../manifest.json",
+          "sha256": "e95ca5b7a7243af660de4ffdf84106b176f24210ad1e6312fb81030aad2ebd33"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/legacy-rollback/raw-rpc-bundle.json",
+          "sha256": "5a6704ce74bc703aa9e3b7d6bc6e186ca260d06b5046d6ffb109e93813289e8f"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/legacy-rollback/driver-trace.json",
+          "sha256": "01feea1a0fea3e2a57075cca12388b3eb8b9edf74fa3e1382c8f65a8dd44e6d0"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/legacy-rollback/diagnostic-rpc.json",
+          "sha256": "198be8a52b18115fa2d949a83db6eabf96c0f0593a7991f4334afe46c20acbdc"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/legacy-rollback",
+          "--arm",
+          "legacy-rollback"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "cursor_at_b3": 3,
+        "cursor_at_b4": 11,
+        "mixed_control_order": [
+          [
+            "ForceRecorded",
+            [
+              4,
+              0,
+              0
+            ]
+          ],
+          [
+            "CursorSet",
+            [
+              4,
+              1,
+              0
+            ]
+          ],
+          [
+            "ResumeRecorded",
+            [
+              4,
+              1,
+              1
+            ]
+          ],
+          [
+            "CursorSet",
+            [
+              4,
+              2,
+              0
+            ]
+          ],
+          [
+            "ResumeRecorded",
+            [
+              4,
+              2,
+              1
+            ]
+          ]
+        ],
+        "reverted_equal_lower": [
+          [
+            3,
+            116
+          ],
+          [
+            3,
+            117
+          ]
+        ]
+      },
+      "replay_output_sha256": "4a27583325dfed6f5fd746b7fef81b4de536d00d4cba25b4afa9873be82e4872",
+      "replay_inputs_sha256": "04f1ddeb17f8822120ca2734d7e196bb39c68c950954eb0ebb50fbd9431d0bfd",
+      "replay_inputs_count": 1
+    },
+    "late-resume": {
+      "producer_commit": "d6a36431a42cb6e155e9d192bea37f154f742eaa",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m5-auto-resume/artifacts/tester-d6a3643-seed42-run01/late-inclusion",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m5-auto-resume/artifacts/tester-d6a3643-seed42-run01/late-inclusion/manifest.json",
+          "sha256": "44a0f9662760ffc4959fe141e7481f91ab224885614ee9fef7a278804385ea93"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m5-auto-resume/artifacts/tester-d6a3643-seed42-run01/late-inclusion/raw/l1/raw-rpc-bundle.json",
+          "sha256": "961856d9b84a6f3bce4fc938203072dd38fdd7d948492944acb4d49d23e1cdaa"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m5-auto-resume/artifacts/tester-d6a3643-seed42-run01/late-inclusion/raw/l1/driver-trace.json",
+          "sha256": "0e2362424106bc287a01561f1fd23fd0f4646207983d20b38559ad78ca3e0c04"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m5-auto-resume/artifacts/tester-d6a3643-seed42-run01/late-inclusion/raw/trace.virtual.jsonl",
+          "sha256": "5fa62fba9c4e87d761ecaa28071ac1504d1902ac8dc167f3954b59168daafe80"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m5-auto-resume/artifacts/tester-d6a3643-seed42-run01/late-inclusion",
+          "--arm",
+          "late-resume"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "act_us": 54000000,
+        "cuts": {
+          "A": "ca4829fc7512002b906f8321227958791028a021b1841dadb5be970d8fafd622",
+          "B": "ca4829fc7512002b906f8321227958791028a021b1841dadb5be970d8fafd622"
+        },
+        "expiry_us": 53000000,
+        "g_seq": 14538,
+        "position": [
+          22,
+          0,
+          1
+        ]
+      },
+      "replay_output_sha256": "44faafcade2aab0764018aee9fbe8f9728e10b71facd5eaa72f8b13eb7e56b00",
+      "replay_inputs_sha256": "c8aea944256cd55de2841aea9a0dd96208f87089ffec3abd7f57afc3dbc8c52e",
+      "replay_inputs_count": 136
+    },
+    "force-k3": {
+      "producer_commit": "41d3ff20e098189b9aac6ee1aa8c92a225f441e4",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k3-001",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k3-001/manifest.json",
+          "sha256": "834680a3f8c8a64c60fb4f942a16a55756fc3818a97d11200276610807d6baa6"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k3-001/evidence-bundle.json",
+          "sha256": "46068b9f8ec7179d6d77b52093fe3e1b325ea9fb91b6d7234cbec6e0ba17cb30"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k3-001/runtime/controlled-trace.jsonl",
+          "sha256": "9030305327e773ac0a37149a617121ca5ebaba8a4a38ea8a0642c792f6e6a332"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k3-001",
+          "--arm",
+          "force-k3"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "apply_pc": [
+          26000000,
+          "force",
+          [
+            8,
+            0,
+            0
+          ]
+        ],
+        "equal_projection_seq": 15541,
+        "wait_seq": 15316
+      },
+      "replay_output_sha256": "31c87ebbd2cdeec148bd9dae5a6c7e72879d60ef4824c8faa39f424e8537b176",
+      "replay_inputs_sha256": "2c44f040bfc3b80de5850b6cc530348673b34f8024d59737fd6d3b273635109b",
+      "replay_inputs_count": 6
+    },
+    "force-k4": {
+      "producer_commit": "41d3ff20e098189b9aac6ee1aa8c92a225f441e4",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k4-001",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k4-001/manifest.json",
+          "sha256": "a737cd58bd2c6d8ca101a9cc21cbe9766f6c6627b54f1479ead4d5bb713a2cbf"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k4-001/evidence-bundle.json",
+          "sha256": "09092c4ec1d0b05191bcd2913eab5cdd820c82cc3d60fc0f27d333c8310498c4"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k4-001/runtime/controlled-trace.jsonl",
+          "sha256": "b680b2ae97849b40b641846fb3601d7ba2bd19306b08f30e9735ea4e53971f1e"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/boundary_replay.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-41d3ff2/k4-001",
+          "--arm",
+          "force-k4"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "apply_seq": 12243,
+        "halt_seq": 28658,
+        "position": {
+          "block": 8,
+          "log": 0,
+          "tx": 0
+        }
+      },
+      "replay_output_sha256": "e97bf6f204a77b13fac761fb3f239954f500e54612fa05d7f9afd94d98766d52",
+      "replay_inputs_sha256": "a21783c9d83f57687e9ebf0233e55112e8b76e45259b89d47030b99a984229fe",
+      "replay_inputs_count": 13
+    },
+    "rs03-subprocess": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/batcher-prep/live-fixture/dfb967-live-300-r2",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/batcher-prep/live-fixture/dfb967-live-300-r2/evidence.sha256",
+          "sha256": "dad033c2da9e747598263fc2fb9121ecf05eb17ae6698226db8b9fc12ea65ae8"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/batcher-prep/live-fixture/dfb967-live-300-r2/run/rpc-evidence.json",
+          "sha256": "314a62004e7f11d6444640d588a4a426bf22b8c631ad93d5c54d1ef5cc7c73cd"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/batcher-prep/live-fixture/dfb967-live-300-r2/run/driver-trace.json",
+          "sha256": "91ac4b472dcf155437ce0554edf31afc159c16be5744506ba5f5920f9e9a6995"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/batcher-prep/live-fixture/dfb967-live-300-r2/run/stages.json",
+          "sha256": "dae49bc78a2d0ec4737e2ec699dd706650d4b9b18475a72f3f45bdc811b51a0f"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/batcher-prep/live-fixture/audit.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/batcher-prep/live-fixture/dfb967-live-300-r2/run"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "status": "PASS",
+        "layer": "component",
+        "ordered_commands": 433,
+        "pids": [
+          [
+            1397940,
+            1398149
+          ],
+          [
+            1398149,
+            1398150
+          ],
+          [
+            1398150,
+            1398151
+          ],
+          [
+            1398151,
+            1398153
+          ],
+          [
+            1398153,
+            1398169
+          ],
+          [
+            1398169,
+            1398172
+          ]
+        ],
+        "boundaries": [
+          "before_assembly",
+          "da_durable",
+          "certified_unsent",
+          "raw_durable_unsent",
+          "broadcast_unknown",
+          "terminal_durable"
+        ],
+        "h2_receipt": [
+          32,
+          0,
+          0
+        ],
+        "nonce": 2,
+        "h2_tx": "0x997c976664bebd5aedd023767ddab2d9db9257ee68beff013341d5b5622f5774",
+        "d_h2": "0x16ad4b223b86e38ddd995a2e91c3d495ac71f42e11f804c7e77ba2710d896780",
+        "g_fixture_h2": "0xc224384b62fe7f5f060830b3ff7ba63eec5af4083d41ec872a63149cc7ff0083"
+      },
+      "replay_output_sha256": "c18b6c6817231f565fea641eb545f73b9906f4ce041ec82aa722a4ca12b43146"
+    },
+    "rs03-delivery-early": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/early-dfb967-1",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/early-dfb967-1/raw-rpc-bundle.json",
+          "sha256": "f8ddd6baab64bf1a812035ee0042855f71dd4563c1e6664a00654ed02e58d9c6"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/early-dfb967-1/driver-trace.json",
+          "sha256": "6d1b2fce6a19e564d425206d33907013e88c9f7c14bf213178c542f90c9e7428"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/early-dfb967-1/virtual-trace.json",
+          "sha256": "5874c021fddb0ee3629a8a14dac23413fd26101ee533895d44434ddddd8fadbf"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/early-dfb967-1/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/audit-real-delivery.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/early-dfb967-1",
+          "--inclusion",
+          "33",
+          "--output",
+          "/tmp/rs05-boundary.NkTHj0/replay-dfb-early.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc",
+        "env": {
+          "RS03_REPO": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/candidate-dfb967a5"
+        }
+      },
+      "observed": {
+        "actual_resume_l1_block": 33,
+        "signed_origin": 33,
+        "through_height": 81,
+        "boundary": "真实 Batcher、真实收据、预设控制、构造的 G 输入"
+      },
+      "replay_output_sha256": "9c57d72e936712835e5ab3c9f2e41310b27cc2054254e6ff30f4bfa406c0107f"
+    },
+    "rs03-delivery-late": {
+      "producer_commit": "dfb967a5aa83332ad2fab4021ba472501a131eb0",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/late-dfb967-2",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/late-dfb967-2/raw-rpc-bundle.json",
+          "sha256": "7f89d467793adba88da2004ff3d3ebc8ea03b26859ed71e637c49b918aa50054"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/late-dfb967-2/driver-trace.json",
+          "sha256": "1ac9595f85278c803b3a11d065e0bf0b0824dc3a18323e67dbf2628daebe299c"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/late-dfb967-2/virtual-trace.json",
+          "sha256": "6b91aeb5650223702fca9440ee6fc1d1d4cc8f20330aa1330630f5b1827918dc"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/late-dfb967-2/derivation-profile.json",
+          "sha256": "8c50e4902a1afbac4391277341273a69ec59406071010e7182f7096021dcb085"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/audit-real-delivery.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/recovery-delivery/late-dfb967-2",
+          "--inclusion",
+          "34",
+          "--output",
+          "/tmp/rs05-boundary.NkTHj0/replay-dfb-late.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc",
+        "env": {
+          "RS03_REPO": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/independent-verifier/candidate-dfb967a5"
+        }
+      },
+      "observed": {
+        "actual_resume_l1_block": 34,
+        "signed_origin": 33,
+        "through_height": 81,
+        "boundary": "真实 Batcher、真实收据、预设控制、构造的 G 输入"
+      },
+      "replay_output_sha256": "e51f6f57c5c8739735b615dcbefb1b68120ee672555df7509b21ead793213e9f"
+    },
+    "rs01-b1": {
+      "producer_commit": "34560b3a71528b15fcd3a35c6530c171217681f2",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-34560b3",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-34560b3/seal.sha256",
+          "sha256": "c48544332bf1ce8e7e54ad7a3eb8bd3d91281c4e016b3584b6b1491a1de29f62"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-34560b3/verify-delivery.py",
+          "sha256": "e17cbb210dd4b6da1fcf6681aaa6b5df480bf66298520e8931c545f45a498c7c"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-34560b3/delivery-01/B1/runtime/trace.jsonl",
+          "sha256": "05af90a6a94df14c7d3571b214200dd4c99502c2a2456c891c9f830aca50febf"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-34560b3/delivery-01/B1/runtime/summary.json",
+          "sha256": "ee3ecbfaca65a6102ae3344139754ed479f50fb611d886c1a34cebbb5feda46e"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-34560b3/verify-delivery.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-34560b3/delivery-01/B1"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "original_scope": "native_delivery_probe",
+        "G_h2_native_hash": "357139b9015271aa9dae64492bb1e09e144c35c333af12c397987bea979ae2b7",
+        "dual_D_h2_native_hash": "1a5522703ec067b7e8bd6b065b038392537d6411d337b138c381c766080b6a4d",
+        "b1_stop_us": 13520000,
+        "b1_reopen_us": 63600000,
+        "inbox_positions": [
+          [
+            6,
+            {
+              "block": 6,
+              "log": 0,
+              "rpc_log_index": 0,
+              "tx": 0,
+              "tx_hash": "0x987e7a2175b79fe6e50da2df90711673b10bbc8d329d4c15b17c79cb1469f504"
+            }
+          ],
+          [
+            32,
+            {
+              "block": 32,
+              "log": 0,
+              "rpc_log_index": 0,
+              "tx": 0,
+              "tx_hash": "0x1f74c984bf570ec84a72d9a899cb12579a982c8bd1fdf8e539bd97557eef83d0"
+            }
+          ]
+        ]
+      },
+      "replay_output_sha256": "055575f96cc019511f5ed94f0633c658f1722c2d48077c07151d5d3184797c2d"
+    },
+    "rs01-upstream": {
+      "producer_commit": "787a99f0ada0ff9744c4c3d79296ceafd924c276",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-787a99f",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-787a99f/seal.sha256",
+          "sha256": "b31d2b4c1332bc52b515b0772f552fb6b0fb99cab4931e16931a42311d48afe9"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-787a99f/verify-upstream.py",
+          "sha256": "7c63406b569f3beb8bc235dcf3a1aee03e87098e2cac43f8ee81c27887cf3370"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-787a99f/upstream-01/E2/runtime/trace.jsonl",
+          "sha256": "5b2eb98734a50150bfe7b7a9d448d937fdec1ef19e065e5e4b684c2f086e302e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-787a99f/upstream-01/P1/runtime/trace.jsonl",
+          "sha256": "efe24cf5d51a7a40c7eb0874688a385942013715013d828cb4adf85e634a2056"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-787a99f/verify-upstream.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/checkpoint-787a99f/upstream-01"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "E2": {
+          "h1_enter_g_us": 11074000,
+          "halt_tick_us": 24501000,
+          "halt_public_key_us": 24000000,
+          "queued_h2_us": 12028000,
+          "fault_stop_us": 11250000,
+          "fault_restore_us": 24500000
+        },
+        "P1": {
+          "h1_enter_g_us": 11074000,
+          "halt_tick_us": 24001000,
+          "halt_public_key_us": 24000000,
+          "queued_h2_us": 12028000,
+          "fault_stop_us": 12028000,
+          "fault_restore_us": 30000000
+        }
+      },
+      "replay_output_sha256": "ea5f105ff4fb0567d7ccf4afad3609df57b2cea32e9eba234172692c17d7abf2"
+    },
+    "inflight-ordering": {
+      "producer_commit": "40b9f96b820248492f7f86049e670a8fdd65077e",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/independent-40b9f96/SHA256SUMS",
+          "sha256": "7398b17c7a177384db3195b150768ff5842d423c66559f3f8247e20a2733cdb2"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/evidence-40b9f96/rs02-inflight-ordering-184-4/raw/upstream/espresso/q00000006.pelg",
+          "sha256": "ca87c922eb91e825e0282491a72b198dc57ea0132f2fe7704d0449211d3f54ee"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/independent-40b9f96/check_slice2.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/evidence-40b9f96/rs02-inflight-ordering-184-4",
+          "--arm",
+          "inflight-ordering"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "original_theta_us": 12070000,
+        "finalized_us": 24750000
+      },
+      "replay_output_sha256": "be4b6302aa0393f83ed4c5238b4d14bf67bc0be50e6536d7fda7f8c21259cb80"
+    },
+    "inflight-publisher": {
+      "producer_commit": "40b9f96b820248492f7f86049e670a8fdd65077e",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/independent-40b9f96/SHA256SUMS",
+          "sha256": "7398b17c7a177384db3195b150768ff5842d423c66559f3f8247e20a2733cdb2"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/evidence-40b9f96/rs02-inflight-publisher-184-7/raw/upstream/espresso/q00000006.pelg",
+          "sha256": "efbaecd3cb1a116668cd1dc56cafac035e1cb152140929a0fe46094b5762ad62"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/independent-40b9f96/check_slice2.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs02/evidence-40b9f96/rs02-inflight-publisher-184-7",
+          "--arm",
+          "inflight-publisher"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "original_theta_us": 12070000,
+        "finalized_us": 12071000
+      },
+      "replay_output_sha256": "b3e603d9882eb23d32bd88bcd01772d26b55f635e1e4bbbf663bb161dc41e10e"
+    },
+    "rs04-vectors": {
+      "producer_commit": "5d14911b7c828e1fc2d17a0dcd2aca4201a6f989",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06.sha256",
+          "sha256": "b08868425b54c6cac69a699c599a03e175b4e1432fea357fab1fd71936a0b317"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/test-port-run06.log",
+          "sha256": "f2b42a2741980684e7d51e588c59d8eec4a8029c696a5f9ffce0e144ac9bab92"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/compatible-next/result-00035.json",
+          "sha256": "0a1adbf6d15b668882405ea2994f441d17fb2afc6d008a1a3c94dfe848412dd0"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/watermark/result-00085.json",
+          "sha256": "871eb5733507536e1176bf1fb9e64c1da3f46149f0303d70c592979234d85d67"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/watermark/result-00091.json",
+          "sha256": "4c4aba26a929241064d499d8cedd4f5a7c22948cce96fe6aa8fc19651ce7a1c7"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/clock-gap/result-00007.json",
+          "sha256": "d04563121e9e44f0a27ead98299c52082903ac05550034b3385562500059c103"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/three-probes/result-00035.json",
+          "sha256": "b0a95edd926a893e39877d9869b2cc1a184df4e8ea5582857db367521641f346"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/no-integer/result-00035.json",
+          "sha256": "10fd7e3e7f2a852a132837e1f4a7c2f206add3e4f8780a05a192f58825b351a5"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/guard-equality/result-00035.json",
+          "sha256": "7c1a79698d58603e0f36febb315882d74fa16368f52f1ddb90f6ebf79df7ffa9"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/p1-publisher-delay/result-00035.json",
+          "sha256": "24964c84f13bfb82043e2b3fc8821ca928357e0f734cfddc033edcd329967369"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/p1-publisher-delay/result-00081.json",
+          "sha256": "c726d3d8fb4cc6e2c2ad48b47e8fc62d666ce02e2c36e1018dd1eabce456b471"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/p1-publisher-delay/result-00083.json",
+          "sha256": "41add256b01d74dc7b8431779b9c0f742c425bb7e0a464a65e066d8a73cbcab7"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/p1-publisher-delay/result-00084.json",
+          "sha256": "e04c6d912c4e99bfa62e180bb435015bca68bc37099a85f779007f53e81e3409"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06/p1-publisher-delay/result-00088.json",
+          "sha256": "5b9b1e2ee4726537b2827a43d3b9187d3774370d610b1149779ab78e08a5b2d7"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/independent/check_vectors.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/port-run06"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "status": "PASS",
+        "scope": "actual port with controlled fixture reader material",
+        "P1": {
+          "first_two_eligible_us": 65610000,
+          "submit_us": 65630000,
+          "target": 70,
+          "signed_origin": 33,
+          "tx_hash": "0x3143f63413bedaa8de28d0b1f27ec5c7ca7334b494b620a9d1aae0ae669afe26",
+          "eip712_signers": [
+            "0x0c67d7aec7a4f2db8a6abbe31e8c721f69d5727c",
+            "0xc4627f7ca102394b6635edb80dd815c6f2c4448b"
+          ],
+          "signer_rechecks": [
+            {
+              "signer": 0,
+              "replayed_guard": 8,
+              "order_end_q": 6
+            },
+            {
+              "signer": 1,
+              "replayed_guard": 8,
+              "order_end_q": 6
+            }
+          ]
+        },
+        "E3b": {
+          "first_two_eligible_us": 68511000,
+          "submit_us": 68531000,
+          "target": 74,
+          "signed_origin": 35,
+          "tx_hash": "0xe53bb9e75fd7d4759864a295970991ed45dafd65f31a91bba528e8ffc4f524f8",
+          "eip712_signers": [
+            "0x0c67d7aec7a4f2db8a6abbe31e8c721f69d5727c",
+            "0xc4627f7ca102394b6635edb80dd815c6f2c4448b"
+          ],
+          "signer_rechecks": [
+            {
+              "signer": 0,
+              "replayed_guard": 14,
+              "order_end_q": 9
+            },
+            {
+              "signer": 1,
+              "replayed_guard": 14,
+              "order_end_q": 9
+            }
+          ]
+        },
+        "B1": {
+          "first_two_eligible_us": 65511000,
+          "submit_us": 65531000,
+          "target": 70,
+          "signed_origin": 33,
+          "tx_hash": "0x22f3a0e7806a9ca8c7430713cf7aeaa61b9127dfef01c0d4e81ba7aa7b3dee91",
+          "eip712_signers": [
+            "0x0c67d7aec7a4f2db8a6abbe31e8c721f69d5727c",
+            "0xc4627f7ca102394b6635edb80dd815c6f2c4448b"
+          ],
+          "signer_rechecks": [
+            {
+              "signer": 0,
+              "replayed_guard": 58,
+              "order_end_q": 8
+            },
+            {
+              "signer": 1,
+              "replayed_guard": 58,
+              "order_end_q": 8
+            }
+          ]
+        },
+        "native_windows": {
+          "28": {
+            "d_max": 5,
+            "target": 68,
+            "submit_count": 0
+          },
+          "64": {
+            "d_max": 3,
+            "target": 68,
+            "submit_count": 0
+          }
+        },
+        "shared_slot": {
+          "ForceThenResume": "PASS",
+          "same_tick_arrival_orders": "PASS",
+          "ForceRestartAndNoop": "PASS",
+          "Force_eip712_signers": [
+            "0x0c67d7aec7a4f2db8a6abbe31e8c721f69d5727c",
+            "0xc4627f7ca102394b6635edb80dd815c6f2c4448b"
+          ]
+        }
+      },
+      "replay_output_sha256": "f1a15a6da97786fc8d35960cabde63cff61c0c01bb520af7a91ca7ec8f4543bf"
+    },
+    "rs04-Anvil-pair": {
+      "producer_commit": "a76a4297c7e053823a20824ec412c68e0a8da311",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/handoff-pending.json",
+          "sha256": "6f25bba8fe5f5e26c6e6f3c76a1df3ad1c6e56e2d827115f8298903ca45afb1c"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/python-candidate/m4-domain/prepared-h68.json",
+          "sha256": "1c737c2bb64ac4119b69549c3157ed797f2b7e4d784bd75b6a6243c59cc672f3"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/independent/rs04-live-b32/raw-rpc-bundle.json",
+          "sha256": "a5de19271cbc1bb2f7eeb750e0224ab6bd71f359ede03f69bb509e0c58b7f679"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/independent/rs04-live-b33/raw-rpc-bundle.json",
+          "sha256": "000e514a230e512c550393b566cb60304e976b3b6f885b436206a931c365d506"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/independent/rs04-live-b32/driver-trace.json",
+          "sha256": "0cfca2e88de85ee66ff673ea3d3ed6bd3102ba4692aee8f10bc443b3c9c8333e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/independent/rs04-live-b33/driver-trace.json",
+          "sha256": "7a7f6415f011c5b4fdcefcb318426c526f2154fea0652c3551876db29bb75d90"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/independent/check_l1_pair.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/python-candidate/m4-domain/prepared-h68.json",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m5-auto-resume/artifacts/tester-d6a3643-seed42-run01/primary/forge-out",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/independent/rs04-live-b32",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs04/independent/rs04-live-b33"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "actual_inclusion": [
+          32,
+          33
+        ],
+        "signed_target": 68,
+        "signed_origin": 32,
+        "same_raw_nonce_hash": true
+      },
+      "replay_output_sha256": "ea263fbc4ab194e5c43323e577c94b4f3f208c4caafb12ee1fdc134b64356024"
+    },
+    "historical-probes": {
+      "producer_commit": "341341fbff10c333180dd66184e9d9db148d131a",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs02/rule-batch/verifier",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs02/rule-batch/verifier/independent.jsonl",
+          "sha256": "51da31c8a73b56d388ee9e63d52d49e87ab66706a3bb3926812a4b8fb53acaf7"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs02/rule-batch/verifier/run-341341f-01/independent.out.jsonl",
+          "sha256": "0ed9c42b4655362c0f2c7ae5403e73cacfa4d70ab394cc6d80bd6990cba61393"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs02/rule-batch/verifier/expected-reason.jsonl",
+          "sha256": "7f2d6cfc92ae31da827b4a83add1ab9665abad39993982cb89427ffc3ec47e1b"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs02/rule-batch/verifier/check.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs02/rule-batch/verifier/independent.jsonl",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs02/rule-batch/verifier/run-341341f-01/independent.out.jsonl"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "actual_signatures": 0,
+        "authenticated_replies": 392,
+        "cases_completed": 17,
+        "evm_receipts": 0,
+        "proposals": 11,
+        "released_broadcasts": 0,
+        "sign_intents": 0,
+        "step_calls": 171,
+        "unique_valid_controls": 0
+      },
+      "replay_output_sha256": "07fc89eb9dcec8d69f57f0c0b8b8e0f81834dd2ad6361802e8fbfd6dbd498c41"
+    },
+    "historical-committee": {
+      "producer_commit": "7f4ade983ea78ebdff73d17b3cefc31609e7b507",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m3-auto-force/artifacts/tester-7f4ade9-seed42-run01",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m3-auto-force/artifacts/tester-7f4ade9-seed42-run01/l1-vectors/threshold-2/raw-rpc-bundle.json",
+          "sha256": "61f5040abd2d48e1c36e20c43063ded5e4a66d55ef407c053dada124b90854b2"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m3-auto-force/artifacts/tester-7f4ade9-seed42-run01/l1-vectors/threshold-2/result.json",
+          "sha256": "305c228715f8a9dae202396885dacbce6f3fd122a8ec776ef226a1833c98be3e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m3-auto-force/artifacts/tester-7f4ade9-seed42-run01/outage/forge-out/CommitteeControlAuthority.sol/CommitteeControlAuthority.json",
+          "sha256": "8a20178a83b5a1b7ba362bad7d84c4e4a9eee57588a617c6c66ceb7b8b6e23ae"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "-c",
+          "import json,sys; from pathlib import Path; from authority import CommitteeReceiptChecker,decode_deployment; p=Path(sys.argv[1]); b=json.loads((p/'raw-rpc-bundle.json').read_bytes()); c=b['config']; c.update(committee=c['governanceMembers'],threshold=c['governanceThreshold']); replay=CommitteeReceiptChecker(b,decode_deployment(b,Path(sys.argv[2]))).run(); scenarios=json.loads((p/'result.json').read_bytes())['cases']; names=('one-of-three','duplicate-member','changed-sequence','changed-rid'); assert all(scenarios[k]['hash'] in replay['failedReceipts'] for k in names); print(json.dumps({'status':replay['status'],'rejected':names}))",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m3-auto-force/artifacts/tester-7f4ade9-seed42-run01/l1-vectors/threshold-2",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m3-auto-force/artifacts/tester-7f4ade9-seed42-run01/outage/forge-out/CommitteeControlAuthority.sol/CommitteeControlAuthority.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc",
+        "env": {
+          "PYTHONPATH": "poc/verification/m3-auto-force:poc/verification/anvil-l1"
+        }
+      },
+      "observed": {
+        "status": "PASS",
+        "rejected": [
+          "one-of-three",
+          "duplicate-member",
+          "changed-sequence",
+          "changed-rid"
+        ]
+      },
+      "replay_output_sha256": "6f072e9af104f59264cae18e6ee7900fe0923a0af7c44a1142d209aac1821149"
+    },
+    "m4-positioned-gfr": {
+      "producer_commit": "2ce2db03356db741285e397598940becbcf6ed6f",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/manifest.json",
+          "sha256": "0da3af41ddd97b926ce1fca91c932faf0f2a9364e5a838c47fa0f17a7bc96308"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/replay-vectors.stdout",
+          "sha256": "985cee7f921347897d0644c163f3af9962ab997c89d24a0dc5d788ecafe7cd44"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/replay-vectors.stderr",
+          "sha256": "3d4c0299cdf5571351d1e94b8d6a4b79b6345269c289a462aede2e493849941a"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/target/debug/deps/history-0745f5c3897578da",
+          "sha256": "0db49eb6d79fb5372c9a4c49dfb712f0fa7c7b4dada387586d01336ecab41def"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/target/debug/deps/history-0745f5c3897578da",
+          "--nocapture",
+          "--test-threads=1"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "passed": 10,
+        "seam": "生产 GFR/Manager 入口，结构 Final 与合成位置化切面"
+      },
+      "replay_output_sha256": "0e5e2127c6b72f842fe0c4106384774c8818450ba31ba02f22c9eb99a5496d87"
+    },
+    "m4-real-same-block": {
+      "producer_commit": "2ce2db03356db741285e397598940becbcf6ed6f",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/same_block",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/same_block/../manifest.json",
+          "sha256": "e95ca5b7a7243af660de4ffdf84106b176f24210ad1e6312fb81030aad2ebd33"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/same_block/raw-rpc-bundle.json",
+          "sha256": "759d4df491712f91c43e5c0d7a84e6f98095ea944af36bb203fc90d98b2f747b"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/same_block/driver-trace.json",
+          "sha256": "948a705589e845efe1c6e962bfcd491a2160d86d2804d8cf140396ae6d6c0177"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/same_block/same_block.json",
+          "sha256": "252b43b42c88b53a4d75026330508892581de214f38f8b80dc32dc70cf5f3042"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/same_block/same_block_tail.json",
+          "sha256": "264c83c547bd6d9c87387fb01db530c0b9e70bffea53ad288df0b09b4d306743"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "-c",
+          "import json,sys; from pathlib import Path; from run import check_live; print(json.dumps(check_live(Path(sys.argv[1]),'same_block'),sort_keys=True))",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/m4-resume/artifacts/tester-2ce2db0-seed42-run01/input-vectors/same_block"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc",
+        "env": {
+          "PYTHONPATH": "poc/verification/m4-resume/input-vectors"
+        }
+      },
+      "observed": {
+        "acceptance": [
+          3,
+          1,
+          0
+        ],
+        "case": "same_block",
+        "derived_heights_compared": 3,
+        "native_head_compared": "0xbb6603980259b2542bd2248bed2e9494965e48335971e4d14a4d56914e5353ae",
+        "reader_evidence": {
+          "complete_heights": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "reader_waits": 2
+        },
+        "status": "PASS"
+      },
+      "replay_output_sha256": "c53f9951e9bc22ef51645f88a886512b72e22f68aad27e6371da2b531193a05a"
+    },
+    "m2-crash": {
+      "producer_commit": "e5f77d27edde91a61f7400d1a61961e4cbe09c9c",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/11/artifacts/m2-verifier-e5f77d2-run1/pause-300/run",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/11/artifacts/m2-verifier-e5f77d2-run1/pause-300/run/raw-rpc-bundle.json",
+          "sha256": "98854d8360645b9d451e6181173fe69a73d9cb62ddbaf5842e68e72037b14f2b"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/11/artifacts/m2-verifier-e5f77d2-run1/pause-300/run/driver-trace.json",
+          "sha256": "d69af263251bf6fe1939f294efd4b4df91db6415862aaacc59214555ca788cfd"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/11/artifacts/m2-verifier-e5f77d2-run1/pause-300/run/crash-trace.json",
+          "sha256": "5730507e488f2ec86bba222acb0caab58d5f98bd1ff56adec55fa9c4baddcd71"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/batch-services/check_m2_driver_and_crash.py",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/11/artifacts/m2-verifier-e5f77d2-run1/pause-300/run"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "actual_commands": 119,
+        "signed_transactions": 8,
+        "post_send_SIGKILL": 1
+      },
+      "replay_output_sha256": "392f5716fffdc475573de5b991686538d84477d1c3701a570b35c985e7cae0e6"
+    },
+    "historical-g2": {
+      "producer_commit": "8907ad64d882673d6ef2142defdf6bff2e208a71",
+      "observed_layer": "independent_replay",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/07/artifacts/simulation/gfr-8907ad6-g1-g2-v1",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/07/artifacts/simulation/gfr-8907ad6-g1-g2-v1/G2-42-0.jsonl",
+          "sha256": "6c4ba42753752599226376eb956ccaebf8e6dbaacbd464d09909ef55f5afd371"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/07/artifacts/simulation/gfr-8907ad6-g1-g2-v1/G2-42-0.command.sh",
+          "sha256": "201c2e022ceaa4246edaed486054a5281d8d395909a0a4bb63bc6b076483d281"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "-c",
+          "import runpy,sys; from pathlib import Path; w=runpy.run_path('poc/verification/viewer-gfr/simulation/check-traces.py'); print(w['semantic_trace'](Path(sys.argv[1]).read_bytes(),'G2',42))",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/07/artifacts/simulation/gfr-8907ad6-g1-g2-v1/G2-42-0.jsonl"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "seed": 42,
+        "semantic_comparisons": 10,
+        "common_position_sha256": "de5d4bd37af71168b8439207a9a98e09e6600b6089e0400b02af6ccdc8ab1734",
+        "seam": "同位置结构 Final，原始 proof/body/ancestor"
+      }
+    },
+    "historical-native": {
+      "producer_commit": "6686a009e0eeea261026dac807742efed76b17c6",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/provenance.json",
+          "sha256": "e7fe6458a0619de6f43e629b81a302819bdb8a6705513c995e2ed689e3504c2e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/target/debug/native-engine-verifier",
+          "sha256": "f7373b6930e179772da69394c1b07607834111129de5c067b0af914154ad84f4"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/proof-before-body/frames.bin",
+          "sha256": "f27969434c370837ba0bf1fecd6fdd456def12af4036c86b537c1278f19ad089"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/native-proof-negatives/frames.bin",
+          "sha256": "8aee566bd4e72153b9d2661d11e6c484901096677badc60ca66bb3b709ba77e1"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/lease-loss/frames.bin",
+          "sha256": "945ca51951f1b20a22585efeffac4b5c5c591c040eb2173084e2cbdda7d6f080"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/two-real-alone/frames.bin",
+          "sha256": "fbbf8984f8f31055c8f0d419b9d9b05a9bed066afd860c602823823155c6e310"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/proof-before-body/scenario.json",
+          "sha256": "f3f9152720bd970317a3874b70a0007a9ce1725e893769328e8a1678f3dc21a6"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/native-proof-negatives/scenario.json",
+          "sha256": "f83c18e9406b6db32dd5db48a4b983b45583dde0359ba26a19a04cafc91fd3ad"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/lease-loss/scenario.json",
+          "sha256": "86a293ddfc41d4a6d2d7cbb1906b300f48c283d2d74874a1d6ddffbf6b41224b"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/two-real-alone/scenario.json",
+          "sha256": "5b4c8a26e2b4a5e0f1ab26d5c7eeaad7a16634b5b08377dbb7b85cb893b85e65"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "-c",
+          "import runpy,sys; from pathlib import Path; w=runpy.run_path('poc/verification/native-engine-fresh/check.py'); f=w['main']; f.__globals__['BIN']=Path(sys.argv.pop(1)); raise SystemExit(f())",
+          "/mnt/reth/jy/megaroation_poc/.build/target/debug/native-engine-verifier",
+          "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/proof-before-body",
+          "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/native-proof-negatives",
+          "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/lease-loss",
+          "/mnt/reth/jy/megaroation_poc/poc/artifacts/verification/native-engine-fresh/candidate-6686a00-seed7/two-real-alone"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "proof-before-body": {
+          "status": "PASS",
+          "logical_trace_sha256": "55c8e14bcf2108a0418788f8fc346ce7b8424285e21341e390b28cf03ddc0326"
+        },
+        "native-proof-negatives": {
+          "status": "PASS",
+          "logical_trace_sha256": "02f08d1ce11e6a3d8ddc867a84af3ab4cd5c0ac0c49c61a8848d0e3b80580e41"
+        },
+        "lease-loss": {
+          "status": "PASS",
+          "logical_trace_sha256": "e27a595e9887393ad59d63e1ca672e37b62a9e8f10ac58f1f813bc5e6437c695"
+        },
+        "two-real-alone": {
+          "status": "PASS",
+          "logical_trace_sha256": "9e72284c43c40d737b8f843130890118ccd48ba7b08a75ddd6efe3291a001c55"
+        }
+      },
+      "replay_output_sha256": "d5c0f90c7397be34f103764bd67fa523afc7b364e4e52d8fa991ce607bf1eb26"
+    },
+    "historical-terminal": {
+      "producer_commit": "aac7c16760125c2c5e1484364f7fa682fd9d07a0",
+      "observed_layer": "component",
+      "method": "archived_vector_review",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification/SHA256SUMS",
+          "sha256": "cc929000545be50e78272e4cd58c618c9e1a5692460389f5ca5d55407f4d4568"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification/t1-close.command",
+          "sha256": "20d39d3d070febf2a48fb1c1cef69f66d37215666f0f3be6c3ec863ffb2528e9"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification/t2-reclock-before-stop.command",
+          "sha256": "3a03ec6bc8134a1b1ab75a8fc18cea2072352bb5847e43c8cd550d7128ea2ba9"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification/t3-before-enter.command",
+          "sha256": "e3d7192145426286fbea7daea6e7273799a3de1f49fb617afac268ebbddcef5d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification/t6-pending-work.command",
+          "sha256": "ef6e950ecbc4d489492eaa01bcd72ce3d18106b6019afc0e2d286d1c750a4736"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "sha256sum",
+          "--check",
+          "SHA256SUMS"
+        ],
+        "cwd": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/r2a/verification"
+      },
+      "observed": {
+        "original_boundary": "受控双 cid，在同一 worker 检查错锚、迟 Enter、复钟旧 Start 和终态迟到工作"
+      }
+    },
+    "rs01-native-N4": {
+      "producer_commit": "2c93b791e5e273eac36ce797e7bbe1615b7d0d91",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/native-probe-2c93b79",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/native-probe-2c93b79/seal.sha256",
+          "sha256": "dcb2927fb777ffdd9f54d3f29262f565b4e8d7662e0638e32878f9995cdd8cf0"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/native-probe-2c93b79/runtime/frames.bin",
+          "sha256": "39f2848b762cd2b7e3d2e7341ae5e5c0b75a4ac591801070af8ddfc383ec1dc7"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/native-probe-2c93b79/runtime/trace.jsonl",
+          "sha256": "390351e11c06a1d526b7f16430d244222b69a7f1de9852ae8784ffb1909fd6c7"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/native-probe-2c93b79/runtime/l1/raw-rpc-bundle.json",
+          "sha256": "67c65285f84c974a18f4298acff82c3be13f64a6247d7afa108215b52dd37c85"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "poc/verification/resume-suite/native_probe.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs01/native-probe-2c93b79",
+          "--authority-artifact",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs06/capture-N4-002/evidence-tools/CommitteeControlAuthority.sol/CommitteeControlAuthority.json",
+          "--authority-sha256",
+          "8a20178a83b5a1b7ba362bad7d84c4e4a9eee57588a617c6c66ceb7b8b6e23ae",
+          "--final-helper",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/actual-g1-009/final-builder-01/target/debug/fs04-actual-g1-final",
+          "--final-helper-sha256",
+          "aa55dbe100af6d9d3ffc864ff6c39a1616d383cac787128b4088645835cb8e06",
+          "--report",
+          "/tmp/rs05-boundary.NkTHj0/n4-fresh.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "scope": "预设 N4 2/3、真实 cut 与原生 4/5, h21–31",
+        "committed_grant_ack_pairs": 10861
+      },
+      "replay_output_sha256": "6e7c3bb906c089f76cdb6c73349b7b7441397d9944139084b4bc689745192fe4"
+    },
+    "historical-three-ingress": {
+      "producer_commit": "50a72e8b28fbb0d860163eec4f3ea43aa2b85f7b",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-50a72e8/k3-001",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-50a72e8/k3-001/manifest.json",
+          "sha256": "2f8305fd7c9a7ff65f66675c5b61551c135b7310b6481ca323f3d72f9f670d0a"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-50a72e8/k3-001/evidence-bundle.json",
+          "sha256": "128cdf18d2570565eae915a97f5d09832fdb86a1ceed363a101f54189efcbac9"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs05/live-50a72e8/k3-001/runtime/controlled-trace.jsonl",
+          "sha256": "4e32fa14ea8781e0f2a80dc4c66dc7f723fcb63068365807e5463e03905a9c1c"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g5-staggered-ingress/evidence/replay-k3-ingress.py",
+          "sha256": "f3e48191f9c47dfff589d9cb2a5c653b6bf46897eb485ee5c729312b55286bbc"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "python",
+          "-B",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g5-staggered-ingress/evidence/replay-k3-ingress.py"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "observed": {
+        "h14_created_notarizes": 3,
+        "h14_final": false,
+        "original_scope": "旧 Force K3 ingress，未形成 h14 区域结果"
+      },
+      "replay_output_sha256": "dc27aa287ab8db8919f47d6ecb99878b50003812f54652f6a41c819860345597"
+    }
+  },
+  "matrix": [
+    {
+      "id": "T01",
+      "arms": [
+        {
+          "condition": "已提出待 finalized 的原结果保留原 θ 与正文/证明身份",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "inflight-ordering",
+            "inflight-publisher"
+          ],
+          "observed": "同一原键 12.070 秒，暂停 Publisher 时在 12.071 秒 finalized，暂停排序时在 24.750 秒 finalized。",
+          "missing": null
+        },
+        {
+          "condition": "早于截止而完整可采纳，只有证明/缺祖先或等号/更晚不扩展；区分公共键与时刻",
+          "required_layer": "independent_replay",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "historical-g2",
+            "rs01-upstream"
+          ],
+          "observed": "G2 结构 Final 分离正文和祖先，验证严格截止、同位置 WAIT 和恢复采纳；RS01 的 E2/P1 共享 key 24，分别在 24.501/24.001 秒处理。",
+          "missing": null
+        },
+        {
+          "condition": "原旧结果与真实 RESUME 同键，先执行 L1 控制并拒绝旧 cid",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "m4-positioned-gfr"
+          ],
+          "observed": "M4 定向 GFR 证实同键控件顺序和关闭效果。",
+          "missing": "本轮同一次运行的旧在途物、首完整键、真实 RESUME 同键收据与旧 cid 排除证据。"
+        }
+      ]
+    },
+    {
+      "id": "T02",
+      "arms": [
+        {
+          "condition": "D 高于且兼容 NEXT 时没有恢复理由",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "具名 RS04 观察的 compatible-next 臂无恢复理由。",
+          "missing": null
+        },
+        {
+          "condition": "D 落后、等于冻结 G、恢复后恰好越过的各自边界",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "E3b 和 P1 组件有同读者越过后的正例。",
+          "missing": "现有重验只定位到越过正例和兼容 NEXT，尚缺记录精确 D 等于 HALT、D 落后两臂的独立出站观察。"
+        },
+        {
+          "condition": "两 signer 分别扣必要原始前缀，一名不足以发送；补齐后逐人原位置重评",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "P1 有一个缺路径与另一缺前缀的独立组件观测。",
+          "missing": "同次 Hub 运行扣住两位完整前缀、其余一名的原始观察、零控制区间及补齐后的同高比较。"
+        }
+      ]
+    },
+    {
+      "id": "T03",
+      "arms": [
+        {
+          "condition": "三次实际独立 q/θ 观察，重复 tip 不多算；一次增长不足、q 增 θ 冻清空",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "E3b、watermark 的原始 port 序列及定向源码验证稳定排序和冻结清空，具名成员观察独立。",
+          "missing": null
+        },
+        {
+          "condition": "时钟/lease 失效清空；年龄 [0,1s] 含等号、1s+1µs 与负值 WAIT",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "clock-gap 与 watermark 原件含 lease 中断、新一轮起数及 1,000,000µs 等号。",
+          "missing": "新同 reader 原始可核验的负年龄与 1,000,001µs 两个持久观测；后一数值旧生产入口直接测试在封存 Rust 日志。"
+        }
+      ]
+    },
+    {
+      "id": "T04",
+      "arms": [
+        {
+          "condition": "签署门槛、重复成员、异摘要/序号、直接错门槛回滚",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "historical-committee",
+            "rs04-Anvil-pair"
+          ],
+          "observed": "历史实际 Anvil 阈值、重复成员、异 seq/rid 的失败收据；本轮两签真实早/晚收录。",
+          "missing": "旧失败交易属于 Force；本轮 RESUME 缺错误门槛及异摘要的实际回滚向量。"
+        },
+        {
+          "condition": "同轮四个不同回复、exact close 与 +1µs、只三人",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "historical-probes",
+            "rs04-vectors"
+          ],
+          "observed": "历史验证独立 Ed25519 挑战第四份正好截止与晚 1µs，RS04 原 three-probes 拒签。",
+          "missing": null
+        },
+        {
+          "condition": "无可用候选、报告 TTL 等号、无推进界、无整数解、H_guard 上界等号与非法/溢出",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "RS04 B1 bound 恢复、guard-equality、no-integer/N28/N64 replay 支持冻结求解数值。",
+          "missing": "精确报告 TTL 两侧、输入溢出/逆序和各允许上下界的原始端口输出仍待补齐。"
+        }
+      ]
+    },
+    {
+      "id": "T05",
+      "arms": [
+        {
+          "condition": "两名有效成员已签同一请求，第二人收到 Publisher 路径撤回，发送前复查失败并销记",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "withdrawal"
+          ],
+          "observed": "独立验同一 EIP-712 两签，63.525 秒具名撤回，63.531 秒复查失败。checkpoint 保留两份历史签名，原请求零准备/释放。",
+          "missing": null
+        },
+        {
+          "condition": "发送前独立水位失鲜或目标改变，各自产生销记；同臂后来用新 ID/seq",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "P1 延迟原件另证旧单签过期，随后 r2 两签。",
+          "missing": "同一已两签臂的时钟失鲜、候选变化以及实际恢复后重新签发，含完整 outbox/收据。"
+        },
+        {
+          "condition": "真实 Hub 与 Publisher 在同一运行内把撤回送至指定成员，不可用调度开关代替",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "withdrawal"
+          ],
+          "observed": "RS04 是原始端口执行，路径探针材料来自夹具。",
+          "missing": "同次 Hub 具名撤回、两个有效签名、重检、销记和无对应链上交易。"
+        }
+      ]
+    },
+    {
+      "id": "T06",
+      "arms": [
+        {
+          "condition": "释放后丢应答与重开，按原 hash/nonce/字节解释未知，不形成第二释放",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "同目录 RS04 重开前后对账原始 h70 交易，保留唯一持久槽。",
+          "missing": null
+        },
+        {
+          "condition": "已收录或最终化但 G 未应用，补原水位后按原键收敛",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "rs04-vectors",
+            "force-k3"
+          ],
+          "observed": "RS04 原始 fixture GFR 一次 apply 才释放槽；Force K3 旧具名慢读者补 b8 后同位置一致。",
+          "missing": null
+        },
+        {
+          "condition": "真实 RESUME 丢回应/水位中断、重启及一次实际链上收据和公开应用",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs04-Anvil-pair",
+            "rs04-vectors"
+          ],
+          "observed": "真实 RS04 b32/b33 对照核验同一 h68 原交易，但与 h70 重开为不同运行。",
+          "missing": "同次实际丢答、重开、原签名交易及配对 Apply。"
+        }
+      ]
+    },
+    {
+      "id": "T07",
+      "arms": [
+        {
+          "condition": "已签未送认证续用且匹配原 DA/cursor，等待 b32 的本地读者按原字节/nonce 对账",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "rs03-subprocess"
+          ],
+          "observed": "dfb967 实际 Batcher 恢复仍使用 nonce2；b32 只有一次真实 h2 接纳，双 D 未覆写。",
+          "missing": null
+        },
+        {
+          "condition": "初始 h2 前截止 b30、等号 b31、后块 b32 含真实成功收据",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "before",
+            "boundary",
+            "after"
+          ],
+          "observed": "五个具名观察对照各自 D 输入，b30/b31 执行普通 h2，b32 保留 b31 已确定的 deposit-only。",
+          "missing": null
+        },
+        {
+          "condition": "实际故障后按及时/过期分流，D/DEP 只执行一次并触发适当治理",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs01-b1",
+            "after",
+            "rs03-subprocess"
+          ],
+          "observed": "RS01 真实 B1 probe 到 b31 的 h2/回退分歧与同目录重开；普通/迟批续用在 RS03 真实交付组件。",
+          "missing": "同次运行的实际 b30/b31/b32、共同高度 G/D、相应治理、首次完整恢复窗口。"
+        }
+      ]
+    },
+    {
+      "id": "T08",
+      "arms": [
+        {
+          "condition": "及时 b7 已接纳正文缺失/不匹配，在原 CursorAdvanced 阻塞后方切面，匹配后执行原批",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "missing-cut",
+            "m4-real-same-block"
+          ],
+          "observed": "RS03 N28 五读者实际 b7/tx0/log0，缺越过 b31；A+S0 先供 DA 并拿 cut，B+S1+S2 保持原位。M4 同块另证错误开口。",
+          "missing": null
+        },
+        {
+          "condition": "同次正式零控制且分读者延迟可见，原始签署/出站观测关闭",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "missing-cut"
+          ],
+          "observed": "实际 D/DA 读者组件已证原位，治理和 BFT 不在该包。",
+          "missing": "同跑原始 signer 快照、零签发意图/实际收据及运行终点。"
+        }
+      ]
+    },
+    {
+      "id": "T09",
+      "arms": [
+        {
+          "condition": "水位/切面缺项原位原子 WAIT，补齐后两读者同位置结果相同",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "m4-positioned-gfr",
+            "force-k3"
+          ],
+          "observed": "M4 GFR/Manager 生产入口验证独立读取顺序，未发布半次 reset。旧 Force K3 具名读者补 b8 对比。",
+          "missing": null
+        },
+        {
+          "condition": "N28 B 迟到 77.200，A 首先在实际 act 应用，控制仅一笔且同位置恢复",
+          "required_layer": "end_to_end",
+          "status": "NOT_RUN",
+          "actual_evidence": [],
+          "observed": "",
+          "missing": "A/B 实际 Hub 具名送达、独立时钟和真实同交易切面及对应 77.200 秒前后完整状态。"
+        }
+      ]
+    },
+    {
+      "id": "T10",
+      "arms": [
+        {
+          "condition": "两个同块成功 RESUME 分别配对，真正中间批只进入后切面，等待 DA 时保留前切面",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "same-block",
+            "m4-real-same-block"
+          ],
+          "observed": "RS03 b9/tx0 与 tx2，tx1 正文扣留停在 (9,1,0)，释放后 h4 被采用；M4 N4 也有对应真实三交易。",
+          "missing": null
+        },
+        {
+          "condition": "混有 Force 的真实 L1 GFR 顺序，同键过期定时器最后",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "legacy-rollback",
+            "m4-positioned-gfr"
+          ],
+          "observed": "旧 Authority 真实 b4 tx0 Force + tx1/tx2 RESUME，M4 生产 GFR 结构输入复验证同键顺序。",
+          "missing": null
+        },
+        {
+          "condition": "跨交易交换实际原件、缺配对、重复幂等、块末回退不能提前进入切面",
+          "required_layer": "independent_replay",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "same-block",
+            "m4-positioned-gfr"
+          ],
+          "observed": "新离线负例把 b9 tx0 原 cut 提供给 tx2，因具体 Resume 位置错拒绝；实际前切面不受中间批影响。",
+          "missing": "再次交付相同真实 pair 的整机幂等及同块实际 Force+中间批的单臂证据仍待生产输入。"
+        }
+      ]
+    },
+    {
+      "id": "T11",
+      "arms": [
+        {
+          "condition": "target 小于或等于当前 cursor 必须整笔回滚，两个失败独立",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "legacy-rollback"
+          ],
+          "observed": "M4 b3 tx116/117 的真实 equal/lower 失败无日志，b3 cursor=3，随后原 seq 真正更新到 h8。",
+          "missing": null
+        },
+        {
+          "condition": "严格早于 act 的 Expire 或 SessionEnd 先对齐后 HALT；等号先控件后适用定时器",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "late-resume",
+            "m4-positioned-gfr"
+          ],
+          "observed": "实际旧 M5 N4 b22 act=54s，而 Expire=53s，原始 GFR 先 Resumed 后关且无 Assign；M4 向量验证等号和 SessionEnd。",
+          "missing": null
+        },
+        {
+          "condition": "本轮实际 N28 h68/b41 和 h67/b40 及各自等号/晚到时序",
+          "required_layer": "end_to_end",
+          "status": "NOT_RUN",
+          "actual_evidence": [],
+          "observed": "",
+          "missing": "同次 N28 两种真实请求、收录、按位置 cut、公开定时器/Assign。"
+        }
+      ]
+    },
+    {
+      "id": "T12",
+      "arms": [
+        {
+          "condition": "先到三人、四人才 Final，有效槽内不同 Enter",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "historical-three-ingress",
+            "historical-native",
+            "rs01-native-N4"
+          ],
+          "observed": "旧 Force K3 与旧 native 观察不足法定人数；RS01 N4 实际恢复成功 4/5 与错时 Enter。",
+          "missing": "本轮在同一个已签 R2 cid 上精确三到四人的两阶段原始帧。"
+        },
+        {
+          "condition": "首槽完全缺材料，合法后续槽和确定性 padding；错误锚/过期/旧 cid/终态迟事件",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "historical-terminal",
+            "m4-positioned-gfr",
+            "historical-g2"
+          ],
+          "observed": "M4 GFR 和历史双 cid 原始向量覆盖错材料、终态复钟/迟 Enter、历史确定性 padding。",
+          "missing": "完整漏掉 N28 首槽后，相同 cid 实际在新合法槽生产，并绑定 padding 与 Expire。"
+        }
+      ]
+    },
+    {
+      "id": "T13",
+      "arms": [
+        {
+          "condition": "早收 h70/b33，首批真实 b60 普通 h71",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "recover-before"
+          ],
+          "observed": "RS03 真实 b60 收据，两个 D h71/b34 均留普通交易，连续执行到 h81。",
+          "missing": null
+        },
+        {
+          "condition": "b61 等号先处理完整块内有效批，双 D 普通 h71",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "recover-boundary"
+          ],
+          "observed": "b61 真实收据被独立重放，两个 D 从 h70/b33 得相同普通 h71。",
+          "missing": null
+        },
+        {
+          "condition": "b62 有真实收录且批次自身窗口容许，父窗口 b61 落定 h71，迟批不能改写",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "recover-after"
+          ],
+          "observed": "先核对 b61 的 deposit-only，再核 b62 实收录后保持同一 h71 native hash。",
+          "missing": null
+        },
+        {
+          "condition": "真实恢复窗/区域 Final、首批与两条 D，定向预期的分歧时点及治理",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs03-delivery-early",
+            "rs03-delivery-late",
+            "recover-after"
+          ],
+          "observed": "RS03 另有早/晚 cut 的真实批次层交付至 h81；上述 b60/b61/b62 是构造 G 输入。",
+          "missing": "同次 15-worker G/Final 和治理，逐条件故障回执与上述真实截止臂绑定。"
+        }
+      ]
+    },
+    {
+      "id": "T14",
+      "arms": [
+        {
+          "condition": "缺 h′ 依赖时原子 WAIT；错 anchor/hash/root/切面和重复历史",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "m4-positioned-gfr",
+            "missing-cut",
+            "same-block"
+          ],
+          "observed": "M4 GFR/Manager 原子 WAIT、错切面拒绝，RS03 真实 DA 原位阻塞并恢复精确 cut。",
+          "missing": null
+        },
+        {
+          "condition": "D 已高于目标，取历史目标块状态，live D 不回退",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "historical-reopen"
+          ],
+          "observed": "旧 Stage A 实际 D 已到 h10 时按 target h8 保持原前缀，后续独立重开一致。",
+          "missing": null
+        },
+        {
+          "condition": "只有 h′+1 数据缺时 cut 仍可用，缺材料 replica 外的四名可 Final",
+          "required_layer": "end_to_end",
+          "status": "NOT_RUN",
+          "actual_evidence": [],
+          "observed": "",
+          "missing": "N28 同一个恢复 cid，单独扣 h′ 与只扣 h′+1，含四人资格和原始不同签署时点。"
+        }
+      ]
+    },
+    {
+      "id": "X01",
+      "arms": [
+        {
+          "condition": "证明早到、缺正文与缺物理祖先、节点本地缺项和全局尚未完整分别处理",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "historical-native",
+            "historical-g2",
+            "inflight-ordering"
+          ],
+          "observed": "旧 native 和 G2 原件分别证实证明/正文与缺物理祖先，参照真实 RS02 完整性位置。",
+          "missing": null
+        },
+        {
+          "condition": "过期者不新签，四人可、三人不足，早签迟达仍为合法",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "historical-native",
+            "rs01-native-N4"
+          ],
+          "observed": "旧原生 lease-loss、两个真实 worker 夹具及 N4 原生 4/5 成功。",
+          "missing": "本轮四与三对照及单独控制迟达的真实证明，具名 release/Ack 与各 voter lease。"
+        }
+      ]
+    },
+    {
+      "id": "X02",
+      "arms": [
+        {
+          "condition": "真实退出于组包前、DA 持久后认证前、认证后未发、原交易持久未发及终态持久后",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "rs03-subprocess",
+            "m2-crash"
+          ],
+          "observed": "六次 SIGKILL/reap 及不同 PID，保持原目录、身份、配置和 journal/job；历史 M2 另有 DA-before-bytes。",
+          "missing": null
+        },
+        {
+          "condition": "发后未读或已成功未记账，原交易 hash/nonce 对账并最多接纳一次",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "rs03-subprocess",
+            "m2-crash",
+            "rs01-b1"
+          ],
+          "observed": "RS03 发送在 Batcher 停机期间，b32 成功后先停在旧 b31，补 b32 后唯一接纳；M2 另证 send 后 reply 前实际 SIGKILL。",
+          "missing": null
+        },
+        {
+          "condition": "部分 DA 写入及成功收录之后、记账之前精准退出，分臂对比父截止",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs03-subprocess",
+            "after",
+            "recover-after"
+          ],
+          "observed": "有恢复后续用和实际截止边界各自的组件记录。",
+          "missing": "本轮真实部分写入且不能生成承诺、以及成功已发生后而本地记账尚未发生时独立注入退出，带原始过程区间。"
+        }
+      ]
+    },
+    {
+      "id": "X03",
+      "arms": [
+        {
+          "condition": "L1 未出块/未 finalized/已 finalized 但具名读者迟收；回滚原子性",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "legacy-rollback",
+            "force-k3"
+          ],
+          "observed": "M4 原始 driver 和真实回滚，加旧 Force K3 单读者缺 b8 后同位置追齐。",
+          "missing": null
+        },
+        {
+          "condition": "本轮真实 RESUME 释放后逐项停出块/最终化/单读者送达，保留唯一请求，D 不回退",
+          "required_layer": "end_to_end",
+          "status": "NOT_RUN",
+          "actual_evidence": [],
+          "observed": "",
+          "missing": "三个独立 N28 臂的时间/水位、实际请求和回放位置输入。"
+        }
+      ]
+    },
+    {
+      "id": "X04",
+      "arms": [
+        {
+          "condition": "单成员缺席时另两名可签、两缺席时零新控制，跨重开保持请求身份",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "rs04-vectors"
+          ],
+          "observed": "RS04 fixture 同请求两有效人和独立其他成员缺材料；重开前后原交易对账。",
+          "missing": "没有实际成员关停进程的两臂，缺完整零成功观察。"
+        },
+        {
+          "condition": "广播前换候选、签署者重启/重投及广播后丢应答",
+          "required_layer": "end_to_end",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "withdrawal",
+            "rs04-vectors"
+          ],
+          "observed": "已实际检查 RS04 两签后的路径撤回和同目录治理进程组件恢复。",
+          "missing": "真实候选更换、成员进程重开，以及同跑带回执的原请求对账。"
+        }
+      ]
+    },
+    {
+      "id": "X05",
+      "arms": [
+        {
+          "condition": "准确位置的 G/D checkpoint 重开与 genesis 独立重放一致；保留历史 cut，异 reader 拒绝",
+          "required_layer": "component",
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "m4-positioned-gfr",
+            "m4-real-same-block",
+            "historical-reopen",
+            "same-block"
+          ],
+          "observed": "M4 生产 GFR checkpoint vector 与实际 D same-block 历史。旧 Stage A 是实际新进程重开，独立源计算和恢复的 head/native/derived/cuts 一致。新增 RS03 原件离线拒绝 D_A 冒作 D_B。",
+          "missing": null
+        },
+        {
+          "condition": "本轮同运行在 cut 前、应用后、首批收录后三种重开，含 GFR 与 D 的终态及 cid",
+          "required_layer": "end_to_end",
+          "status": "NOT_RUN",
+          "actual_evidence": [],
+          "observed": "",
+          "missing": "每臂原始具名进程/重开事件、持久 checkpoint、真实 B1/RESUME cut、前后 pc/DEP/hash/cid 及 L1/DA。"
+        }
+      ]
+    },
+    {
+      "id": "X06",
+      "arms": [
+        {
+          "condition": "签后候选失参与能力仍维持原 policy，正常或过期时的实际 Final/公开状态",
+          "required_layer": "component",
+          "status": "PARTIAL",
+          "actual_evidence": [
+            "force-k4"
+          ],
+          "observed": "历史 Force K4 真实签后 R1 mask 从 15 降到 0，仍按原名单应用，未扩展 G，随后公开 HALT。",
+          "missing": "该臂原控制是 Force，参与人数变化并非本轮 RESUME R2 的 3→4。"
+        },
+        {
+          "condition": "原已发送 RESUME 后 R2 三人，再恢复第四人；合法槽或已过期开新依据两臂",
+          "required_layer": "end_to_end",
+          "status": "NOT_RUN",
+          "actual_evidence": [],
+          "observed": "",
+          "missing": "本轮同跑签名 payload、R2 实际 3→4 受控帧、原 cut、最早 Final 和另行过期之后新恢复理由。"
+        }
+      ]
+    }
+  ]
+}

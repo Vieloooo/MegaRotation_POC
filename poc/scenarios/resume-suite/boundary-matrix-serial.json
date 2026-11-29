@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "status": "PREPARED_NOT_RUN",
+  "requires": "one independently reviewed integrated revision, one heavy-task lock, original RS05 case scope",
+  "cases": [
+    "E2",
+    "E2-late-control",
+    "B1",
+    "B1-late-control",
+    "B1-recovery-b60",
+    "B1-recovery-b61",
+    "B1-recovery-b62",
+    "B1-cut-reader-delay",
+    "B1-l1-reader-delay",
+    "B1-espresso-reader-delay",
+    "DA-reader-wait",
+    "E3b"
+  ]
+}

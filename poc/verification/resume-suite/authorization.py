@@ -6,7 +6,7 @@ import struct
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from archive import decode
+from archive import decode, uint
 from native_probe import load_old_oracles
 from prefixes import hex_value, projection
 from replay import WIRE, NATIVE
@@ -124,6 +124,103 @@ def probe_round(raw, observed, keys, run, config):
     return len(counted)
 
 
+def request_slot(checkpoint, run_id, config_ref, tick, prior=None):
+    """Read the original RS04 persistent checkpoint, shared by Force and RESUME."""
+    binding, state = checkpoint["binding"], checkpoint["state"]
+    if (hex_value(binding["run_id"]), hex_value(binding["config_hash"]), state["last_tick"]) != (
+            run_id, config_ref, tick):
+        raise ValueError("governance checkpoint has another binding or commit tick")
+    slot = state["requests"]
+    terminal = {"ABANDONED", "APPLIED", "FAILED", "NOOP"}
+    pending, released, old_id, old_control = [], {}, -1, -1
+    for key, value in sorted(slot["history"].items(), key=lambda item: int(item[0])):
+        request = value["payload"]
+        stage = value["stage"] if isinstance(value["stage"], str) else next(iter(value["stage"]))
+        if (int(key) != request["request_id"] or request["request_id"] <= old_id
+                or request["control_seq"] <= old_control
+                or ("target_height" in request) == ("target_beta" in request)):
+            raise ValueError("shared control slot sequence or request identity changed")
+        old_id, old_control = request["request_id"], request["control_seq"]
+        if stage not in terminal:
+            pending.append(request["request_id"])
+        if value["released"]:
+            tx = value["prepared"]
+            if tx is None:
+                raise ValueError("released slot lacks original prepared transaction")
+            hash_ = "0x" + hex_value(tx["hash"])
+            if hash_ in released or tx["nonce"] in released.values():
+                raise ValueError("different requests reused one released transaction or nonce")
+            released[hash_] = tx["nonce"]
+        if prior is not None and key in prior:
+            original = prior[key]
+            if request != original["payload"] or (original["released"] and (
+                    not value["released"] or original["prepared"] != value["prepared"])):
+                raise ValueError("prior slot was replaced or rebound after release")
+            before, after = original.get("signatures", {}), value.get("signatures", {})
+            if any(after.get(signer) != proof for signer, proof in before.items()):
+                raise ValueError("durable historical signer proof was removed or rewritten")
+    active = slot["active"]
+    if pending != ([] if active is None else [active]) or prior is not None and not prior.keys() <= slot["history"].keys():
+        raise ValueError("Force and RESUME do not share a single persistent slot")
+    outbox = state["outbox"]
+    active_request = slot["history"].get(str(active))
+    active_released = active_request is not None and active_request["released"]
+    if bool(outbox) != active_released or outbox and released.get(
+            "0x" + hex_value(outbox["tx_hash"])) != outbox["nonce"]:
+        raise ValueError("active request/outbox identities differ")
+    return slot["history"], released
+
+
+def note_signature(results, event, request, proof, source, member=None, tick=None):
+    signer = proof["signer"]
+    if (not uint(signer) or signer >= 3 or (member is not None and str(signer) != member)
+            or len(hex_bytes(proof["bytes"])) != 65 or len(hex_bytes(proof["digest"])) != 32
+            or len(hex_bytes(proof["address"])) != 20 or not uint(request["request_id"])):
+        raise ValueError("durable signature has wrong member or signature bytes")
+    key = (request["request_id"], signer)
+    tick = event.tick if tick is None else tick
+    previous = results.control_signatures.get(key)
+    if previous is None or tick < previous["tick_us"]:
+        results.control_signatures[key] = {"request_id": key[0], "signer": signer,
+                                          "tick_us": tick, "original": source}
+
+
+def signing_history(checkpoint, history, event, observations, results):
+    """A closed shared checkpoint must retain all proofs, including abandoned requests."""
+    complete = True
+    for item in history.values():
+        signatures = item.get("signatures")
+        if not isinstance(signatures, dict):
+            complete = False
+            continue
+        for member, proof in signatures.items():
+            if hex_value(proof["digest"]) != hex_value(item["digest"]):
+                raise ValueError("persisted signature digest differs from its request")
+            note_signature(results, event, item["payload"], proof, event.raw.loc(), member=member)
+    if not complete or event.row["kind"] != "governance_frontier":
+        return
+    signers = checkpoint["state"].get("signers")
+    if not isinstance(signers, list) or len(signers) != 3:
+        return
+    for signer, state in enumerate(signers):
+        observation = state.get("observation")
+        if observation is None or observation.get("signer_id") != signer:
+            return
+        reference = observation.get("delivered_event")
+        if not isinstance(reference, dict):
+            return
+        reader = f"signer{signer}"
+        original = observations.get(reader)
+        if (original is None or original.row["seq"] >= event.row["seq"]
+                or reference.get("run_id") != event.row["run_id"]
+                or reference.get("recipient") not in (reader, f"signer-{signer}")
+                or reference.get("raw_ref") != original.row["raw_ref"]
+                or reference.get("event_id") != original.row["delivery"]["event_id"]
+                or reference.get("delivered_us") != original.tick or reference.get("delivered_us") > event.tick):
+            return
+    results.signing_frontier = event.tick
+
+
 def reader_inputs(archive, decision, signer, seq, at, evidence, publications, results, profile, keys, run):
     reader = f"signer{signer}"
     observation = decision["observation"]
@@ -239,23 +336,65 @@ def reader_inputs(archive, decision, signer, seq, at, evidence, publications, re
     if (target, lower // 2_000_000, guard) != (
             decision["intent"]["target_height"], decision["intent"]["signed_origin"], decision["solution"]["h_guard"]):
         raise ValueError("governance solve disagrees with original frontier and minimum target")
-    return reason
+    return {"reader": reader, "kind": reason[0], "height": reason[1], "tick_us": at,
+            "g_seq": g.seq, "g_source": g.source, "d_seq": d.event_seq, "d_source": d.source}
 
 
 def verify_releases(events, results, archive, publications, profile, materials):
     delivered = defaultdict(dict)
+    observations = {}
     owners = {}
     keys = None
+    prior_slot = None
     for event in events:
         if event.row["outcome"] != "COMMITTED" or event.raw is None:
             continue
         delivered[event.reader].setdefault(event.raw.sha256, event)
         kind = event.row["kind"]
-        if kind == "governance_frontier":
+        if kind == "signer_observation" and event.reader in {"signer0", "signer1", "signer2"}:
+            observations[event.reader] = event
+        if kind in {"batch_release", "batch_tx_intent"}:
+            try:
+                intent = decode(event.raw.raw)
+                load_old_oracles()
+                from independent_codec import keccak256
+
+                tx = archive.ref(intent["raw_tx_ref"])
+                tx_hash = keccak256(tx.raw).hex()
+                if tx_hash != hex_value(intent["tx_hash"]):
+                    raise ValueError("batch intent is not the original signed transaction")
+                results.batch_releases["0x" + tx_hash].append((event.tick, event.location))
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                results.add(event, "INCONCLUSIVE", "batch/original-release", "l1",
+                            "bound raw Batcher transaction", None, str(error), event.raw)
+        if kind in {"governance_signature", "governance_evidence"}:
+            try:
+                record = decode(event.raw.raw)
+                if record.get("kind") == "signature":
+                    birth = record["delivery"]["delivered_tick_us"]
+                    if not uint(birth) or birth != event.row["delivery"]["produced_tick_us"]:
+                        raise ValueError("signature lacks original committed birth tick")
+                    note_signature(results, event, record["request"], record["proof"], event.raw.loc(), tick=birth)
+            except (KeyError, TypeError, ValueError) as error:
+                results.add(event, "INCONCLUSIVE", "governance/signature-original", "governance",
+                            "committed signer proof and birth tick", None, str(error), event.raw)
+        if kind in {"control_slot_checkpoint", "governance_frontier"}:
             original = decode(event.raw.raw)
-            if (original.get("run_id") == event.row["run_id"] and original.get("through_tick_us") == event.tick
-                    and original.get("releases") == list(owners)):
-                results.release_frontier = event.tick
+            try:
+                prior_slot, persisted_releases = request_slot(original, event.row["run_id"], profile["config_ref"],
+                                                              event.tick, prior_slot)
+                signing_history(original, prior_slot, event, observations, results)
+                results.ok(event, "governance/shared-slot", "governance")
+                if kind == "governance_frontier":
+                    if set(persisted_releases) != set(owners):
+                        raise ValueError("controlled releases and durable request history do not agree")
+                    results.release_frontier = event.tick
+            except (KeyError, TypeError) as error:
+                results.add(event, "INCONCLUSIVE", "governance/shared-slot", "governance",
+                            "original RS04 persistent checkpoint format", None, str(error), event.raw)
+            except ValueError as error:
+                results.add(event, "FAIL", "governance/shared-slot", "governance",
+                            "one all-control slot and immutable original releases", None, str(error), event.raw)
         if kind not in {"governance_release", "control_release"}:
             continue
         release = decode(event.raw.raw)
@@ -265,9 +404,14 @@ def verify_releases(events, results, archive, publications, profile, materials):
             continue  # v1 lightweight observation vector, handled by rules.py.
         try:
             intent = decode(archive.ref(raw_intent).raw)
-            by_signer, raw, committee = independently_signed(archive, intent, raw_tx)
+            load_old_oracles()
+            from independent_codec import keccak256
+
+            raw = archive.ref(raw_tx)
             tx_hash = intent["signed"]["hash"]
             if (hex_value(release["tx_hash"]) != tx_hash.removeprefix("0x")
+                    or keccak256(raw.raw).hex() != hex_value(tx_hash)
+                    or raw.raw != hex_bytes(intent["signed"]["raw"])
                     or release["nonce"] != intent["signed"]["nonce"]):
                 raise ValueError("same nonce and released transaction bytes differ")
             if tx_hash in owners:
@@ -275,6 +419,10 @@ def verify_releases(events, results, archive, publications, profile, materials):
                     raise ValueError("reconcile replaced original transaction")
                 continue
             owners[tx_hash] = raw.sha256
+            results.control_releases[tx_hash] = {"tick_us": event.tick, "original": event.raw.loc()}
+            if "target_beta" in intent["request"]:
+                raise FileNotFoundError("Force release requires its separately replayed Force eligibility witness")
+            by_signer, _, committee = independently_signed(archive, intent, raw_tx)
             verified = next(((d, r) for d in results.d_frontiers.values() for r in d.resumes
                              if r.tx_hash == tx_hash), None)
             if verified is None or tx_hash not in results.l1_send_ticks:
@@ -307,7 +455,8 @@ def verify_releases(events, results, archive, publications, profile, materials):
             eligible = intent["eligible_at"]
             if not 0 <= event.tick - eligible <= 120_000:
                 raise ValueError("broadcast exceeded 120 ms from both signer eligibility")
-            results.releases[tx_hash] = dict(tick_us=event.tick, reason=reasons[-1][0],
+            results.releases[tx_hash] = dict(tick_us=event.tick, seq=event.row["seq"], reason=reasons[-1]["kind"],
+                                            reason_witnesses=reasons,
                                             original=event.raw.loc(), target=receipt.target)
             results.ok(event, "governance/eligible-release", "governance")
         except FileNotFoundError as error:

@@ -397,6 +397,7 @@ def replay_d(events, results, archive, profile, materials, manifest):
         verified_receipts = authenticate(canonical, authority.path)
         results.l1_send_ticks = audited["submit_us"]
         results.l1_finalized = audited["finalized_us"]
+        results.l1_mined = audited["mine_us"]
         results.l1_read = audited["read_us"]
     for event in isolated:
         reader, kind = event.reader, event.row["kind"]
