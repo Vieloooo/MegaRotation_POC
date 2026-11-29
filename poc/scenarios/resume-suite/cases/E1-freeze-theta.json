@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "case_id": "E1-freeze-theta",
+  "run_id": "a9c634cf3234d4b615669c791d57a4fe8a3d651ee9417bb21f00c98bce66ba55",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-upstream.json",
+    "sha256": "d9366b2603093fd0b8737abcb64dae125e5ad13e3b14acbd17aab4301ca85da9"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 11250000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "freeze_theta"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13000000
+      },
+      "operations": [
+        {
+          "op": "espresso",
+          "mode": "running"
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 16000000
+  }
+}

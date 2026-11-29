@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "case_id": "B1-cut-reader-delay",
+  "run_id": "9588a87e3ec73a08a9276b523621dfacd03af55a80ec842cf0cc0531e7e50906",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-batches.json",
+    "sha256": "ecc6a23f72923aa3e53f1ddb239b2743795134cce67de1e9374cb847429f3b0b"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13520000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "batcher",
+          "running": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 63600000
+      },
+      "operations": [
+        {
+          "op": "service",
+          "role": "batcher",
+          "running": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 67000000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "gfr_b",
+          "stream": "cut",
+          "object_key": "resume/b33/tx1/log1",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 77200000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "gfr_b",
+          "stream": "cut",
+          "object_key": "resume/b33/tx1/log1",
+          "withheld": false
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 160000000
+  }
+}

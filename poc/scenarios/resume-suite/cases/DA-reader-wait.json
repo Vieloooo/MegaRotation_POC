@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "case_id": "DA-reader-wait",
+  "run_id": "a2dd4dc1cfea33098512ffc4fe9defb4353e8d24680d7bf6e615aa03402a06b5",
+  "schedule_id": "explicit-v1",
+  "profile": {
+    "path": "profiles/n28-upstream.json",
+    "sha256": "d9366b2603093fd0b8737abcb64dae125e5ad13e3b14acbd17aab4301ca85da9"
+  },
+  "seeds": {
+    "scheduler": 42,
+    "workload": 42,
+    "fault": 20261130
+  },
+  "fault_batches": [
+    {
+      "id": 1,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13900000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "d_a",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13900000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "d_b",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13900000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer0",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13900000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer1",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 13900000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer2",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 64000000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "d_a",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 64000000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "d_b",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 64000000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer0",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 64000000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer1",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "trigger": {
+        "kind": "tick",
+        "tick_us": 64000000
+      },
+      "operations": [
+        {
+          "op": "withhold",
+          "reader": "signer2",
+          "stream": "da",
+          "object_key": "batch/b7/h2",
+          "withheld": false
+        }
+      ]
+    }
+  ],
+  "end": {
+    "freeze": {
+      "kind": "none"
+    },
+    "stop": "at_hard_end",
+    "hard_end_us": 160000000
+  }
+}

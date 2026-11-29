@@ -1,0 +1,344 @@
+{
+  "version": 1,
+  "genesis": {
+    "path": "materials/genesis.bin",
+    "sha256": "be5327cff04fb42ddda75d5cba0994cc8669dbac1b5474675db3f39467fad925"
+  },
+  "budgets_us": {
+    "n28_first_slot_to_g": 2000000,
+    "n28_g_to_inbox": 6000000,
+    "n64_g_to_inbox": 40000000,
+    "enter_stagger": 3000,
+    "resume_prepare": 12000000,
+    "resume_activation_offset": 10000000,
+    "resume_margin": 1000000,
+    "signing": 10000,
+    "broadcast": 10000
+  },
+  "cases": {
+    "E1": {
+      "scenario": "cases/E1.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "h1 已进 G。及时补齐 h2，追至 16 秒，普通 h2 只执行一次，零控制。"
+    },
+    "E1-freeze-theta": {
+      "scenario": "cases/E1-freeze-theta.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "q 的空心跳不得提前公开 h2。"
+    },
+    "E2": {
+      "scenario": "cases/E2.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "h1 已公开且无可在过期前补齐的 h2。须先见 HALT 和 D 越过再控制，参考 b32/h68，双 D 验至 h′+11。"
+    },
+    "E2-freeze-theta": {
+      "scenario": "cases/E2-freeze-theta.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "空心跳仅推进 q，真实 GFR 及治理结果同 E2。"
+    },
+    "E3a": {
+      "scenario": "cases/E3a.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "三次上线分别完整交付 h2/h3/h4，独立双 D 核对，零控制。"
+    },
+    "E3b": {
+      "scenario": "cases/E3b.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "确认短窗口只输出一条空 PELG，完整旧 h2 未公开"
+      ],
+      "check": "每个短窗口只 finalized 一条空心跳。持续恢复前三次新鲜观察须齐备，参考 b35/h74，验证 h′+11。"
+    },
+    "E3b-reconcile": {
+      "scenario": "cases/E3b-reconcile.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "将第二次停机与原请求实际释放关联"
+      ],
+      "check": "第二次中断必须晚于实测原请求释放。缺 act 水位时在原位等，再只应用原交易一次。"
+    },
+    "P1": {
+      "scenario": "cases/P1.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "Queued 必须持久且未 Submitted。Espresso 心跳继续，约 24.001 秒 HALT，后验恢复发布路径及双 D。"
+    },
+    "P1-path-late": {
+      "scenario": "cases/P1-path-late.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "D 越过时仅一人读到修复后的目标区发布路径，直到 65.610 秒零广播。路径实收后重新求解，旧签不并入新摘要。"
+    },
+    "B1": {
+      "scenario": "cases/B1.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "h1 已收录、h2 已公开但尚未组包。查同目录重开、晚批和真实同高分歧，参考 b33/h70，双 D 验至 h′+11。"
+    },
+    "B1-batcher-b30": {
+      "scenario": "cases/B1-batcher-b30.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "验证 h2 所在批次及实际 b30 收录端点"
+      ],
+      "check": "核对第一份有效 h2 批次实收录 b30。b30/31 普通 h2 且零控制，b32 观察已确定 D[h2] 与真实分歧。"
+    },
+    "B1-batcher-b31": {
+      "scenario": "cases/B1-batcher-b31.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "验证 h2 所在批次及实际 b31 收录端点"
+      ],
+      "check": "核对第一份有效 h2 批次实收录 b31。b30/31 普通 h2 且零控制，b32 观察已确定 D[h2] 与真实分歧。"
+    },
+    "B1-certifier-b30": {
+      "scenario": "cases/B1-certifier-b30.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "验证 h2 所在批次及实际 b30 收录端点"
+      ],
+      "check": "核对第一份有效 h2 批次实收录 b30。b30/31 普通 h2 且零控制，b32 观察已确定 D[h2] 与真实分歧。"
+    },
+    "B1-certifier-b31": {
+      "scenario": "cases/B1-certifier-b31.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "验证 h2 所在批次及实际 b31 收录端点"
+      ],
+      "check": "核对第一份有效 h2 批次实收录 b31。b30/31 普通 h2 且零控制，b32 观察已确定 D[h2] 与真实分歧。"
+    },
+    "B1-certifier-b32": {
+      "scenario": "cases/B1-certifier-b32.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "验证 h2 所在批次及实际 b32 收录端点"
+      ],
+      "check": "核对第一份有效 h2 批次实收录 b32。b30/31 普通 h2 且零控制，b32 观察已确定 D[h2] 与真实分歧。"
+    },
+    "E2-E-first": {
+      "scenario": "cases/E2-E-first.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "上游先恢复。已证 HALT+D 越过但仍缺交付能力；待各成员实收就绪以后才签。"
+    },
+    "E2-B-first": {
+      "scenario": "cases/E2-B-first.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "下游先恢复。G 等真实公开水位宣布 HALT，随后观察三次连续推进。"
+    },
+    "E2-late-control": {
+      "scenario": "cases/E2-late-control.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "原请求释放后仅扣 governance 原交易，从 b32 改为 b33；参考释放后 63541000 µs"
+      ],
+      "check": "配对控制从 b32 推迟到 b33。两臂绑定同一已签请求，切面和 origin 按实际收录重算。"
+    },
+    "B1-late-control": {
+      "scenario": "cases/B1-late-control.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "原请求释放后仅扣 governance 原交易，从 b33 改为 b34；参考释放后 65541000 µs"
+      ],
+      "check": "配对控制从 b33 推迟到 b34。两臂绑定同一已签请求，切面和 origin 按实际收录重算。"
+    },
+    "B1-recovery-b60": {
+      "scenario": "cases/B1-recovery-b60.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "按实际新 cid 和首批对象单独控制 b60 收录，维持 L1 出块"
+      ],
+      "check": "首个恢复普通块 h71 已入 G，只延迟指定恢复首批至 b60；按 b61 等号及晚一块规则检查 D。"
+    },
+    "B1-recovery-b61": {
+      "scenario": "cases/B1-recovery-b61.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "按实际新 cid 和首批对象单独控制 b61 收录，维持 L1 出块"
+      ],
+      "check": "首个恢复普通块 h71 已入 G，只延迟指定恢复首批至 b61；按 b61 等号及晚一块规则检查 D。"
+    },
+    "B1-recovery-b62": {
+      "scenario": "cases/B1-recovery-b62.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "按实际新 cid 和首批对象单独控制 b62 收录，维持 L1 出块"
+      ],
+      "check": "首个恢复普通块 h71 已入 G，只延迟指定恢复首批至 b62；按 b61 等号及晚一块规则检查 D。"
+    },
+    "B1-cut-reader-delay": {
+      "scenario": "cases/B1-cut-reader-delay.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "匹配 b33 实际交易内配对位置，报告引用未命中"
+      ],
+      "check": "A 先应用，B 在同一个公开位置 WAIT，补真实 cut 后原位原子重放。"
+    },
+    "B1-l1-reader-delay": {
+      "scenario": "cases/B1-l1-reader-delay.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "B 缺 finalized L1 前缀；补齐后才承担同一职责。"
+    },
+    "B1-espresso-reader-delay": {
+      "scenario": "cases/B1-espresso-reader-delay.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "通过实际 θ 定位首个覆盖 act 的 PELG，再按具名读者扣留"
+      ],
+      "check": "B 缺持续公开水位，不能越过原 act 键。"
+    },
+    "DA-reader-wait": {
+      "scenario": "cases/DA-reader-wait.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "按真实 b7/h2 收据解析 DA commitment"
+      ],
+      "check": "已接纳 h2 的 DA 过 b31 仍缺。读者原位 WAIT，匹配承诺的 DA 补齐后正常执行，零控制。"
+    },
+    "E2-one-signer": {
+      "scenario": "cases/E2-one-signer.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "暂停两位治理读者的实际步骤，复查只有一票时零广播。"
+    },
+    "E2-one-offline": {
+      "scenario": "cases/E2-one-offline.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "另两位有独立合格依据时只发一笔。"
+    },
+    "lost-governance-reply": {
+      "scenario": "cases/lost-governance-reply.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "下一次真实已释放广播丢回复，对账同一原交易、nonce 和回执，不重复应用。"
+    },
+    "lost-batch-reply": {
+      "scenario": "cases/lost-batch-reply.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "下一次真实已释放广播丢回复，对账同一原交易、nonce 和回执，不重复应用。"
+    },
+    "E2-l1_mining-wait": {
+      "scenario": "cases/E2-l1_mining-wait.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "核对实际命中释放后或收录后边界，保留在途请求，不借墙钟应用切面。"
+    },
+    "E2-l1_finality-wait": {
+      "scenario": "cases/E2-l1_finality-wait.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "核对实际命中释放后或收录后边界，保留在途请求，不借墙钟应用切面。"
+    },
+    "E2-fourth-enter": {
+      "scenario": "cases/E2-fourth-enter.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "核对停人确实晚于原请求释放、早于新区参与"
+      ],
+      "check": "仅三人时没有 Final；第 4 人在有效槽内或公开 HALT 后加入，各自核对合法续接。"
+    },
+    "E2-quorum-after-expire": {
+      "scenario": "cases/E2-quorum-after-expire.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "核对停人确实晚于原请求释放、早于新区参与"
+      ],
+      "check": "仅三人时没有 Final；第 4 人在有效槽内或公开 HALT 后加入，各自核对合法续接。"
+    },
+    "E2-first-slot-miss": {
+      "scenario": "cases/E2-first-slot-miss.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "匹配实际 RESUME 锚，验证首槽确实错过"
+      ],
+      "check": "恢复锚材料晚至首槽整槽错过。核对旧身份终态、本地有效槽和原生 padding。"
+    },
+    "resume-long-v2": {
+      "scenario": "cases/resume-long-v2.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [],
+      "check": "六轮真实 seed 日程；1800 秒冻结 p*，1860 秒检查双 D 与命中覆盖。"
+    }
+  }
+}
