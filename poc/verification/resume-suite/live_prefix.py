@@ -7,7 +7,8 @@ import json
 import os
 from pathlib import Path
 
-from archive import Archive, Original, decode, digest, scenario_files
+from archive import Archive, Original, decode, digest, l1_position, scenario_files
+from authorization import independently_signed, request_slot
 from check import evidence_events
 from live_evidence import L1_KINDS, l1_delivery, original_observation
 from native_probe import load_old_oracles
@@ -98,6 +99,142 @@ def public_h1(archive, snapshot, rows, public, result, proof, materials):
     return None
 
 
+def recovery_path(archive, snapshot, rows, public, results, bundle, profile, materials, helper):
+    """Verify observed cut/activation and the first recovered ordinary G block."""
+    from check_cut import check_positioned_cut
+    from derive_oracle import genesis_from_bytes
+    from independent_reference import execute
+
+    last_tick = rows[-1].tick
+    trace = archive.read("runtime/trace.jsonl").raw
+    original = [(decode(line), line) for line in trace[:trace.rfind(b"\n")+1].splitlines()]
+    original = [(r,line) for r,line in original if r["tick_us"] <= last_tick]
+    cfg = WIRE.decode_config(materials["public_config"].raw, materials["public_config"].relative)
+    genesis = genesis_from_bytes(archive.read("runtime/genesis.bin").raw, WIRE)
+    driver = decode(archive.read("runtime/l1/bootstrap.json").raw)["config"]
+    output = {"cuts": {}, "authoritative_activate": None, "named_activations": {},
+              "first_recovered": None, "enter_observations": None}
+    for r, _ in original:
+        if r["kind"] != "ResumeHistoricalCut" or r["detail"]["reader"] not in {"d_a","d_b"}:
+            continue
+        d = r["detail"]
+        pos = l1_position(d["position"])
+        stored = results.d_cuts.get((d["reader"],pos))
+        if stored is None:
+            continue
+        seq, anchor, resume = stored
+        raw = archive.ref(d["raw_ref"])
+        captured = next(o for o in results.d_history[d["reader"]] if o.event_seq == seq)
+        prefix = [captured.by_height[h] for h in sorted(captured.by_height)]
+        checked = check_positioned_cut(raw.raw, decode(raw.raw), resume, prefix,
+                                       genesis, cfg, bundle, driver, profile["sequence_window_blocks"])
+        output["cuts"][d["reader"]] = {"original_trace_seq":r["seq"],"ref":ref(raw),
+                                       "tick_us":r["tick_us"],"position":pos,"target":resume.target,
+                                       "act_us":resume.act_us,"origin":anchor["metadata"][2],
+                                       "native_hash":anchor["native_hash"],"cut_digest":checked["cut_digest"]}
+    apply = next((e for e in rows if e.reader == "gfr_a" and e.row["kind"] == "g_replace"),None)
+    if apply is None or "d_a" not in output["cuts"]:
+        return output
+    raw = decode(apply.raw.raw)
+    cut = output["cuts"]["d_a"]
+    expected = (cut["act_us"],"resume",tuple(cut["position"]))
+    if apply.position != expected or len(raw["effects"]) == 0:
+        raise ValueError("authoritative Resume position differs from true cut")
+    source = next((b for e in rows if e.raw and e.row["seq"] < apply.row["seq"] and e.reader == "gfr_a"
+                   and (b := public.get(e.raw.sha256)) and b["key_us"] >= cut["act_us"]),None)
+    if source is None:
+        raise ValueError("authoritative Resume has no original delivered act watermark")
+    records = {k:v for e in raw["events"] for k,v in e["body"].items()}
+    assigned = records["SessionAssigned"]["descriptor"]
+    actual_anchor = records["Resumed"]["anchor"]["block"]
+    seq, anchor, resume = results.d_cuts["d_a",tuple(cut["position"])]
+    reset = next(e for e in raw["effects"] if e["kind"] == "reset")
+    if (actual_anchor["height"],actual_anchor["origin"],bytes(actual_anchor["block_id"]).hex(),
+            bytes(reset["cut_digest"]).hex(),assigned["plan"]["region"]) != (
+            resume.target,anchor["metadata"][2],anchor["derived_anchor_id"],cut["cut_digest"],2):
+        raise ValueError("published activation anchor/cut/R2 differs from independently derived cut")
+    cid = bytes(assigned["cid"]).hex()
+    output["authoritative_activate"] = {"seq":apply.row["seq"],"tick_us":apply.tick,
+                                       "position":apply.position,"watermark_q":source["q"],"cid":cid}
+    output["named_activations"]["gfr_a"] = output["authoritative_activate"]
+    other = next((e for e in rows if e.reader == "gfr_b" and e.row["kind"] == "g_replace"),None)
+    if other and "d_b" in output["cuts"]:
+        raw_other = decode(other.raw.raw)
+        reset_b = next(e for e in raw_other["effects"] if e["kind"] == "reset")
+        source_b = next((b for e in rows if e.raw and e.row["seq"] < other.row["seq"] and e.reader == "gfr_b"
+                         and (b := public.get(e.raw.sha256)) and b["key_us"] >= cut["act_us"]),None)
+        branches = [bytes(e["body"]["SessionAssigned"]["descriptor"]["cid"]).hex()
+                    for e in raw_other["events"] if "SessionAssigned" in e["body"]]
+        if (other.position != expected or source_b is None or branches != [cid]
+                or bytes(reset_b["cut_digest"]).hex() != output["cuts"]["d_b"]["cut_digest"]):
+            raise ValueError("independent GFR B activation differs at same true cut/cid")
+        output["named_activations"]["gfr_b"] = {"seq":other.row["seq"],"tick_us":other.tick,
+                                              "position":other.position,"watermark_q":source_b["q"],"cid":cid}
+    enters = [(record,line) for record,line in original if record["kind"] == "Enter"
+              and bytes(record["detail"]["cid"]).hex() == cid and record["tick_us"] >= apply.tick]
+    if enters:
+        excerpt = b"".join(line+b"\n" for _,line in enters)
+        (snapshot/"recovered-enter.jsonl").write_bytes(excerpt)
+        observations = [{"pid":r["pid"],"trace_seq":r["seq"],"hub_tick_us":r["tick_us"],
+                         "local_us":r["detail"]["local_time_us"]} for r,_ in enters]
+        distinct = {o["hub_tick_us"] for o in observations}
+        fourth = sorted({o["pid"]:o["hub_tick_us"] for o in observations}.values())
+        output["enter_observations"] = {"rows":observations,"trace_excerpt_sha256":digest(excerpt),
+            "distinct_hub_ticks":len(distinct),"specified_stagger_observed":len(set(fourth[:4]))==4,
+            "fourth_enter_within_500ms":len(fourth)>=4 and fourth[3] <= cut["act_us"]+500_000}
+    target = None
+    for e in rows:
+        if e.row["kind"] == "regional_result" and e.row["seq"] > apply.row["seq"]:
+            desc, raw_body, cert, chain = h3rs(e.raw.raw, e.raw.relative)
+            block = WIRE.decode_physical(raw_body, e.raw.relative)
+            if block["height"] == resume.target+1 and desc[-32:].hex() == cid:
+                target = e
+                break
+    if target is None or helper is None:
+        return output
+    packages = decode(archive.read("runtime/final-inputs.json").raw)
+    proof = final_child(*helper, {"registry":materials["registry"],"config":materials["public_config"],
+                                  "result":target.raw,"package_registry":archive.ref(packages["package_registry"]),
+                                  "package_config":archive.ref(packages["package_config"])})
+    if not proof["crypto_valid"] or proof["context"]["cid"] != cid or block["parent"] != anchor["derived_anchor_id"]:
+        raise ValueError("first recovered H3RS/Final does not match the actual new cid and parent")
+    dep = WIRE.decode_dep(materials["dep"].raw,materials["dep"].relative)
+    h = block["height"]
+    state = execute(anchor["metadata"],anchor["accounts"],anchor["native_hash"],
+                    [h,block["timestamp_us"],block["origin"]],[(item["to"],item["amount"]) for item in dep[h]],
+                    [tuple(tx[k] for k in ("from","to","nonce","amount")) for tx in block["transactions"]])
+    if not state["kept"] or state["pre_state_root"] != block["pre_state_root"]:
+        raise ValueError("first recovered original does not independently execute ordinary transaction")
+    output["first_recovered"] = {"regional_seq":target.row["seq"],"height":h,"source":ref(target.raw),
+                                 "signers":proof["context"]["signer_pids"],"tick_us":target.tick,
+                                 "origin":block["origin"],"native_hash":state["native_hash"]}
+    pubs = [e for e in rows if e.reader == "gfr_a" and e.raw and e.raw.sha256 in public]
+    for e in rows:
+        if e.reader != "gfr_a" or e.row["kind"] != "g_append" or e.row["seq"] <= target.row["seq"]:
+            continue
+        out = decode(e.outcome.raw)
+        if bytes(out["physical_hash"]).hex() != block["physical"]:
+            continue
+        q = out["first_complete_q"]
+        obj = next(public[a.raw.sha256] for a in pubs if a.row["seq"] < e.row["seq"] and public[a.raw.sha256]["q"] == q)
+        indexed = {(tag,*values[:-1]) for tag,*values in obj["objects"]}
+        if (("body",block["physical"],digest(raw_body)) not in indexed or
+                ("proof",block["physical"],digest(desc),digest(cert)) not in indexed):
+            raise ValueError("authoritative recovered append lacks exact original proof and body")
+        published = next(((v,line) for v,line in original if v["kind"] == "GAccepted"
+                          and v["detail"]["height"] == h and bytes(v["detail"]["physical_id"]).hex() == block["physical"]),None)
+        if published:
+            observed, line = published
+            if (bytes(observed["detail"]["native_hash"]).hex(),bytes(observed["detail"]["state_root"]).hex()) != (
+                    state["native_hash"],state["post_state_root"]):
+                raise ValueError("actual authoritative first G block differs from independent post-state")
+            (snapshot/"first-recovered-gaccepted.jsonl").write_bytes(line+b"\n")
+        output["first_recovered"].update(g_seq=e.row["seq"],g_tick_us=e.tick,q=q,
+                                        g_state_verified=published is not None)
+        break
+    return output
+
+
 class ProjectionArchive(Archive):
     def __init__(self, root, originals):
         super().__init__(root)
@@ -116,6 +253,9 @@ def scan(archive, events, scenario, profile, materials, snapshot, helper):
     rows = evidence_events(archive, events, scenario["run_id"], results)
     public = public_inputs(rows, results)
     observed, g_missing, roles, native = set(), {}, set(), {}
+    releases = {}
+    release_rows = Counter()
+    release_points = {}
     stage, through, paired, d_count = {}, 0, 0, 0
     for e in rows:
         if e.raw is None:
@@ -157,6 +297,26 @@ def scan(archive, events, scenario, profile, materials, snapshot, helper):
                     paired += 1
             elif kind == "d_snapshot":
                 d_count += 1
+            elif kind == "control_release":
+                sent = decode(e.raw.raw)
+                identity = "0x" + bytes(sent["tx_hash"]).hex()
+                key = (identity, sent["nonce"], sent["raw_tx_ref"]["sha256"], sent["request_or_job_ref"]["sha256"])
+                release_rows[key] += 1
+                if identity in releases:
+                    old = releases[identity]
+                    if key != old["identity"]:
+                        raise ValueError("same hash reconciliation changed original bytes, nonce or request")
+                    continue
+                intent = decode(archive.ref(sent["request_or_job_ref"]).raw)
+                signers, tx, _ = independently_signed(archive, intent, sent["raw_tx_ref"])
+                signed = intent["signed"]
+                if bytes(sent["tx_hash"]).hex() != signed["hash"].removeprefix("0x") or sent["nonce"] != signed["nonce"]:
+                    raise ValueError("actual Hub release and independently checked original packet differ")
+                releases.setdefault(signed["hash"], {
+                    "seq":e.row["seq"],"tick_us":e.tick,"signers":sorted(signers),
+                    "released_original_sha256":tx.sha256,"nonce":signed["nonce"],"request":intent["request"],"identity":key,
+                })
+                release_points[identity] = e
         except (OSError, KeyError, ValueError, TypeError, AssertionError) as error:
             results.add(e, "INCONCLUSIVE" if isinstance(error,OSError) else "FAIL",
                         "prefix/source", "schedule", "original named evidence binding", None, str(error), e.raw)
@@ -174,8 +334,45 @@ def scan(archive, events, scenario, profile, materials, snapshot, helper):
                 ("committee_artifact","rs05-authority.json"),("genesis","runtime/genesis.bin"),
                 ("l1_bundle","rs05-l1-bundle.json"),("driver_trace","rs05-l1-driver-trace.json"))}
             replay_d(rows,results,reader,profile,materials,{"derivation_inputs":derivation})
+            if releases:
+                from independent_codec import keccak256
+
+                submits = defaultdict(list)
+                for step in trace:
+                    cmd = step.get("command",{})
+                    if cmd.get("op") != "submit":
+                        continue
+                    raw = bytes.fromhex(cmd["raw"].removeprefix("0x"))
+                    tx = "0x" + keccak256(raw).hex()
+                    if tx in releases:
+                        submits[tx].append({"command_id":cmd["id"],"driver_tick_us":step["reply"]["reference_us"],
+                                            "raw_sha256":digest(raw),"status":step["reply"]["status"],
+                                            "eth_send_raw_calls":sum(r["request"]["method"]=="eth_sendRawTransaction"
+                                                                    for r in step["rpc"])})
+                if len(submits) > 1:
+                    duplicate = sorted((release_points[tx] for tx in submits), key=lambda e:e.row["seq"])[1]
+                    results.add(duplicate,"FAIL","prefix/distinct-governance-broadcast","governance",
+                                "one original E2 control broadcast",1,list(submits),duplicate.raw)
+                if through:
+                    for tx, info in releases.items():
+                        info["driver_submits"] = submits[tx]
+                        info["effective_receipts"] = {
+                            role:[{"position":list(r.position),"act_us":r.act_us,"target":r.target}
+                                  for r in state.resumes if r.tx_hash == tx]
+                            for role,state in results.d_frontiers.items()
+                        }
+                checkpoint = snapshot/"governance-checkpoint-sample.json"
+                if checkpoint.exists():
+                    cp_raw = checkpoint.read_bytes()
+                    state = decode(cp_raw)
+                    tick = state["state"]["last_tick"]
+                    _, original = request_slot(state,scenario["run_id"],profile["config_ref"],tick)
+                    stage["governance_durable_sample"] = {"tick_us":tick,"sha256":digest(cp_raw),"released":original,
+                        "scope":"within prefix" if rows and tick <= rows[-1].tick else "later than event prefix"}
             stage["l1"] = {"driver_commands_through":through,"blocks":len(bundle["blocks"]),
                            "receipts":len(bundle["receipts"]),"named_readers":sorted(roles)}
+            if releases:
+                stage["recovery"] = recovery_path(archive,snapshot,rows,public,results,bundle,profile,materials,helper)
         except (OSError, KeyError, ValueError, TypeError, AssertionError) as error:
             stage["d_replay_limitation"] = str(error)
     if helper:
@@ -195,6 +392,8 @@ def scan(archive, events, scenario, profile, materials, snapshot, helper):
             "events":dict(Counter(e.row["kind"] for e in rows)),"PELGs":len(public),
             "named_observations":len(observed),"paired_native_wire":paired,
             "grants_without_complete_ack_line":len(native),"G_state_reference_missing":g_missing,
+            "original_releases_checked": releases,
+            "release_accounting_rows": [{"identity":key,"rows":count} for key,count in release_rows.items()],
             "D_snapshots_observed":d_count,"D_replayed_views":len([v for r in results.d_history.values() for v in r]),
             "D_frontiers":{k:{"block":v.block,"seq":v.event_seq,"height":max(v.by_height,default=0)}
                            for k,v in results.d_frontiers.items()},
@@ -212,6 +411,10 @@ def main():
     if args.snapshot_parent.resolve().is_relative_to(source):
         parser.error("snapshot would write into producer archive")
     original = source/"runtime/events.jsonl"
+    try:
+        checkpoint = (source/"rs04-governance/checkpoint.json").read_bytes()
+    except FileNotFoundError:
+        checkpoint = None
     with original.open("rb") as stream:
         data = stream.read(os.fstat(stream.fileno()).st_size)
     end = data.rfind(b"\n")+1
@@ -223,6 +426,8 @@ def main():
     snapshot.mkdir(parents=True,exist_ok=False)
     event_file = snapshot/"events.jsonl"
     event_file.write_bytes(prefix)
+    if checkpoint is not None:
+        (snapshot/"governance-checkpoint-sample.json").write_bytes(checkpoint)
     note = {"source":str(original),"snapshot_utc":datetime.now(timezone.utc).isoformat(),
             "complete_rows":prefix.count(b"\n"),"complete_prefix_bytes":end,"last":last,
             "incomplete_tail_bytes_excluded":len(data)-end,"sha256":digest(prefix)}
