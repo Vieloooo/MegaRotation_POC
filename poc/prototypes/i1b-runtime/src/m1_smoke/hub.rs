@@ -490,6 +490,8 @@ enum Event {
     ResumeFault(ResumeFaultBatch, Option<super::resume_suite::api::FileRef>),
     ResumeFaultEffects(Vec<DownstreamOutput>, bool),
     ResumeReleaseSigner(ResumeReader),
+    ResumeDirectedOrdering(boundary::OrderingChange),
+    ResumeDirectedReconcile,
     ResumeOrder(FinalizedBlock, ResumeFileRef),
     ResumeMine(u64),
     ResumeFinalize(u64),
@@ -790,6 +792,8 @@ struct LiveBoundary {
     recorded_reader_hold: bool,
     material_phase: Option<boundary::MaterialPhase>,
     gate_da: bool,
+    reconcile_ordering: bool,
+    reconcile_intent: Option<super::resume_suite::api::TxIntent>,
 }
 
 struct T14Delivery {
@@ -888,7 +892,8 @@ impl LiveBoundary {
         };
         Ok(Some(Self { selector, receipt_stream, controls: BTreeMap::new(), held_tx: None, batch_sources,
             gfr_b_stream, finalized_l1: BTreeMap::new(), held_reader_inputs: BTreeMap::new(),
-            recorded_reader_hold: false, material_phase, gate_da:input.scenario.case_id == "DA-reader-wait" }))
+            recorded_reader_hold: false, material_phase, gate_da:input.scenario.case_id == "DA-reader-wait",
+            reconcile_ordering:input.scenario.case_id == "E3b-reconcile", reconcile_intent:None }))
     }
 
     fn write_receipts(&mut self, receipts: &[boundary::Receipt]) -> M1Result<()> {
@@ -4056,18 +4061,22 @@ impl Hub<'_> {
         }
         check(live.active_control.is_none(), "second active governance transaction")?;
         if live.boundary.is_some() {
-            let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
-            let evidence: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(
-                root, &intent.request_or_job_ref)?)?;
-            let request: gov::resume::ControlRequest = serde_json::from_value(evidence["request"].clone())?;
-            let class = match request.intent {
-                gov::resume::ControlIntent::Resume(request) =>
-                    boundary::TxClass::VerifiedResume { target_height: request.target_height },
-                gov::resume::ControlIntent::Force(_) => boundary::TxClass::Other,
-            };
+            let class = self.resume_control_class(&intent)?;
             return self.resume_boundary_offer_tx(intent, class);
         }
         self.resume_broadcast_governance(intent)
+    }
+
+    fn resume_control_class(&self, intent: &super::resume_suite::api::TxIntent) -> M1Result<boundary::TxClass> {
+        let root = self.root.parent().ok_or_else(|| problem("missing control evidence root"))?;
+        let evidence: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(
+            root, &intent.request_or_job_ref)?)?;
+        let request: gov::resume::ControlRequest = serde_json::from_value(evidence["request"].clone())?;
+        Ok(match request.intent {
+            gov::resume::ControlIntent::Resume(request) =>
+                boundary::TxClass::VerifiedResume {target_height:request.target_height},
+            gov::resume::ControlIntent::Force(_) => boundary::TxClass::Other,
+        })
     }
 
     fn resume_boundary_offer_tx(&mut self, intent: super::resume_suite::api::TxIntent, class: boundary::TxClass)
@@ -4113,6 +4122,10 @@ impl Hub<'_> {
     }
 
     fn resume_broadcast_governance(&mut self, intent: super::resume_suite::api::TxIntent) -> M1Result<()> {
+        let directed = self.live.as_ref().and_then(|live| live.boundary.as_ref())
+            .is_some_and(|boundary| boundary.reconcile_ordering && boundary.reconcile_intent.is_none())
+            && matches!(self.resume_control_class(&intent)?, boundary::TxClass::VerifiedResume { .. });
+        let original = directed.then(|| intent.clone());
         let hide_reply = self.resume_lost_reply_armed(L1Lane::Governance);
         let at = self.resume_delivery()?;
         let run = self.upstream.as_mut().expect("resume");
@@ -4133,6 +4146,9 @@ impl Hub<'_> {
         self.capture_resume_event(at, "committee", "anvil", "control_release",
             release_ref.clone(), None, Some(driver.command_reply_ref.clone()))?;
         if hide_reply { self.resume_record_lost_reply(at, &action, &release_ref, &driver)?; }
+        if driver.driver_ready && let Some(original) = original {
+            self.resume_directed_release(at, original, &release_ref)?;
+        }
         let live = self.live.as_mut().expect("live");
         live.active_control = Some(action.tx_hash);
         live.releases.insert(action.tx_hash, ReleasedGovernanceTx {
@@ -4158,6 +4174,11 @@ impl Hub<'_> {
 
     fn resume_reconcile_driver(&mut self, intent: &super::resume_suite::api::TxIntent)
         -> M1Result<Option<(ResumeDelivery, L1EnqueueReceipt)>> {
+        self.resume_reconcile_driver_with_cause(intent, false)
+    }
+
+    fn resume_reconcile_driver_with_cause(&mut self, intent: &super::resume_suite::api::TxIntent, ordering_outage: bool)
+        -> M1Result<Option<(ResumeDelivery, L1EnqueueReceipt)>> {
         let live = self.live.as_mut().expect("live");
         let releases = match intent.lane {
             L1Lane::Governance => &mut live.releases,
@@ -4172,14 +4193,14 @@ impl Hub<'_> {
             "reconciliation changed the original release")?;
         let tick = self.now.tick;
         let first = release.last_reconcile_tick.is_none();
-        if (release.status != L1EnqueueStatus::Unknown && (!first || intent.lane == L1Lane::Batch))
-            || release.last_reconcile_tick.is_some_and(|prior| tick < prior.saturating_add(100_000)) {
+        if !ordering_outage && ((release.status != L1EnqueueStatus::Unknown && (!first || intent.lane == L1Lane::Batch))
+            || release.last_reconcile_tick.is_some_and(|prior| tick < prior.saturating_add(100_000))) {
             return Ok(None);
         }
         release.last_reconcile_tick = Some(tick);
         let root = self.root.parent().ok_or_else(|| problem("missing evidence root"))?;
         let l1 = &mut self.upstream.as_mut().expect("resume").l1;
-        let Some(reconciled) = l1.reconcile_submission(root, action, tick, first)? else {
+        let Some(reconciled) = l1.reconcile_submission(root, action, tick, first || ordering_outage)? else {
             return Ok(None);
         };
         let receipt = reconciled.queue_receipt.clone();
@@ -4193,12 +4214,46 @@ impl Hub<'_> {
             "lane":intent.lane, "tx_hash": batch_services::crypto::hex(intent.tx_hash.as_bytes()),
             "nonce": intent.nonce, "raw_tx_ref": intent.raw_tx_ref,
             "release_ref": release_ref, "release_seq": release_seq, "command_id": command_id,
-            "previous_status": previous_status, "driver": reconciled, "delivery": at,
+            "previous_status": previous_status, "driver": reconciled, "delivery": at, "ordering_outage":ordering_outage,
         }))?;
         let recipient = if intent.lane == L1Lane::Governance { "committee" } else { "batcher" };
-        self.capture_resume_event(at, "anvil", recipient, "l1_reconcile", raw, None,
+        self.capture_resume_event(at, "anvil", recipient, "l1_reconcile", raw.clone(), None,
             Some(reconciled.driver_observation_ref))?;
+        if ordering_outage {
+            self.live.as_mut().expect("live").boundary.as_mut().expect("reconcile boundary")
+                .observe(at, boundary::Observation::ResumeReconciled {intent,reconcile_ref:&raw})?;
+        }
         Ok((receipt.status != previous_status).then_some((at, receipt)))
+    }
+
+    fn resume_directed_release(&mut self, at:ResumeDelivery, intent:super::resume_suite::api::TxIntent,
+        release_ref:&ResumeFileRef) -> M1Result<()> {
+        let boundary = self.live.as_mut().expect("live").boundary.as_mut().expect("reconcile boundary");
+        let decision = boundary.observe(at,boundary::Observation::ResumeReleased {intent:&intent,release_ref})?;
+        boundary.reconcile_intent = Some(intent);
+        for change in decision.ordering {
+            self.schedule(change.tick_us,Event::ResumeDirectedOrdering(change))?;
+        }
+        Ok(())
+    }
+
+    fn resume_directed_ordering(&mut self, change:boundary::OrderingChange) -> M1Result<()> {
+        let at = self.resume_delivery()?;
+        self.resume_upstream_step_at(at, UpstreamInput::OrderingMode(change.mode))?;
+        let root = self.root.parent().ok_or_else(|| problem("missing ordering evidence root"))?;
+        let path = format!("raw/upstream/events/{:016}-ordering-mode.json",at.event_id);
+        let bytes = fs::read(root.join(&path))?;
+        let actual: Value = serde_json::from_slice(&bytes)?;
+        check(actual["delivery"] == json!(at) && actual["detail"]["mode"] == json!(change.mode),
+            "ordering transition receipt differs from the actual controlled change")?;
+        let raw = ResumeFileRef {path,sha256:poc_types::hex(&super::force_suite::config::sha(&bytes))};
+        self.live.as_mut().expect("live").boundary.as_mut().expect("reconcile boundary")
+            .observe(at, boundary::Observation::OrderingTransitionApplied {change,raw_ref:&raw})?;
+        self.capture_resume_event(at,"espresso","hub","ordering_transition",raw,None,None)?;
+        if change.mode == super::resume_suite::config::EspressoMode::StopFinalized {
+            self.schedule(self.now.tick,Event::ResumeDirectedReconcile)?;
+        }
+        Ok(())
     }
 
     fn resume_lost_reply_armed(&self, lane: L1Lane) -> bool {
@@ -4821,6 +4876,10 @@ impl Hub<'_> {
 
     fn resume_upstream_step(&mut self, input: UpstreamInput) -> M1Result<()> {
         let at = self.resume_delivery()?;
+        self.resume_upstream_step_at(at,input)
+    }
+
+    fn resume_upstream_step_at(&mut self, at:ResumeDelivery, input:UpstreamInput) -> M1Result<()> {
         if let UpstreamInput::Regional(result) = &input {
             self.capture_resume_event(at, &format!("worker-{}",result.delivered_by.get()), "publisher",
                 "regional_result", result.ancestry_ref.clone(),None,Some(result.ack_ref.clone()))?;
@@ -5744,6 +5803,17 @@ impl Hub<'_> {
                     if l1_changed { self.resume_drain_mines()?; }
                 }
                 Event::ResumeReleaseSigner(reader) => self.resume_release_signer_inputs(reader)?,
+                Event::ResumeDirectedOrdering(change) => self.resume_directed_ordering(change)?,
+                Event::ResumeDirectedReconcile => {
+                    let original = self.live.as_ref().and_then(|live|live.boundary.as_ref())
+                        .and_then(|boundary|boundary.reconcile_intent.clone())
+                        .ok_or_else(|| problem("directed reconciliation lacks its original release"))?;
+                    if let Some((at,receipt)) = self.resume_reconcile_driver_with_cause(&original,true)? {
+                        let outputs = self.live.as_mut().expect("live").governance.enqueue_receipt(
+                            at,receipt,&self.upstream.as_ref().expect("RESUME").l1)?;
+                        self.resume_governance_outputs(outputs)?;
+                    }
+                }
                 Event::ResumeOrder(row, reference) => {
                     let mut at = self.resume_delivery()?;
                     at.produced_tick_us = row.finalized_at_us.0;
