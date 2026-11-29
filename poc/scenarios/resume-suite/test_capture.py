@@ -63,6 +63,52 @@ class CaptureTest(unittest.TestCase):
             run.verify_runtime_tools(manifest)
 
 
+    def test_typed_boundary_digest_and_unmodified_e2(self):
+        for case, expected in (("E2", None), ("B1-recovery-b61", 61)):
+            root = self.root / case
+            root.mkdir()
+            archive = force.Archive(root)
+            ref, scenario, profile = bundle.copy_inputs(archive, run.HERE, run.HERE / f"cases/{case}.json")
+            bundle.bind_corpus(archive, scenario, run.HERE)
+            manifest = {"binary_sha256": {}, "attempt_id": "test", "case_id": case,
+                        "run_id": scenario["run_id"], "wall_pause": None, "scenario": ref,
+                        "materials": profile["materials"], "limits": profile["limits"], "end": scenario["end"],
+                        "pending": []}
+            args = SimpleNamespace(candidate="b" * 40)
+            invocation = run.write_native_invocation(args, archive, manifest, {})
+            wire = bundle.decode(bundle.checked_ref(root, invocation).read_bytes())
+            self.assertEqual(wire["scenario"], ref)
+            if expected is None:
+                self.assertNotIn("boundary_plan_ref", wire)
+                self.assertEqual(ref["sha256"], "fa8585ce1289f7548c93c70c0135bd6b54069e586e9dcb29e1f5d20fe6d9ab9b")
+                continue
+            plan = wire["boundary_plan_ref"]
+            self.assertEqual(plan, manifest["boundary_plan"])
+            rule = bundle.decode(bundle.checked_ref(root, plan).read_bytes())["rule"]
+            self.assertEqual(rule, {"kind": "hold_recovery_batch", "release_block": expected})
+            receipt = {"schema_version": 1, "run_id": scenario["run_id"], "case_id": case,
+                       "plan": plan, "status": "miss", "tick_us": 122_000_000}
+            journal = root / bundle.BOUNDARY_RECEIPTS
+            journal.parent.mkdir(exist_ok=True)
+            original = force.json_bytes(receipt)
+            journal.write_bytes(original + b'{"partial":')
+            bundle.bind_boundary_receipts(root, manifest)
+            self.assertEqual(bundle.checked_ref(root, manifest["boundary_receipts"]).read_bytes(), original)
+            self.assertEqual(bundle.checked_ref(root, manifest["boundary_receipts_original"]), journal)
+            self.assertFalse(manifest["boundary_receipts_complete"])
+            object_ref = {"origin": {"event_id": 10}, "raw_tx_ref": ref}
+            hit = {**receipt, "status": "hit", "reason": "original_tx_held",
+                   "object": {**object_ref, "actual_next_block": 45, "actual_resume_anchor": {"branch": 2}}}
+            release = {**receipt, "status": "release", "reason": "same_object_reoffered",
+                       "object": {**object_ref, "actual_next_block": 61}}
+            journal.write_bytes(force.json_bytes(hit) + force.json_bytes(release))
+            bundle.bind_boundary_receipts(root, manifest)
+            self.assertTrue(manifest["boundary_receipts_complete"])
+            receipt["plan"] = {**plan, "sha256": "c" * 64}
+            journal.write_bytes(force.json_bytes(receipt))
+            with self.assertRaisesRegex(ValueError, "receipt binding"):
+                bundle.bind_boundary_receipts(root, manifest)
+
     def test_bad_optional_sidecar_keeps_committed_events_for_rs05(self):
         archive = force.Archive(self.root)
         ref, scenario, profile, original = bundle.make_interface(archive)

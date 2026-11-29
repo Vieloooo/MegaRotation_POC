@@ -1,5 +1,6 @@
 """Seal RS05 inputs and raw RESUME capture without rewriting runtime evidence."""
 
+from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
@@ -16,6 +17,7 @@ RUNTIME_INDEX = "runtime/capture.json"
 FALLBACK_EVENTS = "runtime/events.jsonl"
 FALLBACK_FAULTS = "runtime/fault-receipts.jsonl"
 NATIVE_FINAL_INPUTS = "runtime/final-inputs.json"
+BOUNDARY_RECEIPTS = "runtime/boundary-receipts.jsonl"
 PAIR_STREAMS = ("frames", "controls", "batches", "g_rows", "d_rows", "fault_receipts")
 RAW_FIELDS = ("raw_ref", "committed_ack_ref", "outcome_ref")
 EVENT_FIELDS = {
@@ -24,13 +26,15 @@ EVENT_FIELDS = {
 }
 REVIEW_FILES = (
     HERE / "schema.json", HERE / "boundary-matrix.json", HERE / "catalog.json", HERE / "schedule.py",
-    HERE / "port-plan.json",
+    HERE / "port-plan.json", HERE / "boundary-matrix-serial.json",
     HERE / "run.py", HERE / "bundle.py", HERE / "capture.py", HERE / "inputs.py", HERE / "force_tools.py",
     HERE.parent / "force-suite/run.py", HERE.parent / "force-suite/validate_inputs.py",
     force.REPO / "poc/docs/contracts/resume-suite-v1.md",
     force.REPO / "poc/docs/milestones/RESUME专项测试规范.md",
     force.REPO / "poc/prototypes/i1b-runtime/Cargo.lock",
     force.REPO / "poc/prototypes/i1b-runtime/src/m1_smoke/resume_suite/capture.rs",
+    force.REPO / "poc/prototypes/i1b-runtime/src/m1_smoke/resume_suite/boundary.rs",
+    force.REPO / "poc/docs/resume-suite/rs06/boundary-api.md",
     force.REPO / "poc/docs/resume-suite/rs06/capture-api.md",
     CHECKER.parent / "checker.md", CHECKER.parent / "report.schema.json",
     CHECKER.parent / "expectations.md", CHECKER.parent / "check.py",
@@ -235,6 +239,70 @@ def bind_partial_inputs(root, manifest, capture):
         manifest["fault_timing"] = bind_fault_timing(root, manifest)
 
 
+def bind_boundary_receipts(root, manifest):
+    plan = manifest.get("boundary_plan")
+    if plan is None:
+        return
+    rule = decode(checked_ref(root, plan).read_bytes())["rule"]
+    journal = archive_path(root, BOUNDARY_RECEIPTS)
+    if not journal.is_file():
+        manifest["pending"].append("native boundary selection receipts")
+        return
+    manifest["boundary_receipts_original"] = file_ref(root, BOUNDARY_RECEIPTS)
+    complete, count = 0, 0
+    held, released, missed = Counter(), Counter(), Counter()
+    readers, windows = set(), set()
+    for lineno, raw, row in event_rows(journal, allow_open_tail=True):
+        if (type(row.get("schema_version")) is not int or row["schema_version"] != 1
+                or row.get("run_id") != manifest["run_id"] or row.get("case_id") != manifest["case_id"]
+                or row.get("plan") != plan or row.get("status") not in ("hit", "release", "miss")
+                or type(row.get("tick_us")) is not int or not 0 <= row["tick_us"] <= manifest["end"]["hard_end_us"]):
+            raise InputError(f"native boundary receipt binding differs at line {lineno}")
+        status, reason = row["status"], row.get("reason")
+        if status == "miss":
+            missed[str(reason)] += 1
+        elif status == "hit" and reason == "one_finalized_empty_heartbeat":
+            windows.add((row["object"]["start_tick_us"], row["object"]["end_tick_us"]))
+        elif status == "hit" and reason in ("original_tx_held", "named_reader_hold", "ordering_offer_kept_queued"):
+            held[boundary_identity(row)] += 1
+            if reason == "named_reader_hold":
+                readers.add(row["object"]["reader"])
+        elif status == "release" and reason == "same_object_reoffered":
+            released[boundary_identity(row)] += 1
+        else:
+            raise InputError(f"unknown native boundary receipt disposition at line {lineno}")
+        count += 1
+        complete += len(raw)
+    ref, tail = framed_prefix(root, BOUNDARY_RECEIPTS, "evidence/boundary-receipts-complete-rows.jsonl", complete)
+    manifest["boundary_receipts"] = ref
+    manifest["boundary_receipt_count"] = count
+    manifest["boundary_receipt_misses"] = dict(missed)
+    kind = rule["kind"]
+    complete_rule = bool(held)
+    if kind == "hold_resume_reader":
+        complete_rule = rule["reader"] in readers
+    if kind == "hold_accepted_da":
+        complete_rule = set(rule["readers"]) == readers
+    if kind == "heartbeat_windows":
+        scenario = decode(checked_ref(root, manifest["scenario"]).read_bytes())
+        edges = [batch["trigger"]["tick_us"] for batch in scenario["fault_batches"]
+                 if batch["trigger"]["kind"] == "tick"
+                 and batch["trigger"]["tick_us"] <= rule["sustained_from_us"]
+                 and any(item["op"] == "espresso" for item in batch["operations"])]
+        complete_rule = windows == set(zip(edges[1:-1:2], edges[2:-1:2], strict=True))
+    manifest["boundary_receipts_complete"] = (
+        tail is None and not missed and complete_rule and held == released
+    )
+    if not manifest["boundary_receipts_complete"]:
+        manifest["pending"].append("boundary selection missed, did not release all original objects, or lacks coverage")
+
+
+def boundary_identity(row):
+    return force.json_bytes({key: value for key, value in row["object"].items()
+                             if key not in ("reference_first_block", "actual_next_block", "actual_resume_anchor")})
+
+
+
 def collect_capture(root, manifest):
     """Bind the native index when present and otherwise retain a framed raw prefix."""
     index_path = archive_path(root, RUNTIME_INDEX)
@@ -259,6 +327,7 @@ def collect_capture(root, manifest):
     if not archive_path(root, source_name).is_file():
         manifest["pending"].append("EventRecord JSONL")
         bind_partial_inputs(root, manifest, capture)
+        bind_boundary_receipts(root, manifest)
         return
     manifest["events"] = file_ref(root, source_name)
     events, count, last, original, over_limit = committed_prefix(
@@ -287,6 +356,7 @@ def collect_capture(root, manifest):
         manifest["stop_reason"] = capture.get("stop_reason")
     manifest["positions"] = capture.get("last_public_positions")
     bind_partial_inputs(root, manifest, capture)
+    bind_boundary_receipts(root, manifest)
     for item in ("native_roots", "final_inputs", "derivation_inputs"):
         if item not in capture and item not in manifest:
             manifest["pending"].append(f"runtime evidence adapter: {item}")
@@ -310,7 +380,8 @@ def collect_capture(root, manifest):
     if can_complete and (manifest["event_count"] > 0 and last and manifest["positions"] is not None
             and (manifest["end"]["stop"] != "at_hard_end" or manifest["last_tick_us"] == manifest["end"]["hard_end_us"])
             and manifest["stop_reason"] and (not manifest["fault_batch_count"] or manifest.get("fault_receipts"))
-            and (manifest["end"]["freeze"]["kind"] == "none" or manifest.get("frozen_prefix"))):
+            and (manifest["end"]["freeze"]["kind"] == "none" or manifest.get("frozen_prefix"))
+            and (not manifest.get("boundary_plan") or manifest.get("boundary_receipts_complete") is True)):
         manifest["termination"] = "complete"
     elif can_complete:
         manifest["termination"] = "truncated"
