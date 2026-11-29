@@ -11,6 +11,8 @@ use batch_services::{
     accepted_view::{CurrentCursor, ReadError},
     transaction::LegacyTerms,
 };
+use poc_core::fixture::ValidatedDepFixture;
+use poc_derivation::{Derivation, DerivationConfig, VerifiedInputs};
 use poc_publication_bridge::RecordDelivery;
 use poc_types::domain::{ReplayIndex, ReplayKind};
 use poc_viewer_gfr::{
@@ -177,6 +179,76 @@ impl LiveDelivery {
         Ok(opened)
     }
 
+    /// Freeze this reader immediately before the exact verified CursorSet.
+    pub fn finalized_before_cut(
+        &mut self,
+        at: Delivery,
+        block: FinalizedL1Block,
+        commands: [u64; 2],
+        set: L1Position,
+    ) -> PortResult<FinalizedStep> {
+        validate_delivery(at)?;
+        check(
+            commands[0] != 0
+                && commands[0] < commands[1]
+                && block.accepted().iter().all(|row| {
+                    row.evidence().command_id == commands[1]
+                        && row.evidence().reader == block.reader()
+                }),
+            "finalized block and named driver commands disagree",
+        )?;
+        let reader = *self
+            .readers
+            .get(block.reader())
+            .ok_or_else(|| problem("unknown named D reader"))?;
+        check(
+            matches!(reader, ReaderId::DA | ReaderId::DB)
+                && block.overrides()?.iter().any(|control| control.set == set),
+            "before-cut boundary lacks the named verified control pair",
+        )?;
+        self.port
+            .readers
+            .get_mut(&reader)
+            .expect("named D reader")
+            .stage_before_cut(set)?;
+        self.finalized(at, block, commands)
+    }
+
+    pub fn reader_recovering(&self, reader: ReaderId) -> bool {
+        self.port
+            .readers
+            .get(&reader)
+            .is_some_and(super::Reader::dispatch_held)
+    }
+
+    pub fn reader_recovery_context<T>(
+        &mut self,
+        reader: ReaderId,
+        operate: impl FnOnce(
+            &mut Option<Derivation>,
+            &DerivationConfig,
+            &ExecutionAnchor,
+            &ValidatedDepFixture,
+            &VerifiedInputs<'_>,
+        ) -> PortResult<T>,
+    ) -> PortResult<T> {
+        self.port.reader_recovery_context(reader, operate)
+    }
+
+    /// Only the committed reopen handler can release the held derivation step.
+    pub fn resume_reader_after_cut_boundary(
+        &mut self,
+        at: Delivery,
+        reader: ReaderId,
+    ) -> PortResult<Outputs> {
+        validate_delivery(at)?;
+        self.port
+            .readers
+            .get_mut(&reader)
+            .ok_or_else(|| problem("unknown named D reader"))?
+            .resume_after_cut_boundary(&self.store)
+    }
+
     /// A successful sealed Read and its two actual Deliver/Read command IDs.
     pub fn finalized(
         &mut self,
@@ -211,6 +283,7 @@ impl LiveDelivery {
         let mut outputs = vec![DownstreamOutput::Evidence(source_ref.clone())];
         let mut da_requests = Vec::new();
         if let Some(reader) = derivation {
+            let recovering = self.reader_recovering(reader);
             let own = self.port.derive(
                 at,
                 reader,
@@ -219,7 +292,7 @@ impl LiveDelivery {
                     block_ref: source_ref.clone(),
                 },
             )?;
-            for row in block.accepted() {
+            for row in block.accepted().iter().filter(|_| !recovering) {
                 let request = DaRequest {
                     reader,
                     position: row.position(),
@@ -342,7 +415,16 @@ impl LiveDelivery {
 
     /// Acquire the DA body at this scheduled delivery. Withhold by leaving this event pending.
     pub fn da(&mut self, at: Delivery, request: &DaRequest) -> PortResult<Outputs> {
+        validate_delivery(at)?;
         self.check_da(request)?;
+        if self.reader_recovering(request.reader) {
+            return Ok(vec![wait(
+                request.reader,
+                None,
+                Some(request.position),
+                "named_d_recovery_in_progress".into(),
+            )]);
+        }
         match self.port.retrieve_da(at, request.commitment) {
             Ok(object) => {
                 let body_ref = self
@@ -385,6 +467,14 @@ impl LiveDelivery {
     ) -> PortResult<Outputs> {
         validate_delivery(at)?;
         self.check_da(request)?;
+        if self.reader_recovering(request.reader) {
+            return Ok(vec![wait(
+                request.reader,
+                None,
+                Some(request.position),
+                "named_d_recovery_in_progress".into(),
+            )]);
+        }
         if !material(self.port.inputs[&request.reader].as_ref(), &body_ref)? {
             return Ok(vec![wait(
                 request.reader,

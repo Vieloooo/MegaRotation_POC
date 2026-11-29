@@ -29,6 +29,7 @@ use commonware_cryptography::sha256::Digest as NativeDigest;
 use commonware_parallel::Sequential;
 use commonware_utils::iter::NonEmpty;
 use l1_adapter::Action;
+use poc_derivation::{Checkpoint, Derivation, InputPoint, Outcome};
 use poc_publication_bridge::{RecordDelivery, publication_messages};
 use poc_types::domain::{
     CanonicalObject, CloseReason, DepFixture, ExecutionAnchor, Hash32, L1Fixture, LifecycleBody,
@@ -240,15 +241,89 @@ impl Fixture {
             .deliver_with_commands(l1_reader_name(ReaderId::DA), height)?;
         let block_ref=self.store.record("t11-named-l1",&json!({"reader":for_d.reader(),
             "deliver_command":commands[0],"read_command":commands[1],"verified_block":for_d.verified_block()}))?;
+        let before_cut = if std::env::var_os("RS03_T11_EXERCISE_D_REOPEN").is_some() {
+            for_d.overrides()?.first().map(|cut| cut.set)
+        } else {
+            None
+        };
+        if let Some(set) = before_cut {
+            self.d
+                .readers
+                .get_mut(&ReaderId::DA)
+                .expect("named D")
+                .stage_before_cut(set)?;
+        }
         let at = self.delivery(tick);
-        for output in self.d.derive(
-            at,
-            ReaderId::DA,
-            DerivationInput::FinalizedL1 {
-                block: for_d,
-                block_ref,
-            },
-        )? {
+        let input = || DerivationInput::FinalizedL1 {
+            block: for_d.clone(),
+            block_ref: block_ref.clone(),
+        };
+        let mut outputs = self.d.derive(at, ReaderId::DA, input())?;
+        if let Some(set) = before_cut {
+            assert!(outputs.iter().any(
+                |out| matches!(out,DownstreamOutput::Wait(wait) if wait.l1_position==Some(set))
+            ));
+            assert!(
+                !outputs
+                    .iter()
+                    .any(|out| matches!(out, DownstreamOutput::Cut(_)))
+            );
+            let checkpoint = self
+                .d
+                .reader_recovery_context(ReaderId::DA, |slot, _, _, _, _| {
+                    let old = slot.take().ok_or("missing actual D engine")?;
+                    assert_eq!(old.next_position(), InputPoint::Log(set));
+                    Ok(old.checkpoint())
+                })?;
+            let path = self.root.join("x05-d-checkpoint.json");
+            write_json(&path, &serde_json::to_value(&checkpoint)?)?;
+            let while_stopped = self.delivery(tick);
+            let held = self.d.derive(while_stopped, ReaderId::DA, input())?;
+            assert!(
+                held.iter()
+                    .any(|out| matches!(out,DownstreamOutput::Wait(wait)
+                if wait.missing.iter().any(|item|item=="named_d_recovery_in_progress")))
+            );
+            let saved: Checkpoint = serde_json::from_reader(fs::File::open(&path)?)?;
+            self.d.reader_recovery_context(
+                ReaderId::DA,
+                |slot, config, genesis, dep, inputs| {
+                    assert!(slot.is_none());
+                    let Outcome::Ready(actual) = Derivation::restore(
+                        &saved,
+                        config.clone(),
+                        genesis.clone(),
+                        dep.clone(),
+                        inputs,
+                    ) else {
+                        return Err(problem("actual named D checkpoint failed to reopen"));
+                    };
+                    assert_eq!(actual.checkpoint(), checkpoint);
+                    assert_eq!(actual.next_position(), InputPoint::Log(set));
+                    *slot = Some(actual);
+                    Ok(())
+                },
+            )?;
+            let resumed = self
+                .d
+                .readers
+                .get_mut(&ReaderId::DA)
+                .expect("named D")
+                .resume_after_cut_boundary(&self.store)?;
+            let cuts = resumed
+                .iter()
+                .filter(|out| matches!(out, DownstreamOutput::Cut(_)))
+                .count();
+            assert_eq!(cuts, 1);
+            write_json(
+                &self.root.join("x05-d-hook.json"),
+                &json!({"status":"PASS","reader":ReaderId::DA,
+                "sealed_l1_ref":block_ref,"cursor_set":set,"before_cut_wait":true,"stopped_delivery_held":true,
+                "reopened_equal_checkpoint":true,"continued_cuts":cuts}),
+            )?;
+            outputs.extend(resumed);
+        }
+        for output in outputs {
             if let DownstreamOutput::Cut(cut) = output {
                 check(
                     self.cut.is_none(),
@@ -567,6 +642,11 @@ impl Fixture {
                 write_json(&self.root.join(format!("revert-b{slot}.json")), &row)?;
                 reverts.push(row);
             }
+        }
+
+        // Through the later SessionEnd key the GFR requires the next L1 header.
+        if arm.end > arm.act {
+            self.mine(arm.slot + 1)?;
         }
 
         // A blocked cut must leave the real public replay prefix unchanged.

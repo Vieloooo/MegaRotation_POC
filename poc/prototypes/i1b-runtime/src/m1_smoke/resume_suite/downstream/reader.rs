@@ -7,7 +7,8 @@ use batch_services::{accepted_view::AcceptedRecord, frame};
 use l1_adapter::Config;
 use poc_core::fixture::ValidatedDepFixture;
 use poc_derivation::{
-    Derivation, DerivationConfig, DerivedItem, GatewaySource, InputPoint, Outcome, WaitReason,
+    Checkpoint, Derivation, DerivationConfig, DerivedItem, GatewaySource, InputPoint, Outcome,
+    VerifiedInputs, WaitReason,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,6 +67,9 @@ pub(crate) struct Reader {
     dep: ValidatedDepFixture,
     source: GatewaySource,
     d: Option<Derivation>,
+    stopped: Option<Checkpoint>,
+    before_cut: Option<L1Position>,
+    reopened_cut: bool,
     blocks: BTreeMap<u64, ReceivedBlock>,
     accepted: BTreeMap<Hash32, Vec<AcceptedRecord>>,
     da: BTreeMap<Hash32, FileRef>,
@@ -98,6 +102,9 @@ impl Reader {
             dep,
             source,
             d: None,
+            stopped: None,
+            before_cut: None,
+            reopened_cut: false,
             blocks: BTreeMap::new(),
             accepted: BTreeMap::new(),
             da: BTreeMap::new(),
@@ -120,6 +127,12 @@ impl Reader {
         store: &ArtifactStore,
         delivered: &dyn DeliveredBytes,
     ) -> PortResult<Vec<DownstreamOutput>> {
+        if self.dispatch_held() {
+            return Ok(vec![
+                self.recovery_wait(None),
+                DownstreamOutput::View(self.view()),
+            ]);
+        }
         use sha2::{Digest, Sha256};
 
         let binding = match &input {
@@ -359,8 +372,30 @@ impl Reader {
             }
         }
         let d = self.d.as_mut().expect("initialized D");
-        let advance = d.advance(&inputs);
-        if let Outcome::Reject(error) = advance.status {
+
+        let status = if let Some(set) = self.before_cut {
+            loop {
+                let next = d.next_position();
+                if next == InputPoint::Log(set) {
+                    break Outcome::Ready(());
+                }
+                if matches!(next, InputPoint::Log(later) if later > set)
+                    || d.last_log().is_some_and(|last| last >= set)
+                    || d.complete_frontier()
+                        .is_some_and(|prior| prior.height >= set.block)
+                {
+                    return Err(problem("named D replay passed the selected CursorSet"));
+                }
+                match d.step(&inputs) {
+                    Outcome::Ready(_) => {}
+                    Outcome::Wait(wait) => break Outcome::Wait(wait),
+                    Outcome::Reject(error) => break Outcome::Reject(error),
+                }
+            }
+        } else {
+            d.advance(&inputs).status
+        };
+        if let Outcome::Reject(error) = status {
             return Err(problem(format!("{error:?}")));
         }
 
@@ -436,8 +471,11 @@ impl Reader {
         if let Some(tip) = next_tip {
             self.d_tip = Some(tip);
         }
-        if let Outcome::Wait(wait) = advance.status {
+        if let Outcome::Wait(wait) = status {
             output.push(DownstreamOutput::Wait(self.note_wait(wait)));
+        } else if let Some(set) = self.before_cut {
+            self.material_wait = Some("named_d_before_cursor_set".into());
+            output.push(self.recovery_wait(Some(set)));
         }
         Ok(())
     }
@@ -472,6 +510,123 @@ impl Reader {
             },
             missing: vec![missing],
         }
+    }
+
+    pub(crate) fn recovering(&self) -> bool {
+        self.stopped.is_some()
+    }
+
+    pub(crate) fn dispatch_held(&self) -> bool {
+        self.recovering() || self.reopened_cut
+    }
+
+    fn recovery_wait(&self, position: Option<L1Position>) -> DownstreamOutput {
+        DownstreamOutput::Wait(Wait {
+            reader: self.id,
+            next_gfr_position: None,
+            l1_position: position,
+            missing: vec![
+                if position.is_some() {
+                    "named_d_before_cursor_set"
+                } else {
+                    "named_d_recovery_in_progress"
+                }
+                .into(),
+            ],
+        })
+    }
+
+    pub(crate) fn stage_before_cut(&mut self, set: L1Position) -> PortResult<()> {
+        check(
+            !self.dispatch_held()
+                && self.before_cut.is_none_or(|old| old == set)
+                && !self.cuts.values().any(|cut| cut.pair.cursor_set == set)
+                && self.d.as_ref().is_none_or(|d| {
+                    d.last_log().is_none_or(|last| last < set)
+                        && d.complete_frontier()
+                            .is_none_or(|prior| prior.height < set.block)
+                }),
+            "D before-cut boundary conflicts with the named reader frontier",
+        )?;
+        self.before_cut = Some(set);
+        Ok(())
+    }
+
+    pub(crate) fn resume_after_cut_boundary(
+        &mut self,
+        store: &ArtifactStore,
+    ) -> PortResult<Vec<DownstreamOutput>> {
+        check(
+            self.reopened_cut && !self.recovering(),
+            "D before-cut continuation requires an actually reopened engine",
+        )?;
+        self.before_cut = None;
+        let mut output = Vec::new();
+        // Preserve the continuation phase on failure so already executed Set work can flush.
+        self.advance(store, &mut output)?;
+        self.reopened_cut = false;
+        output.push(DownstreamOutput::View(self.view()));
+        Ok(output)
+    }
+
+    pub(crate) fn recovery_context<T>(
+        &mut self,
+        operate: impl FnOnce(
+            &mut Option<Derivation>,
+            &DerivationConfig,
+            &ExecutionAnchor,
+            &ValidatedDepFixture,
+            &VerifiedInputs<'_>,
+        ) -> PortResult<T>,
+    ) -> PortResult<T> {
+        let was_stopped = self.recovering();
+        if let Some(set) = self.before_cut
+            && !was_stopped
+            && !self.reopened_cut
+        {
+            check(
+                self.d
+                    .as_ref()
+                    .is_some_and(|d| d.next_position() == InputPoint::Log(set)),
+                "named D has not reached the selected CursorSet",
+            )?;
+        }
+        let expected = self
+            .stopped
+            .clone()
+            .or_else(|| self.d.as_ref().map(Derivation::checkpoint))
+            .ok_or_else(|| problem("the named D has no verified checkpoint"))?;
+        let result = operate(
+            &mut self.d,
+            &self.config,
+            &self.genesis,
+            &self.dep,
+            &self.source.inputs(),
+        );
+        if was_stopped && result.is_err() {
+            self.d = None;
+            return result;
+        }
+        match self.d.as_ref() {
+            Some(restored) => {
+                if restored.checkpoint() != expected {
+                    self.d = None;
+                    self.stopped = Some(expected);
+                    self.invalidate_capabilities();
+                    return Err(problem(
+                        "restored D differs from the stopped named checkpoint",
+                    ));
+                }
+                self.stopped = None;
+                self.reopened_cut |= was_stopped && self.before_cut.is_some();
+            }
+            None => {
+                self.stopped = Some(expected);
+                self.reopened_cut = false;
+                self.invalidate_capabilities();
+            }
+        }
+        result
     }
 
     pub(crate) fn invalidate_capabilities(&mut self) {
@@ -539,13 +694,16 @@ impl Reader {
 
     pub(crate) fn view(&self) -> DeliveryView {
         let mut missing = Vec::new();
+        if self.dispatch_held() {
+            missing.push("named_d_recovery_in_progress".into());
+        }
         let capability = self
             .capabilities
             .as_ref()
             .map(|(_, cap)| cap)
             .filter(|cap| self.l1.as_ref().is_some_and(|l1| l1.block == cap.l1_prefix));
         let bound = capability
-            .filter(|_| self.material_wait.is_none())
+            .filter(|_| self.material_wait.is_none() && !self.dispatch_held())
             .and_then(|cap| cap.pending_advance_bound);
         if bound.is_none() {
             missing.push("pending_advance_bound".into());

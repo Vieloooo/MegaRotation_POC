@@ -29,6 +29,9 @@ sha256sum "$RS03_T11_MATERIALS"/{config,registry,genesis,dep,l1}.bin \
   "$rs03_foundry/forge" build --root "$repo/poc/contracts" --use "$rs03_foundry/solc" --offline \
     --threads 2 --out "$out/forge-out" --cache-path "$out/forge-cache"
   cargo test --locked --offline --manifest-path "$repo/poc/prototypes/i1b-runtime/Cargo.toml" \
-    --lib rs03_t11 -- --ignored --nocapture --test-threads=1
+    --lib rs03_t11 -- --ignored --nocapture --test-threads=1 2>&1 | tee "$out/test.log"
+  test_bin=$(sed -n 's/.*Running unittests src\/lib.rs (\(.*\))/\1/p' "$out/test.log" | tail -1)
+  cp "$test_bin" "$out/test-bin"
+  sha256sum "$out/test-bin" > "$out/test-binary.sha256"
 ) 9>/tmp/megaroation-poc-heavy.lock 2>&1 | tee "$out/run.log"
 sha256sum "$RESUME_SUITE_AUTHORITY_ARTIFACT" >> "$out/inputs.sha256"

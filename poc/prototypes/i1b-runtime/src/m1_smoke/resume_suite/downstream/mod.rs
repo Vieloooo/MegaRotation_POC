@@ -28,7 +28,7 @@ use batch_services::{
 };
 use l1_adapter::Config;
 use poc_core::fixture::ValidatedDepFixture;
-use poc_derivation::DerivationConfig;
+use poc_derivation::{Derivation, DerivationConfig, VerifiedInputs};
 use poc_types::domain::{DepFixture, PublicConfig};
 use reader::{Reader, hash};
 use serde_json::{Value, json};
@@ -190,6 +190,23 @@ impl Downstream {
 
     pub fn historical_cut(&self, reader: ReaderId, position: L1Position) -> Option<&HistoricalCut> {
         self.readers.get(&reader)?.cut(position)
+    }
+
+    pub fn reader_recovery_context<T>(
+        &mut self,
+        reader: ReaderId,
+        operate: impl FnOnce(
+            &mut Option<Derivation>,
+            &DerivationConfig,
+            &ExecutionAnchor,
+            &ValidatedDepFixture,
+            &VerifiedInputs<'_>,
+        ) -> PortResult<T>,
+    ) -> PortResult<T> {
+        self.readers
+            .get_mut(&reader)
+            .ok_or_else(|| problem("unknown named D reader"))?
+            .recovery_context(operate)
     }
 
     pub fn native_hash_at(&self, reader: ReaderId, height: u64) -> Option<Hash32> {
