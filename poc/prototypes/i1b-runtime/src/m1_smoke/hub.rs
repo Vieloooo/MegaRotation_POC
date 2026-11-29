@@ -687,15 +687,30 @@ struct LiveX05 {
 #[derive(Default)]
 struct LiveDX05 {
     inputs: Vec<reader_recovery::ReleasedInput>,
-    target: Option<DBBeforeCut>,
+    target: Option<DBRecoveryTarget>,
     restart: Option<DBRestart>,
     held: Vec<(ResumeDelivery, HeldDB)>,
 }
 
-struct DBBeforeCut {
+struct DBRecoveryTarget {
     pair: super::resume_suite::api::ResumePair,
     position: ReplayPosition,
-    original: NamedDBBlock,
+    original: DBOriginal,
+}
+
+enum DBOriginal {
+    L1(NamedDBBlock),
+    Da { request: DaRequest, body: ResumeFileRef, reference: ResumeFileRef, delivery: ResumeDelivery },
+}
+
+impl DBOriginal {
+    fn ledger_entry(&self) -> reader_recovery::ReleasedInput {
+        let (kind, delivery, reference) = match self {
+            Self::L1(block) => (reader_recovery::InputKind::L1, block.delivery, &block.reference),
+            Self::Da { reference, delivery, .. } => (reader_recovery::InputKind::Da, *delivery, reference),
+        };
+        reader_recovery::ReleasedInput { reader: ResumeReader::DB, kind, delivery, raw_ref: reference.clone() }
+    }
 }
 
 #[derive(Clone)]
@@ -3390,7 +3405,7 @@ impl Hub<'_> {
         let boundary = live.boundary.as_mut().expect("X05 boundary");
         let point = reader_recovery::RecoveryPoint {
             id: x05.case_id.clone(), reader: ResumeReader::DB, stage: reader_recovery::Stage::BeforeCut,
-            resume: target.position.clone(), recovered_batch: None, trigger_ref: target.original.reference.clone(),
+            resume: target.position.clone(), recovered_batch: None, trigger_ref: target.original.ledger_entry().raw_ref,
         };
         let relay = &mut self.upstream.as_mut().expect("resume").delivery.as_mut().expect("delivery").live;
         let (request, stop_ref) = relay.reader_recovery_context(ResumeReader::DB, |slot, _, _, _, _| {
@@ -3443,8 +3458,14 @@ impl Hub<'_> {
                     request: &restart.request, loaded_checkpoint: &restart.request.checkpoint, raw_ref: &evidence,
                 })?;
                 restart.reopened_ref = Some(evidence.clone());
+                let before_cut = restart.request.phase == boundary::RestartPhase::BeforeCut;
                 self.capture_resume_event(at, "hub", "d_b", "x05_reopened", evidence, Some(&position), None)?;
-                self.schedule(self.now.tick, Event::ResumeContinueDB)
+                if before_cut {
+                    self.schedule(self.now.tick, Event::ResumeContinueDB)
+                } else {
+                    self.resume_release_d_b_inputs()?;
+                    self.schedule(self.now.tick, Event::ResumeRedeliverDB)
+                }
             }
         }
     }
@@ -3453,10 +3474,14 @@ impl Hub<'_> {
         let at = self.resume_delivery()?;
         let outputs = self.upstream.as_mut().expect("resume").delivery.as_mut().expect("delivery")
             .live.resume_reader_after_cut_boundary(at, ResumeReader::DB)?;
+        self.resume_batch_outputs(outputs)?;
+        self.resume_release_d_b_inputs()
+    }
+
+    fn resume_release_d_b_inputs(&mut self) -> M1Result<()> {
         let x05 = self.live.as_mut().expect("live").x05.as_mut().expect("X05");
         x05.d_b.restart.as_mut().expect("D B restart").resumed = true;
         let held = std::mem::take(&mut x05.d_b.held);
-        self.resume_batch_outputs(outputs)?;
         for (origin, input) in held {
             let at = ResumeDelivery { delivered_tick_us: self.now.tick, causal_wave: self.now.wave, ..origin };
             match input {
@@ -3471,7 +3496,8 @@ impl Hub<'_> {
         if cut.reader != ResumeReader::DB { return Ok(()); }
         let Some(x05) = self.live.as_ref().and_then(|live| live.x05.as_ref()) else { return Ok(()); };
         let (Some(target), Some(restart)) = (&x05.d_b.target, &x05.d_b.restart) else { return Ok(()); };
-        if restart.continued || target.pair.resume_recorded != cut.pair.resume_recorded { return Ok(()); }
+        if restart.request.phase != boundary::RestartPhase::BeforeCut || restart.continued
+            || target.pair.resume_recorded != cut.pair.resume_recorded { return Ok(()); }
         let Some(reopened_ref) = restart.reopened_ref.clone() else { return Ok(()); };
         let stop_ref = restart.stop_ref.clone();
         let position = target.position.clone();
@@ -3498,26 +3524,35 @@ impl Hub<'_> {
         let target = x05.d_b.target.as_ref().expect("D B cut boundary");
         let restart = x05.d_b.restart.as_ref().expect("D B restart");
         let original = &target.original;
-        let returned = ResumeDelivery { delivered_tick_us: at.delivered_tick_us, causal_wave: at.causal_wave, ..original.delivery };
-        let duplicate = reader_recovery::ReleasedInput {
-            reader: ResumeReader::DB, kind: reader_recovery::InputKind::L1, delivery: original.delivery,
-            raw_ref: original.reference.clone(),
-        };
+        let duplicate = original.ledger_entry();
+        let returned = ResumeDelivery { delivered_tick_us: at.delivered_tick_us, causal_wave: at.causal_wave, ..duplicate.delivery };
         let stop = reader_recovery::materialize_stopped_d(&attempt, &restart.stop_ref)?;
         let reopened = restart.reopened_ref.as_ref().ok_or_else(|| problem("D B redelivery requires committed reopen"))?;
         let relay = &mut self.upstream.as_mut().expect("resume").delivery.as_mut().expect("delivery").live;
         let before = relay.reader_recovery_context(ResumeReader::DB, |slot, _, _, _, _| {
             Ok(slot.as_ref().ok_or_else(|| problem("missing D B checkpoint before duplicate"))?.checkpoint())
         })?;
-        let report = relay.finalized(returned, original.block.clone(), original.commands)?;
-        check(report.source_ref == original.reference, "D B replay returned a different finalized original")?;
+        let (producer, kind) = match original {
+            DBOriginal::L1(original) => {
+                let report = relay.finalized(returned, original.block.clone(), original.commands)?;
+                check(report.source_ref == original.reference, "D B replay returned a different finalized original")?;
+                ("anvil", "d_l1_redelivery")
+            }
+            DBOriginal::Da { request, body, .. } => {
+                let outputs = relay.deliver_da(returned, request, body.clone())?;
+                check(outputs.iter().any(|item| matches!(item, DownstreamOutput::Evidence(reference)
+                    if reference.path.starts_with("rs03/live-da-delivery/"))),
+                    "D B original body was not redelivered via its named DA input")?;
+                ("da", "d_da_redelivery")
+            }
+        };
         let evidence = relay.reader_recovery_context(ResumeReader::DB, |slot, _, _, _, _| {
             let active = slot.as_ref().ok_or_else(|| problem("missing D B checkpoint after duplicate"))?;
             reader_recovery::verify_d_redelivery(&attempt, returned, &stop, reopened, &x05.d_b.inputs,
                 &duplicate, &before, active)
         })?;
         let position = target.position.clone();
-        self.capture_resume_event(returned, "anvil", "d_b", "d_l1_redelivery", report.source_ref, Some(&position), None)?;
+        self.capture_resume_event(returned, producer, "d_b", kind, duplicate.raw_ref, Some(&position), None)?;
         self.capture_resume_event(at, "hub", "d_b", "x05_duplicate", evidence, Some(&position), None)
     }
 
@@ -3542,10 +3577,67 @@ impl Hub<'_> {
                 if request.reader == ResumeReader::DB && let Some(x05) = self.live.as_mut().and_then(|live| live.x05.as_mut()) {
                     x05.record_d_b(reader_recovery::InputKind::Da, at, reference.clone());
                 }
-                self.capture_resume_event(at, "da", resume_capture_reader(request.reader), "d_da", raw, None, None)?;
+                self.capture_resume_event(at, "da", resume_capture_reader(request.reader), "d_da", raw.clone(), None, None)?;
+                self.resume_d_b_after_first_batch(&request, at, raw, reference.clone())?;
             }
         }
         self.resume_batch_outputs(outputs)
+    }
+
+    fn resume_d_b_after_first_batch(&mut self, da: &DaRequest, origin: ResumeDelivery, body: ResumeFileRef,
+        reference: ResumeFileRef) -> M1Result<()> {
+        if da.reader != ResumeReader::DB { return Ok(()); }
+        let Some(live) = self.live.as_ref() else { return Ok(()); };
+        let Some(x05) = live.x05.as_ref() else { return Ok(()); };
+        if x05.case_id != "B1-x05-after-first-batch" || x05.d_b.restart.is_some() { return Ok(()); }
+        let Some(applied) = live.applied_resume.as_ref() else { return Ok(()); };
+        let resume = applied.position;
+        let branch = applied.branch;
+        let attempt = self.root.parent().ok_or_else(|| problem("missing X05 attempt root"))?.to_owned();
+        let at = self.resume_delivery()?;
+        let live = self.live.as_mut().expect("live");
+        let x05 = live.x05.as_mut().expect("X05");
+        let boundary = live.boundary.as_mut().expect("X05 boundary");
+        let control = boundary.controls.get(&resume).ok_or_else(|| problem("D B first batch lacks its finalized control"))?;
+        let pair = control.pair.clone();
+        let position = ReplayPosition { key_us: control.activation_us, kind: ReplayKind::Resume, index: ReplayIndex::L1(resume) };
+        let relay = self.upstream.as_mut().expect("RESUME").delivery.as_mut().expect("delivery");
+        let store = relay.artifacts.clone();
+        let selected = relay.live.reader_recovery_after_first_batch(at, ResumeReader::DB, resume, da,
+            |proof, slot, _, _, _, _| {
+                check(proof.da_body_ref == body && proof.l1_source_ref == da.source_ref,
+                    "D B first-batch proof changed its actual named DA/L1 input")?;
+                let original = store.record("x05-first-batch-trigger", proof)?;
+                let point = reader_recovery::RecoveryPoint {
+                    id: x05.case_id.clone(), reader: ResumeReader::DB, stage: reader_recovery::Stage::AfterRecoveredBatch,
+                    resume: position.clone(), recovered_batch: Some(reader_recovery::RecoveredBatch {
+                        position: proof.position, first_height: proof.first_height, receipt_ref: proof.receipt_ref.clone(),
+                    }), trigger_ref: original,
+                };
+                let active = slot.as_ref().ok_or_else(|| problem("first-batch D B is not running"))?;
+                let prepared = reader_recovery::prepare_d(&attempt, at, point, active, &x05.d_b.inputs)?;
+                let recovered = boundary::RecoveredBatch {
+                    accepted: boundary::AcceptedBatch {
+                        position:proof.position,tx_hash:proof.transaction_hash,first:proof.first_height,
+                        last:proof.last_height,commitment:proof.commitment,raw_ref:proof.receipt_ref.clone(),
+                    },
+                    branch,parent_native_hash:proof.parent_native_hash,
+                };
+                let decision = boundary.observe(at, boundary::Observation::RestartPoint {
+                    reader:ResumeReader::DB,phase:boundary::RestartPhase::AfterFirstBatch,pair:&pair,
+                    checkpoint:prepared.checkpoint_ref(),recovered:Some(&recovered),
+                })?;
+                let Some(request) = decision.restart else { return Ok(None); };
+                let stopped = reader_recovery::retire_d(&attempt, at, prepared, slot)?;
+                Ok(Some((request, stopped.stop_ref().clone())))
+            })?.flatten();
+        let Some((request, stop_ref))=selected else { return Ok(()); };
+        x05.d_b.target = Some(DBRecoveryTarget {
+            pair,position:position.clone(), original:DBOriginal::Da { request:da.clone(),body,reference,delivery:origin }
+        });
+        x05.d_b.restart = Some(DBRestart {request,stop_ref:stop_ref.clone(),reopened_ref:None,resumed:false,continued:false});
+        self.capture_resume_event(at,"hub","d_b","x05_stopped",stop_ref,Some(&position),None)?;
+        self.schedule(self.now.tick,Event::ResumeReopenDB)
     }
 
     fn resume_deliver_cut(&mut self, pending: PendingHistoricalCut) -> M1Result<()> {
@@ -5179,11 +5271,11 @@ impl Hub<'_> {
                 let boundary = self.live.as_ref().expect("live").boundary.as_ref().expect("X05 boundary");
                 let observed = boundary.controls.get(&control.resume)
                     .ok_or_else(|| problem("D B cut gate has no verified authority control pair"))?;
-                let target = DBBeforeCut {
+                let target = DBRecoveryTarget {
                     pair: observed.pair.clone(),
                     position: ReplayPosition { key_us: observed.activation_us, kind: ReplayKind::Resume,
                         index: ReplayIndex::L1(control.resume) },
-                    original: NamedDBBlock { block: block.clone(), commands, delivery: at, reference: report.source_ref.clone() },
+                    original: DBOriginal::L1(NamedDBBlock { block: block.clone(), commands, delivery: at, reference: report.source_ref.clone() }),
                 };
                 self.live.as_mut().expect("live").x05.as_mut().expect("X05").d_b.target = Some(target);
             }
