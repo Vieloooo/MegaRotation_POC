@@ -1428,10 +1428,28 @@ impl Enabled {
         original["actual_next_block"] = json!(next);
         if next >= block {
             pending.released = true;
-            notes.push(Note::miss(
-                "tx_arrived_at_or_past_hold_slot",
-                Some(original),
-            ));
+            if next == block
+                && matches!(
+                    self.rule,
+                    Rule::HoldAuthorizedResume {
+                        directed_only: true,
+                        directed_authorization: Some(_),
+                        ..
+                    }
+                )
+            {
+                notes.push(Note::new(
+                    Status::Hit,
+                    "directed_resume_at_named_slot",
+                    Route::Pass,
+                    original,
+                ));
+            } else {
+                notes.push(Note::miss(
+                    "tx_arrived_at_or_past_hold_slot",
+                    Some(original),
+                ));
+            }
         } else {
             notes.push(Note::new(Status::Hit, "original_tx_held", route, original));
         }
@@ -2315,6 +2333,16 @@ mod tests {
             let kind = TxClass::VerifiedResume {
                 target_height: target,
             };
+            if let Rule::HoldAuthorizedResume {
+                directed_authorization,
+                ..
+            } = &mut selector.0.as_mut().unwrap().rule
+            {
+                *directed_authorization = Some(DirectedAuthorization {
+                    raw_tx_sha256: tx.raw_tx_ref.sha256.clone(),
+                    request_sha256: tx.request_or_job_ref.sha256.clone(),
+                });
+            }
             let receipt = selector.observe(origin, offer(kind, 32)).unwrap();
             assert_eq!(receipt.route, Route::HoldUntilBlock { block });
             assert_eq!(
@@ -2359,6 +2387,30 @@ mod tests {
             matched.observe(origin, offer()).unwrap().route,
             Route::HoldUntilBlock { block: 40 }
         );
+        let mut direct = input.selector();
+        if let Rule::HoldAuthorizedResume {
+            directed_authorization,
+            ..
+        } = &mut direct.0.as_mut().unwrap().rule
+        {
+            *directed_authorization = Some(DirectedAuthorization {
+                raw_tx_sha256: tx.raw_tx_ref.sha256.clone(),
+                request_sha256: tx.request_or_job_ref.sha256.clone(),
+            });
+        }
+        let hit = direct
+            .observe(
+                origin,
+                Observation::Tx {
+                    origin,
+                    next_block: 40,
+                    intent: &tx,
+                    class: TxClass::VerifiedResume { target_height: 67 },
+                },
+            )
+            .unwrap();
+        assert_eq!(hit.route, Route::Pass);
+        assert_eq!(hit.receipts[0].reason, "directed_resume_at_named_slot");
     }
 
     #[test]

@@ -31,6 +31,7 @@ pub(super) struct Port {
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
+    authority_values: bool,
 }
 
 impl Port {
@@ -62,6 +63,7 @@ impl Port {
             child,
             input,
             output,
+            authority_values: false,
         })
     }
 
@@ -73,7 +75,13 @@ impl Port {
         serde_json::to_writer(&mut *input, &command)?;
         input.write_all(b"\n")?;
         input.flush()?;
-        self.receive()
+        let mut reply = self.receive()?;
+        if self.authority_values {
+            reply.as_object_mut().and_then(|row| row.remove("value")).ok_or_else(||
+                problem(format!("RESUME Authority reply has no value: {reply}")))
+        } else {
+            Ok(reply)
+        }
     }
 
     fn receive(&mut self) -> M1Result<Value> {
@@ -107,6 +115,8 @@ pub(super) struct SuiteL1 {
     deployment_verified: bool,
     batch_reservation: Option<batch_services::transaction::LegacyTerms>,
     queued: Vec<(L1Enqueue, L1EnqueueReceipt, u64)>,
+    submit_records: std::collections::BTreeMap<Hash32, (l1_adapter::Command, l1_adapter::Reply)>,
+    caller_frontier: std::collections::BTreeMap<u64, u64>,
     deployment: String,
     deployment_hash: String,
     next_id: u64,
@@ -160,7 +170,9 @@ impl SuiteL1 {
         let contracts = artifact.parent().and_then(Path::parent)
             .filter(|path| path.join("CommitteeControlAuthority.sol/CommitteeControlAuthority.json") == artifact)
             .ok_or_else(|| problem("invalid bound Authority artifact path"))?;
-        Self::boot(root, inputs, FINALITY_US, &python, &script, &anvil, contracts)
+        let host = Self::boot(root, inputs, FINALITY_US, &python, &script, &anvil, contracts)?;
+        host.signing.borrow_mut().authority_values = true;
+        Ok(host)
     }
 
     fn boot(
@@ -179,7 +191,7 @@ impl SuiteL1 {
             .stderr(File::create(root.join("l1-port.stderr"))?).spawn()?;
         let input = child.stdin.take();
         let output = BufReader::new(child.stdout.take().ok_or_else(|| problem("missing Force L1 child stdout"))?);
-        let mut port = Port { child, input, output };
+        let mut port = Port { child, input, output, authority_values: false };
         let bootstrap = port.receive()?;
         let config: l1_adapter::Config = serde_json::from_value(bootstrap["config"].clone())?;
         check(config.chain_id == inputs.config.chain_id && config.slot_seconds * 1_000_000 == inputs.config.l1_block_us
@@ -196,7 +208,10 @@ impl SuiteL1 {
         let mut host = Self { gateway, config, signers, signing: Rc::new(RefCell::new(port)),
             deployment: string(&bootstrap,"deployment_raw")?, deployment_hash: string(&bootstrap,"deployment_hash")?,
             next_id: 1, directory, next_nonce:0, included_slot:0, finalized_slot:0,
-            deployment_verified:false, batch_reservation:None, queued:Vec::new() };
+            deployment_verified:false, batch_reservation:None, queued:Vec::new(),
+            submit_records: std::collections::BTreeMap::new(),
+            caller_frontier: std::collections::BTreeMap::from([(0, 0)]),
+        };
         host.record_rpc(0)?;
         Ok(host)
     }
@@ -272,12 +287,56 @@ impl SuiteL1 {
     }
 
     pub fn cursor(&mut self, reader: &str, height: u64) -> M1Result<Result<batch_services::accepted_view::CurrentCursor, batch_services::accepted_view::ReadError>> {
+        self.cursor_with_trace(reader, height).map(|(_, cursor)| cursor)
+    }
+
+    pub fn cursor_with_trace(
+        &mut self, reader: &str, height: u64,
+    ) -> M1Result<(Vec<(l1_adapter::Command, l1_adapter::Reply)>,
+        Result<batch_services::accepted_view::CurrentCursor, batch_services::accepted_view::ReadError>)> {
         if !self.deployment_verified {
-            return Ok(Err(batch_services::accepted_view::ReadError::Wait("Force Inbox deployment not ready".into())));
+            return Ok((Vec::new(), Err(batch_services::accepted_view::ReadError::Wait("Inbox deployment not ready".into()))));
         }
         let (records, result) = self.gateway.read_current_cursor(&mut self.next_id, reader, height);
-        for (command, reply) in records { self.record(&command,&reply)?; }
-        Ok(result)
+        for (command, reply) in &records { self.record(command,reply)?; }
+        Ok((records, result))
+    }
+
+    /// Record the nonce prefix from the controller's successful Mine result.
+    /// Reverted transactions consume an Ethereum account nonce as well.
+    pub fn note_mined_caller(&mut self, height: u64, block: &Value) -> M1Result<()> {
+        let mut nonce = *self.caller_frontier.get(&height.checked_sub(1)
+            .ok_or_else(||problem("genesis cannot be mined"))?)
+            .ok_or_else(||problem("caller nonce prefix missing prior block"))?;
+        let rows = block["header_and_transactions"]["transactions"].as_array()
+            .ok_or_else(||problem("missing actual mined transactions"))?;
+        for tx in rows.iter().filter(|tx| tx["from"] == self.config.submitter) {
+            let tx_nonce = tx["nonce"].as_str().and_then(|s|s.strip_prefix("0x"))
+                .and_then(|n|u64::from_str_radix(n,16).ok());
+            check(tx_nonce == Some(nonce), "mined caller nonce is not contiguous")?;
+            nonce=nonce.checked_add(1).ok_or_else(||problem("caller nonce overflow"))?;
+        }
+        self.caller_frontier.insert(height,nonce);
+        Ok(())
+    }
+
+    pub fn batch_queue_evidence(&self, finalized: u64)
+        -> M1Result<(Vec<super::resume_suite::downstream::live::capability::ReleasedBatch>, Vec<Value>)> {
+        use super::resume_suite::downstream::live::capability::ReleasedBatch;
+        let nonce = *self.caller_frontier.get(&finalized)
+            .ok_or_else(||problem("missing actual finalized caller nonce"))?;
+        let mut releases=Vec::new();
+        let mut original=Vec::new();
+        for (action, receipt, _) in &self.queued {
+            if action.nonce < nonce { continue; }
+            check(action.lane == super::force_suite::types::L1Lane::Batch,
+                "control transaction occupies the caller nonce suffix")?;
+            let (command,reply)=self.submit_records.get(&action.tx_hash)
+                .ok_or_else(||problem("missing original caller submit reply"))?;
+            releases.push(ReleasedBatch {action:action.clone(),receipt:receipt.clone()});
+            original.push(json!({"command":command,"reply":reply}));
+        }
+        Ok((releases,original))
     }
 
     pub fn enqueue(&mut self, archive_root: &Path, tick: u64, action: L1Enqueue, hide_reply: bool) -> M1Result<L1EnqueueReceipt> {
@@ -298,7 +357,8 @@ impl SuiteL1 {
         let queued_path = self.directory.join(format!("queue-{sequence:08}.json"));
         super::worker::durable_file(&queued_path,&serde_json::to_vec(&json!({"queue_seq":sequence,"slot":slot,"action":action}))?)?;
         ready(&self.apply(l1_adapter::Action::Tick { reference_us:tick })?)?;
-        let reply = self.apply(l1_adapter::Action::Submit { raw:batch_services::crypto::hex(&raw) })?;
+        let submit = l1_adapter::Action::Submit { raw:batch_services::crypto::hex(&raw) };
+        let reply = self.apply(submit.clone())?;
         let status = match &reply.outcome {
             l1_adapter::Outcome::Ready { result } => {
                 check(result["submitted_tx_hash"] == batch_services::crypto::hex(action.tx_hash.as_bytes()), "Anvil queued a different transaction")?;
@@ -310,6 +370,7 @@ impl SuiteL1 {
         let receipt = L1EnqueueReceipt { queue_seq:sequence, tx_hash:action.tx_hash, status };
         super::worker::durable_file(&self.directory.join(format!("queue-{sequence:08}-reply.json")),&serde_json::to_vec(&receipt)?)?;
         self.queued.push((action,receipt.clone(),slot));
+        self.submit_records.insert(receipt.tx_hash,(l1_adapter::Command{id:reply.id,action:submit},reply));
         self.next_nonce += 1;
         Ok(receipt)
     }
