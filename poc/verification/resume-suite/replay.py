@@ -1,13 +1,16 @@
 """Decoders and source-based replay for v1 evidence wired by the runner."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from importlib.util import module_from_spec, spec_from_file_location
 import struct
 import subprocess
 import sys
 
-from archive import HERE, REPO, decode, digest, uint
-from rules import CONTROL_DELAY, D_READERS, G_READERS, SIGNERS, cut_position
+from archive import HERE, REPO, decode, digest, l1_position, uint
+from d_inputs import advance as advance_d, authenticate, read_events as read_d_inputs
+from prefixes import d_rows, hex_value, l1_records
+from rules import CONTROL_DELAY, DRIVER_READER, D_READERS, G_READERS, SIGNERS, cut_position
 
 VERIFICATION = HERE.parent
 
@@ -24,13 +27,27 @@ NATIVE = load_codec("rs05_native_wire", "m2-healthy-force/wire.py")
 PROTO = NATIVE.NativeProto(REPO / "poc/proto/native.proto")
 
 
+@dataclass
+class Derived:
+    block: int
+    tick_us: int
+    event_seq: int
+    source: dict
+    by_height: dict
+    controls: list
+    resumes: list
+    batches: list
+    committee: list
+
+
 def pelg(data, label):
     """Use the public codec's framing and retain RESUME descriptor bytes."""
     reader = WIRE.Reader(data, label, "little")
     reader.expect(b"PELG\x01\x00")
     source = reader.frame(256).decode("ascii")
     q, key_us, proposal_us = (reader.uint(8) for _ in range(3))
-    reader.check(bool(source) and reader.uint(1) == 1, "invalid finalized publication header")
+    live = reader.uint(1)
+    reader.check(bool(source) and live in (0, 1), "invalid finalized publication header")
     finalized_us = reader.uint(8)
     reader.check(finalized_us >= proposal_us, "finalization before proposal")
     objects = []
@@ -47,8 +64,9 @@ def pelg(data, label):
             descriptor, target, proof = obj.frame(16_384), obj.digest(), obj.frame(32_768)
             objects.append(("proof", target, digest(descriptor), digest(proof), index))
         obj.finish(None)
+    reader.check(live or not objects, "frozen-timestamp block contains publication objects")
     return reader.finish(dict(source=source, q=q, key_us=key_us, finalized_us=finalized_us,
-                              objects=objects))
+                              proposal_us=proposal_us, live=bool(live), objects=objects))
 
 
 def h3rs(raw, label):
@@ -198,7 +216,7 @@ def public_inputs(events, results):
 
 def final_and_public(events, results, public, archive, profile, materials, manifest, helper):
     """Join exact Final bytes to their first complete public position per reader."""
-    witnesses = {}
+    witnesses, verified_bodies = {}, {}
     effects, signatures = ack_effects(events, archive, manifest, results)
     observed_proofs, delivered = defaultdict(set), defaultdict(set)
     args = manifest.get("final_inputs")
@@ -258,20 +276,27 @@ def final_and_public(events, results, public, archive, profile, materials, manif
             if number != context[field]:
                 raise ValueError("verified proposal prefix differs from native round")
         subject = proof[:cursor + 32]
+        backed = True
         for signer in context["signer_pids"]:
             signed = signatures.get((signer, bytes.fromhex(cid), context["view"], 3))
             if signed is None or signed[1] >= event.row["seq"]:
+                backed = False
                 results.add(event, "INCONCLUSIVE", "Final/sign-audit", "regional", "finalize vote source",
                             {"pid": signer, "view": context["view"]}, None, event.raw)
             elif signed[0][0] != subject:
+                backed = False
                 results.add(event, "FAIL", "Final/sign-audit", "regional", "finalize vote subject",
                             subject.hex(), signed[0][0].hex(), event.raw)
-        witnesses[key] = ancestry
-        results.ok(event, "Final/effects", "regional")
+        if backed:
+            witnesses[key] = ancestry
+            for b in chain:
+                physical = WIRE.decode_physical(b, event.raw.relative)
+                verified_bodies[cid, physical["physical"]] = physical, desc, event
+            results.ok(event, "Final/effects", "regional")
 
     bodies, proofs, first, tips = (defaultdict(dict) for _ in range(4))
     for event in events:
-        if event.reader not in G_READERS:
+        if event.reader not in G_READERS | SIGNERS:
             continue
         reader = event.reader
         if event.raw is not None and event.raw.sha256 in public and event.row["outcome"] == "COMMITTED":
@@ -296,22 +321,31 @@ def final_and_public(events, results, public, archive, profile, materials, manif
             for identity, proof_pos in proofs[reader].items():
                 if all(body in bodies[reader] for body in witnesses[identity]):
                     bound = max(proof_pos, *(bodies[reader][body] for body in witnesses[identity]))
-                    first[reader][identity[0]] = min(bound, first[reader].get(identity[0], bound))
+                    target = identity[0]
+                    if target not in first[reader] or bound < first[reader][target][0]:
+                        first[reader][target] = (bound, block["key_us"], block["finalized_us"])
         if event.row["kind"] == "g_append" and event.outcome is not None:
             value = decode(event.outcome.raw)
-            physical = value["physical_hash"]
+            physical = hex_value(value["physical_hash"])
             if physical not in first[reader]:
                 results.add(event, "INCONCLUSIVE", "G/first-complete", "g", "v10 GFR §4.2",
                             "verified proof and all physical ancestors in this prefix", None, event.outcome)
-            elif value["first_complete_q"] != first[reader][physical][0]:
+            elif value["first_complete_q"] != first[reader][physical][0][0]:
                 results.add(event, "FAIL", "G/first-complete", "g", "v10 GFR §4.2",
-                            first[reader][physical][0], value["first_complete_q"], event.outcome)
+                            first[reader][physical][0][0], value["first_complete_q"], event.outcome)
             else:
+                cid = hex_value(value["cid"])
+                original = verified_bodies.get((cid, physical))
+                if original is None:
+                    results.add(event, "FAIL", "G/selected-cid", "g", "same native certificate CID",
+                                cid, physical, event.outcome)
+                    continue
+                results.g_witnesses.append((event, original, first[reader][physical]))
                 results.ok(event, "G/first-complete", "g")
 
 
 def replay_d(events, results, archive, profile, materials, manifest):
-    indexes = {key: defaultdict(dict) for key in ("da", "l1")}
+    indexes = {key: defaultdict(dict) for key in ("da", "l1", "delivered_l1")}
     readers = D_READERS | SIGNERS
     regional_bytes = {event.raw.sha256 for event in events if event.raw is not None and
                       event.row["kind"] in ("g_append", "g_commit", "regional_result")}
@@ -336,7 +370,6 @@ def replay_d(events, results, archive, profile, materials, manifest):
     from independent_codec import keccak256
     from independent_reference import state_bytes
     from receipt_checker import q
-    from verified_inputs import project
 
     authority = archive.ref(arguments["committee_artifact"])
     genesis_blob = archive.ref(arguments["genesis"])
@@ -356,6 +389,15 @@ def replay_d(events, results, archive, profile, materials, manifest):
                 != config["genesis_state_root"]):
         raise ValueError("genesis differs from public configuration")
     credits = WIRE.decode_dep(materials["dep"].raw, materials["dep"].relative)
+    audited, verified_receipts = None, None
+    if arguments.get("l1_bundle") and arguments.get("driver_trace"):
+        from check_l1 import audit
+        canonical = decode(archive.ref(arguments["l1_bundle"]).raw)
+        audited = audit(canonical, decode(archive.ref(arguments["driver_trace"]).raw))
+        verified_receipts = authenticate(canonical, authority.path)
+        results.l1_send_ticks = audited["submit_us"]
+        results.l1_finalized = audited["finalized_us"]
+        results.l1_read = audited["read_us"]
     for event in isolated:
         reader, kind = event.reader, event.row["kind"]
         if kind == "d_da":
@@ -363,35 +405,67 @@ def replay_d(events, results, archive, profile, materials, manifest):
             indexes["da"][reader][commitment] = event.raw.relative
         elif kind == "d_l1_prefix":
             indexes["l1"][reader] = event.raw
+        elif kind == "d_l1_block":
+            indexes["delivered_l1"][reader][event.raw.sha256] = event
         elif kind == "d_snapshot" and event.outcome is not None:
-            original = indexes["l1"].get(reader)
+            snapshot = decode(event.outcome.raw)
+            is_chained = {"genesis", "previous", "reader", "rows"} <= snapshot.keys()
+            original = event.outcome if is_chained else indexes["l1"].get(reader)
             if original is None:
                 results.add(event, "INCONCLUSIVE", "D/inputs", "d", "independent derivation",
                             f"{reader} original finalized L1 prefix", None, event.outcome)
                 continue
             try:
-                bundle = decode(original.raw)
+                if is_chained:
+                    if audited is None:
+                        raise FileNotFoundError("canonical RPC bundle and original driver trace")
+                    blocks, receipts = l1_records(archive, event.row["raw_ref"], reader,
+                                                  indexes["delivered_l1"][reader])
+                    bundle = {**canonical, "blocks": blocks, "receipts": receipts,
+                              "historicalCursorReads": []}
+                    _, claimed = d_rows(archive, event.row["outcome_ref"], reader, genesis)
+                else:
+                    bundle = decode(original.raw)
+                    claimed = snapshot["blocks"]
                 if bundle["config"]["configRef"].lower().removeprefix("0x") != config["ref"]:
                     raise ValueError("receipt bundle public configuration differs")
-                committee, _, headers, batches, resumes = project(
-                    bundle, authority.path, indexes["da"][reader], archive.root,
-                )
+                if audited is not None:
+                    expected_blocks = canonical["blocks"][:len(bundle["blocks"])]
+                    txs = {tx["hash"].lower() for block in expected_blocks for tx in block["transactions"]}
+                    expected_receipts = {r["transactionHash"].lower(): r for r in canonical["receipts"]
+                                         if r["transactionHash"].lower() in txs}
+                    actual_receipts = {r["transactionHash"].lower(): r for r in bundle["receipts"]}
+                    if bundle["blocks"] != expected_blocks or expected_receipts != actual_receipts:
+                        raise ValueError("reader RPC originals differ from the canonical driver history")
+                committee, ledger, headers, work = read_d_inputs(
+                    bundle, authority.path, indexes["da"][reader], archive, verified_receipts)
                 if len(committee.members) != 3 or committee.threshold != 2:
                     raise ValueError("expected the frozen 2-of-3 committee")
                 timestamps = {height: q(header["timestamp"]) * 1_000_000 for height, header in headers.items()}
                 complete = max(timestamps)
-                model = Derive(config, genesis, credits, timestamps,
-                               profile["sequence_window_blocks"]).advance(complete, batches, resumes)
+                if audited is not None:
+                    delivered = audited["read_us"].get(DRIVER_READER[reader], {})
+                    if any(height != 0 and (height not in delivered or delivered[height] > event.tick
+                           or header != canonical["blocks"][height]) for height, header in headers.items()):
+                        raise ValueError("claimed L1 view crosses its original delivery frontier")
+                model = Derive(config, genesis, credits, timestamps, profile["sequence_window_blocks"])
+                batches, resumes, waiting = advance_d(model, complete, work)
             except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
                 results.add(event, "INCONCLUSIVE", "D/inputs", "d", "independent derivation",
                             f"{reader} complete authenticated inputs with opened DA", str(error), original)
                 continue
-            snapshot = decode(event.outcome.raw)
-            claimed = snapshot["blocks"]
-            if len(claimed) != len(model.blocks) or snapshot["through_block"] != complete:
+            declared = model.complete if is_chained else snapshot["through_block"]
+            if waiting:
+                reported = event.row["l1_position"]
+                if (event.row["outcome"] != "WAIT" or reported is None or l1_position(reported) != waiting[0]):
+                    results.add(event, "FAIL", "D/accepted-da-wait", "d", "unresolved DA blocks exact cursor position",
+                                waiting, {"outcome": event.row["outcome"], "position": reported}, original)
+                    continue
+                results.ok(event, "D/accepted-da-wait", "d")
+            if len(claimed) != len(model.blocks) or declared != model.complete:
                 results.add(event, "FAIL", "D/frontier", "d", "derived prefix at complete L1 block",
-                            {"blocks": len(model.blocks), "through_block": complete},
-                            {"blocks": len(claimed), "through_block": snapshot["through_block"]}, event.outcome)
+                            {"blocks": len(model.blocks), "through_block": model.complete},
+                            {"blocks": len(claimed), "through_block": declared}, event.outcome)
                 continue
             for item, expected in zip(claimed, model.blocks, strict=True):
                 try:
@@ -403,11 +477,21 @@ def replay_d(events, results, archive, profile, materials, manifest):
                     break
             else:
                 results.ok(event, "D/native-row", "d")
+                if audited is not None:
+                    verified = Derived(model.complete, event.tick, event.row["seq"], original.loc(),
+                                       {row["metadata"][0]: row for row in model.blocks},
+                                       [r for r in ledger["events"] if r["kind"] in ("ResumeRecorded", "ForceRecorded")],
+                                       resumes, batches, [bytes(m).hex() for m in committee.members])
+                    results.d_frontiers[reader] = verified
+                    results.d_history[reader].append(verified)
             for resume in resumes:
                 prefix = model.cuts[resume.position]
                 anchor = prefix[resume.target - genesis["state"]["metadata"]["height"] - 1]
                 evidence = (resume.target, anchor["metadata"][2], anchor["native_hash"], anchor["post_state_root"])
                 results.derived_anchors[reader, resume.position] = evidence
+                if audited is not None and results.d_frontiers.get(reader) is not None and (
+                        results.d_frontiers[reader].event_seq == event.row["seq"]):
+                    results.d_cuts.setdefault((reader, resume.position), (event.row["seq"], anchor, resume))
             for cut in snapshot.get("cuts", []):
                 position = cut_position(cut)
                 resume = next((row for row in resumes if row.position == position), None)

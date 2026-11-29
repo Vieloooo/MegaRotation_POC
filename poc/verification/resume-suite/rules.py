@@ -10,6 +10,8 @@ CONTROL_DELAY = 10 * SECOND
 SIGNERS = {"signer0", "signer1", "signer2"}
 G_READERS = {"gfr_a", "gfr_b"}
 D_READERS = {"d_a", "d_b"}
+DRIVER_READER = {"gfr_a": "public-a", "gfr_b": "public-b", "d_a": "d-a", "d_b": "d-b",
+                 "signer0": "signer-0", "signer1": "signer-1", "signer2": "signer-2"}
 
 
 def issue(check_id, stream, rule, expected, actual, evidence, at=None):
@@ -25,6 +27,17 @@ class Results:
     prefix: dict = field(default_factory=dict)
     blocked: dict = field(default_factory=dict)
     derived_anchors: dict = field(default_factory=dict)
+    d_frontiers: dict = field(default_factory=dict)
+    d_history: dict = field(default_factory=lambda: defaultdict(list))
+    d_cuts: dict = field(default_factory=dict)
+    g_witnesses: list = field(default_factory=list)
+    g_verified: dict = field(default_factory=dict)
+    g_history: dict = field(default_factory=lambda: defaultdict(list))
+    releases: dict = field(default_factory=dict)
+    release_frontier: int | None = None
+    l1_send_ticks: dict = field(default_factory=dict)
+    l1_finalized: dict = field(default_factory=dict)
+    l1_read: dict = field(default_factory=dict)
 
     def add(self, event, status, check_id, stream, rule, expected, actual, original=None):
         evidence = [event.location]
@@ -55,6 +68,8 @@ def ordered_public(events, results):
     last = {}
     for event in events:
         if event.reader not in G_READERS or event.position is None:
+            continue
+        if event.row["kind"] not in {"gfr_resume", "g_replace", "gfr_expire", "g_expire", "g_append", "g_commit"}:
             continue
         status = event.row["outcome"]
         if status not in {"COMMITTED", "WAIT"}:
@@ -191,6 +206,8 @@ def governance_checks(events, results, public_blocks):
         if event.row["kind"] != "governance_release":
             continue
         release = decode(event.raw.raw)
+        if "approvals" not in release:
+            continue  # The RS04 release-intent adapter handles this original format.
         approvals = release["approvals"]
         identities = {row["reader"] for row in approvals}
         if len(approvals) != 2 or len(identities) != 2 or not identities <= SIGNERS or any(

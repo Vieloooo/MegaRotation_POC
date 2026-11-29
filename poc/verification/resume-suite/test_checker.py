@@ -7,14 +7,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from jsonschema import Draft202012Validator
 
-from archive import HERE, REPO, decode, digest
+from archive import Archive, HERE, REPO, decode, digest
 from check import check
+from d_inputs import advance
+from prefixes import projection
 from replay import pelg
-from rules import motion, recovery_reason, target_height
+from rules import Results, motion, recovery_reason, target_height
+from suite import Case, long_schedule, terminal
 
 SAMPLES = REPO / "poc/docs/resume-suite/rs01/interface-samples"
 
@@ -133,6 +137,61 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(pelg(raw, "heartbeat")["key_us"], 24_000_000)
         with self.assertRaises(ValueError):
             pelg(raw + b"\0", "trailing byte")
+
+    def test_case_gates_can_pass_and_require_dual_execution(self):
+        results = Results()
+        results.l1_finalized = {7: 15_500_000}
+        results.release_frontier = 16_000_000
+        row = {"native_hash": "abc", "post_state_root": "def", "metadata": [2, 12_000_000, 4],
+               "kept": ["transfer"], "tick_us": 13_021_000}
+        for reader in ("d_a", "d_b"):
+            results.d_frontiers[reader] = SimpleNamespace(
+                block=7, by_height={2: row}, resumes=[], controls=[], source={"artifact": "D", "record": "h2"})
+        for reader in ("gfr_a", "gfr_b"):
+            results.g_verified[reader, 2] = row
+        scenario = {"case_id": "E1", "end": {"hard_end_us": 16_000_000}}
+        case = Case(results, {"termination": "complete", "last_tick_us": 16_000_000})
+        terminal(case, scenario)
+        self.assertFalse(results.gaps or results.differences)
+        self.assertIn("case/independent-window", results.passed)
+        del results.d_frontiers["d_b"]
+        terminal(case, scenario)
+        self.assertEqual(results.gaps[-1]["check_id"], "D/d_b/frontier")
+
+    def test_unopened_in_block_da_preserves_earlier_cut(self):
+        cut1, cut2 = SimpleNamespace(target=3, position=(9, 0, 1)), SimpleNamespace(target=5, position=(9, 2, 1))
+        cuts, falls = [], []
+        model = SimpleNamespace(complete=-1, meta=[0], at_end={},
+                                override=lambda r: cuts.append(r.position), fallback=lambda: falls.append(model.complete))
+        _, resumes, pending = advance(model, 9, [
+            ((9, 0, 0), cut1), ((9, 1, 0), "0xunopened"), ((9, 2, 0), cut2)])
+        self.assertEqual(resumes, [cut1])
+        self.assertEqual(pending, ((9, 1, 0), "0xunopened"))
+        self.assertEqual(cuts, [(9, 0, 1)])
+        self.assertEqual(falls[-1], 8)
+
+    def test_reader_prefix_projection_is_exact_and_local(self):
+        root = self.put("root.json", dict(reader="signer0", previous=None,
+                        genesis={"anchor": {"block": {"height": 0}}, "native_hash": [1]*32}, rows=[]))
+        item = {"native_block": {"parent": [1]*32, "metadata": {"height": 1}}, "native_hash": [2]*32}
+        tip = self.put("tip.json", dict(reader="signer0", previous=root, genesis=None, rows=[item]))
+        projected = self.put("projection.json", dict(source_ref=tip, genesis_height=0, hashes=[[1]*32, [2]*32]))
+        archive = Archive(self.root)
+        self.assertEqual(projection(archive, tip, projected, "signer0"), [item])
+        with self.assertRaises(ValueError):
+            projection(archive, tip, projected, "signer1")
+        with self.assertRaises(ValueError):
+            projection(archive, projected, None, "signer0")
+        (self.root / "root.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            projection(archive, tip, None, "signer0")
+
+    def test_original_n64_schedule(self):
+        scenario = decode((REPO / "poc/scenarios/resume-suite/cases/resume-long-v2.json").read_bytes())
+        results = Results()
+        long_schedule(scenario, Case(results, {}))
+        self.assertEqual(results.passed, {"long/schedule"})
+        self.assertFalse(results.differences)
 
 
 if __name__ == "__main__":
