@@ -30,6 +30,8 @@ use std::{
 
 #[path = "capability.rs"]
 pub mod capability;
+#[path = "old_batch_drain.rs"]
+pub mod old_batch_drain;
 
 /// The actual source and ancestry for the ResultKey in a committed Append effect.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -910,6 +912,15 @@ impl LiveDelivery {
         at: Delivery,
         evidence: Capabilities,
     ) -> PortResult<DeliveryView> {
+        check(
+            evidence.pending_advance_bound.is_none()
+                || self
+                    .port
+                    .batch
+                    .as_ref()
+                    .is_none_or(|batch| batch.old_batch_drain.is_none()),
+            "scoped old batch bounds require named capability delivery",
+        )?;
         self.port.observe_capabilities(at, evidence)
     }
 

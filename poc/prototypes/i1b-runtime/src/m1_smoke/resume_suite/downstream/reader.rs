@@ -750,6 +750,24 @@ impl Reader {
         self.capabilities = None;
     }
 
+    pub(crate) fn old_batch_drain_inputs(
+        &self,
+        block: &L1BlockRef,
+        accepted: &AcceptedRecord,
+    ) -> Option<(&FileRef, &FileRef)> {
+        let own = self.blocks.get(&block.height)?;
+        if &own.identity != block
+            || !own.block.accepted().iter().any(|row| {
+                row.position() == accepted.position()
+                    && row.identity() == accepted.identity()
+                    && row.submission() == accepted.submission()
+            })
+        {
+            return None;
+        }
+        Some((&own.reference, self.da.get(&accepted.commitment())?))
+    }
+
     pub(crate) fn capabilities(
         &mut self,
         at: Delivery,
