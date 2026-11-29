@@ -338,6 +338,76 @@
       ],
       "check": "恢复锚材料晚至首槽整槽错过。核对旧身份终态、本地有效槽和原生 padding。"
     },
+    "B1-x05-before-cut": {
+      "scenario": "cases/B1-x05-before-cut.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查"
+      ],
+      "check": "D B 在生成真实历史切面前，按同一持久状态和已证 L1/DA 重开。核对 checkpoint、CID、原位重放与从 genesis 逐高复算。"
+    },
+    "B1-x05-after-apply": {
+      "scenario": "cases/B1-x05-after-apply.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查"
+      ],
+      "check": "GFR B 在持久应用真实 RESUME 后重开。核对 checkpoint、CID、原位重放与从 genesis 逐高复算。"
+    },
+    "B1-x05-after-first-batch": {
+      "scenario": "cases/B1-x05-after-first-batch.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "RS02 实际具名重开、RS01 原生调度及 RS05 X05 分段检查"
+      ],
+      "check": "D B 在首个恢复批次真实收录后重开并重放该原始前缀。核对 checkpoint、CID、原位重放与从 genesis 逐高复算。"
+    },
+    "E2-t11-late-expired": {
+      "scenario": "cases/E2-t11-late-expired.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "真实 h68 已授权释放及 RS05 T11 过期终点"
+      ],
+      "check": "只延迟实际已授权的 h68 原交易至 b41。若成功，act=92 秒大于 Expire(h69)=91 秒，对齐后 HALT 且无可运行分配。"
+    },
+    "E2-t11-expire-equality": {
+      "scenario": "cases/E2-t11-expire-equality.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "独立授权原始 h67 与 RS05 T11 同键阶段判定"
+      ],
+      "check": "只消费独立授权的原始 h67，实际 b40 收录时 act=Expire(h68)=90 秒。比较同键先分配、再处理 Expire。缺实际原请求则未命中。"
+    },
+    "B1-t14-fill-wait": {
+      "scenario": "cases/B1-t14-fill-wait.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "RS01 具名逐高切面输入及 RS05 T14 整步 WAIT 检查"
+      ],
+      "check": "只扣 GFR B 的真实历史切面 h′ 必需依赖。A 可继续，B 在原位 WAIT，补齐后原子应用一次。"
+    },
+    "B1-t14-first-child-wait": {
+      "scenario": "cases/B1-t14-first-child-wait.json",
+      "input_status": "PREPARED",
+      "execution": "NOT_RUN",
+      "layer": "end_to_end",
+      "required_adapters": [
+        "RS01 具名逐高首子块输入及 RS05 T14 首子块 WAIT 检查"
+      ],
+      "check": "GFR B 已应用 h′ 后，只扣自身验证 h′+1 的真实依赖。原 h′ 分配依然提交，B 在首子块等待。"
+    },
     "resume-long-v2": {
       "scenario": "cases/resume-long-v2.json",
       "input_status": "PREPARED",
