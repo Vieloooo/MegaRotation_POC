@@ -195,6 +195,15 @@ struct Fixture<'a> {
     port: Committee<'a, FixtureHost>,
     event: u64,
     started: PathBuf,
+    last_observations: [Option<FixtureObservation>; 3],
+}
+
+#[derive(Clone, Copy)]
+struct FixtureObservation {
+    q: u64,
+    theta: u64,
+    facts: Facts,
+    sampled_at: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -278,6 +287,7 @@ impl<'a> Fixture<'a> {
             port,
             event: 0,
             started,
+            last_observations: [None; 3],
         }
     }
 
@@ -342,6 +352,64 @@ impl<'a> Fixture<'a> {
         theta: u64,
         facts: Facts,
     ) -> Vec<GovernanceOutput> {
+        self.refresh_before(tick);
+        self.install_snapshot(
+            signer,
+            FixtureObservation {
+                q,
+                theta,
+                facts,
+                sampled_at: tick,
+            },
+        )
+    }
+
+    fn refresh_before(&mut self, tick: u64) {
+        // Clock refreshes arrive independently of finalized Espresso tips.
+        // Only recent observations can contribute to the next ordering sample.
+        const REFRESH_US: u64 = 80_000;
+        loop {
+            let Some(next) = self
+                .last_observations
+                .iter()
+                .flatten()
+                .filter(|old| tick.saturating_sub(old.theta) <= SEC)
+                .map(|old| old.sampled_at + REFRESH_US)
+                .filter(|next| *next >= self.port.state.last_tick && *next < tick)
+                .min()
+            else {
+                return;
+            };
+            for signer in 0..3 {
+                if let Some(old) = self.last_observations[signer]
+                    && tick.saturating_sub(old.theta) <= SEC
+                    && old.sampled_at + REFRESH_US == next
+                {
+                    no_submit(&self.install_snapshot(
+                        signer,
+                        FixtureObservation {
+                            sampled_at: next,
+                            ..old
+                        },
+                    ));
+                }
+            }
+            no_submit(&self.poll(next));
+        }
+    }
+
+    fn install_snapshot(
+        &mut self,
+        signer: usize,
+        snapshot: FixtureObservation,
+    ) -> Vec<GovernanceOutput> {
+        self.last_observations[signer] = Some(snapshot);
+        let FixtureObservation {
+            q,
+            theta,
+            facts,
+            sampled_at: tick,
+        } = snapshot;
         let at = self.at(theta, tick);
         let run_id = self.port.config.run_id;
         let config_hash = self.port.config.config_hash;
