@@ -492,6 +492,7 @@ enum Event {
     ResumeProbeReply(super::force_suite::types::ProbeRequest),
     ResumeProbeClose(u64, RegionId),
     ResumeGovPoll,
+    ResumeHistoricalCut(PendingHistoricalCut),
     ResumeCapability(ResumeReader,u64,Arc<super::resume_suite::downstream::live::capability::CapabilitySample>),
     ResumeAnchorWork(ResumeReader, RegionId, u64, Pid, super::resume_suite::live_governance::anchor_path::Request),
     ResumeAnchorCommit(ResumeReader, RegionId, u64,
@@ -556,6 +557,14 @@ enum Event {
 
 const RESUME_SIGNERS: [ResumeReader; 3] = [ResumeReader::Signer0, ResumeReader::Signer1, ResumeReader::Signer2];
 
+fn cut_recipient(reader: ResumeReader) -> ResumeReader {
+    match reader {
+        ResumeReader::DA => ResumeReader::GfrA,
+        ResumeReader::DB => ResumeReader::GfrB,
+        other => other,
+    }
+}
+
 fn resume_capture_reader(reader: ResumeReader) -> &'static str {
     match reader {
         ResumeReader::GfrA => "gfr_a",
@@ -607,7 +616,24 @@ struct LiveResume<'a> {
     completed_recovery: Option<u64>,
     capability_sample: Option<CapabilityAttempt>,
     capability_revision: u64,
-    pending_cuts: Vec<super::resume_suite::api::HistoricalCut>,
+    pending_cuts: Vec<PendingHistoricalCut>,
+    cut_witnesses: BTreeMap<(ResumeReader, L1Position), CutWitness>,
+}
+
+struct PendingHistoricalCut {
+    cut: super::resume_suite::api::HistoricalCut,
+    produced: ResumeDelivery,
+    delivered: Option<ResumeDelivery>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct CutWitness {
+    source_reader: ResumeReader,
+    cut_ref: ResumeFileRef,
+    receipt_ref: ResumeFileRef,
+    produced: ResumeDelivery,
+    delivered: ResumeDelivery,
+    verified: ResumeDelivery,
 }
 
 struct Hub<'a> {
@@ -720,7 +746,7 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
             }))).collect::<M1Result<_>>()?;
         capture = Some(RuntimeCapture::open(attempt, &run.input.scenario.run_id, &run.input.profile, &run.genesis_ref)?);
         Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
-            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new() })
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new() })
     } else { None };
     let mut hub = Hub {
         trace: File::options()
@@ -2589,33 +2615,61 @@ impl Hub<'_> {
             InputRef::Expire(height) => json!({"kind":"expire","height":height}),
             InputRef::SessionEnd(session) => json!({"kind":"session_end","session":session}),
         };
-        let mut physical = None;
-        let effects = row.effects.iter().map(|effect| match effect {
-            ReplayEffect::Append { first,last,source:GlobalSource::Regional(key) } => {
-                if let Some(complete) = state.publications.results.get(key).and_then(|entry|entry.q_avail) {
-                    physical = Some(json!({"physical_hash":key.block_hash,"cid":key.cid,"first_complete_q":complete,
-                        "first_height":first,"last_height":last}));
+        let mut outcome = None;
+        let mut kind = if row.position.kind == ReplayKind::Expire { "g_expire" } else { "g_commit" };
+        let effects = row.effects.iter().map(|effect| -> M1Result<Value> {
+            Ok(match effect {
+                ReplayEffect::Append { first,last,source:GlobalSource::Regional(key) } => {
+                    let complete = state.publications.results.get(key).and_then(|entry|entry.q_avail)
+                        .ok_or_else(||problem("committed regional append lacks its first complete position"))?;
+                    let offset = last.checked_sub(state.genesis.anchor.block.height)
+                        .and_then(|index|index.checked_sub(1)).ok_or_else(||problem("invalid G append height"))?;
+                    let entry = state.entries.get(usize::try_from(offset)?)
+                        .ok_or_else(||problem("G append outcome has no exact committed row"))?;
+                    check(entry.position == row.position && entry.source == GlobalSource::Regional(*key)
+                        && entry.block.physical_digest == Some(key.block_hash)
+                        && entry.block.state.metadata.height == *last,
+                        "G append outcome differs from the selected physical row")?;
+                    kind = "g_append";
+                    outcome = Some(json!({
+                        "physical_hash":key.block_hash,"cid":key.cid,"first_complete_q":complete,
+                        "first_height":first,"last_height":last,"height":last,
+                        "origin":entry.block.state.metadata.origin,"native_hash":entry.block.native_hash,
+                        "post_state_root":entry.block.state.root()?,
+                    }));
+                    json!({"kind":"append","first_height":first,"last_height":last,"cid":key.cid,
+                        "physical_hash":key.block_hash})
                 }
-                json!({"kind":"append","first_height":first,"last_height":last,"cid":key.cid,"physical_hash":key.block_hash})
-            }
-            ReplayEffect::Append { first,last,source:GlobalSource::Derived{resume_position,height} } =>
-                json!({"kind":"append","first_height":first,"last_height":last,"resume_position":resume_position,"height":height}),
-            ReplayEffect::Reset { resume_position,target_height,cut_digest } =>
-                json!({"kind":"reset","resume_position":resume_position,"target_height":target_height,"cut_digest":cut_digest}),
-            ReplayEffect::Duty { .. } => json!({"kind":"duty"}),
-        }).collect::<Vec<_>>();
+                ReplayEffect::Append { first,last,source:GlobalSource::Derived{resume_position,height} } =>
+                    json!({"kind":"append","first_height":first,"last_height":last,"resume_position":resume_position,"height":height}),
+                ReplayEffect::Reset { resume_position,target_height,cut_digest } => {
+                    let witness=self.live.as_ref().and_then(|live|live.cut_witnesses.get(&(reader,*resume_position)))
+                        .ok_or_else(||problem("GFR applied before recording its named cut evidence"))?;
+                    let basis=record.resume_material()
+                        .ok_or_else(||problem("RESUME record lacks its actual anchor"))?;
+                    check(basis.position==*resume_position && basis.target.anchor.block.height==*target_height,
+                        "captured anchor does not correspond to committed replacement")?;
+                    kind = "g_replace";
+                    outcome = Some(json!({
+                        "l1_position":resume_position,"target_height":target_height,"cut_digest":cut_digest,
+                        "cut":witness,"native_hash":basis.target.native_hash,
+                        "post_state_root":basis.target.state.root()?,
+                    }));
+                    json!({"kind":"reset","resume_position":resume_position,"target_height":target_height,
+                        "cut_digest":cut_digest,"cut_ref":witness.cut_ref})
+                }
+                ReplayEffect::Duty { .. } => json!({"kind":"duty"}),
+            })
+        }).collect::<M1Result<Vec<_>>>()?;
         let reference = self.resume_raw(&json!({"reader":reader,
             "position":poc_types::hex(&checked(poc_viewer_gfr::encode_position(&row.position))?),
             "record_id":record.id(),"event_ids":record.event_ids(),"branch_before":before_branch,
             "branch_after":state.branch,"events":row.events,"input":input,"effects":effects}))?;
         let at = self.resume_delivery()?;
-        let kind = match row.position.kind {
-            ReplayKind::Resume => "g_replace",
-            ReplayKind::Expire => "g_expire",
-            _ if physical.is_some() => "g_append",
-            _ => "g_commit",
-        };
-        let outcome = physical.as_ref().map(|value|self.resume_raw(value)).transpose()?;
+        if kind=="g_replace" && let Some(value)=&mut outcome {
+            value["applied"]=json!(at);
+        }
+        let outcome = outcome.as_ref().map(|value|self.resume_raw(value)).transpose()?;
         self.capture_resume_outcome(at, "gfr", resume_capture_reader(reader), kind,
             reference.clone(), Some(&row.position), None,outcome)?;
         Ok(reference)
@@ -2659,28 +2713,50 @@ impl Hub<'_> {
         }
     }
 
+    fn resume_deliver_cut(&mut self, mut pending: PendingHistoricalCut) -> M1Result<()> {
+        let mut at = self.resume_delivery()?;
+        at.produced_tick_us = pending.produced.produced_tick_us;
+        pending.delivered = Some(at);
+        let reader = cut_recipient(pending.cut.reader);
+        self.capture_resume_event(at, resume_capture_reader(pending.cut.reader), resume_capture_reader(reader),
+            "g_cut_delivery", pending.cut.cut_ref.clone(), None, None)?;
+        self.live.as_mut().expect("live").pending_cuts.push(pending);
+        self.resume_apply_cuts()
+    }
+
     fn resume_apply_cuts(&mut self) -> M1Result<()> {
         let Some(live) = &mut self.live else { return Ok(()); };
         let pending = std::mem::take(&mut live.pending_cuts);
         let mut matched = BTreeSet::new();
-        for mut cut in pending {
-            let reader = match cut.reader {
-                ResumeReader::DA => ResumeReader::GfrA, ResumeReader::DB => ResumeReader::GfrB,
-                reader => reader,
-            };
-            cut.reader = reader;
+        for pending in pending {
+            let source_reader=pending.cut.reader;
+            let reader=cut_recipient(source_reader);
+            let mut bound=pending.cut.clone();
+            bound.reader=reader;
             let archive = self.root.parent().ok_or_else(|| problem("missing attempt root"))?;
-            let bytes = super::force_suite::config::reference_bytes(archive, &cut.cut_ref)?;
-            let receipt: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(archive, &cut.pair.receipt_ref)?)?;
+            let bytes = super::force_suite::config::reference_bytes(archive, &bound.cut_ref)?;
+            let receipt: Value = serde_json::from_slice(&super::force_suite::config::reference_bytes(archive, &bound.pair.receipt_ref)?)?;
             let ready = match reader {
-                ResumeReader::GfrA => self.public.attach_resume_cut(&cut, bytes, &receipt)?,
+                ResumeReader::GfrA => self.public.attach_resume_cut(&bound, bytes, &receipt)?,
                 ResumeReader::Certifier => self.upstream.as_mut().expect("resume").delivery.as_mut()
-                    .expect("batch relay").certifier_gfr.attach_resume_cut(reader,&cut,bytes,&receipt,&self.public.inputs)?,
+                    .expect("batch relay").certifier_gfr.attach_resume_cut(reader,&bound,bytes,&receipt,&self.public.inputs)?,
                 _ => self.live.as_mut().expect("live").readers.get_mut(&reader).expect("named reader")
-                    .public.attach_resume_cut(reader,&cut,bytes,&receipt,&self.public.inputs)?,
+                    .public.attach_resume_cut(reader,&bound,bytes,&receipt,&self.public.inputs)?,
             };
-            if ready { matched.insert(reader); }
-            else { self.live.as_mut().expect("live").pending_cuts.push(cut); }
+            if ready {
+                let key=(reader,bound.pair.resume_recorded);
+                let verified=self.resume_delivery()?;
+                let evidence=CutWitness { source_reader, cut_ref:bound.cut_ref,receipt_ref:bound.pair.receipt_ref,
+                    produced:pending.produced, delivered:pending.delivered.expect("cut scheduled for actual delivery"),verified };
+                let witnesses=&mut self.live.as_mut().expect("live").cut_witnesses;
+                if let Some(old)=witnesses.get(&key) {
+                    check(old.cut_ref==evidence.cut_ref && old.receipt_ref==evidence.receipt_ref,
+                        "conflicting named cut witness")?;
+                } else {
+                    witnesses.insert(key,evidence);
+                }
+                matched.insert(reader);
+            } else { self.live.as_mut().expect("live").pending_cuts.push(pending); }
         }
         for reader in matched {
             match reader {
@@ -2995,6 +3071,30 @@ impl Hub<'_> {
     fn capture_resume_event(&mut self, at:ResumeDelivery, producer:&str, recipient:&str, kind:&str,
         raw_ref:ResumeFileRef, position:Option<&ReplayPosition>, committed_ack_ref:Option<ResumeFileRef>) -> M1Result<()> {
         self.capture_resume_outcome(at,producer,recipient,kind,raw_ref,position,committed_ack_ref,None)
+    }
+
+    fn capture_resume_reader_wait(&mut self, wait: &super::resume_suite::api::Wait) -> M1Result<()> {
+        if self.capture.is_none() { return Ok(()); }
+        let run=self.upstream.as_ref().expect("RESUME runtime");
+        let run_id=run.input.scenario.run_id.clone();
+        let view=run.delivery.as_ref().and_then(|relay|relay.live.view(wait.reader));
+        let l1_prefix=view.as_ref().and_then(|view|view.verified_l1.as_ref())
+            .map(|tip|tip.prefix_ref.clone());
+        let snapshot=view.and_then(|view|view.d.map(|tip|tip.prefix_ref));
+        let at=self.resume_delivery()?;
+        let raw=self.resume_raw(&json!({"reader":wait.reader,"delivery":at,
+            "l1_position":wait.l1_position,"next_gfr_position":wait.next_gfr_position,
+            "missing":wait.missing,"verified_l1_prefix":l1_prefix,"snapshot_ref":snapshot}))?;
+        let position=wait.next_gfr_position.as_ref();
+        self.capture.as_mut().expect("RESUME capture").record(EventRecord {
+            schema_version:1,run_id,seq:0,producer:"derivation".into(),
+            recipient:resume_capture_reader(wait.reader).into(),
+            kind:if DELIVERY_READERS.contains(&wait.reader) {"d_wait"} else {"delivery_wait"}.into(),
+            delivery:at,tie_rank:poc_types::hex(&self.now.tie),public_key_us:position.map(|p|p.key_us),
+            replay_position:position.map(poc_viewer_gfr::encode_position).transpose()?.map(|b|poc_types::hex(&b)),
+            l1_position:wait.l1_position,local_clock:None,raw_ref:raw,committed_ack_ref:None,
+            outcome:TraceOutcome::Wait,outcome_ref:snapshot,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3326,6 +3426,7 @@ impl Hub<'_> {
         for request in report.da_requests {
             self.schedule(self.now.tick, Event::ResumeDa(request))?;
         }
+        self.resume_apply_cuts()?;
         if reader == Some(ResumeReader::Certifier) { self.resume_certifier_replay()?; }
         Ok(())
     }
@@ -3375,13 +3476,20 @@ impl Hub<'_> {
                 DownstreamOutput::Cut(cut) => {
                     self.log("ResumeHistoricalCut", None, json!({"reader":cut.reader,
                         "position":cut.pair.resume_recorded,"raw_ref":cut.cut_ref}))?;
-                    if let Some(live) = &mut self.live {
-                        live.pending_cuts.push(*cut);
-                        self.resume_apply_cuts()?;
+                    if self.live.is_some() {
+                        let at=self.resume_delivery()?;
+                        self.capture_resume_event(at,"derivation",resume_capture_reader(cut.reader),
+                            "d_cut",cut.cut_ref.clone(),None,None)?;
+                        self.schedule(self.now.tick, Event::ResumeHistoricalCut(PendingHistoricalCut {
+                            cut:*cut, produced:at, delivered:None,
+                        }))?;
                     }
                 }
-                DownstreamOutput::Wait(wait) => self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
-                    "l1_position":wait.l1_position,"missing":wait.missing}))?,
+                DownstreamOutput::Wait(wait) => {
+                    self.log("ResumeDeliveryWait", None, json!({"reader":wait.reader,
+                        "l1_position":wait.l1_position,"missing":wait.missing}))?;
+                    self.capture_resume_reader_wait(&wait)?;
+                }
                 DownstreamOutput::Evidence(reference) => {
                     if reference.path.starts_with("rs03/batch-terminal/") {
                         self.resume_capability_source_changed()?;
@@ -3644,6 +3752,7 @@ impl Hub<'_> {
                 Event::ResumeProbeReply(request) => self.resume_probe_reply(request)?,
                 Event::ResumeProbeClose(round, region) => self.resume_probe_close(round, region)?,
                 Event::ResumeGovPoll => self.resume_governance_poll()?,
+                Event::ResumeHistoricalCut(pending) => self.resume_deliver_cut(pending)?,
                 Event::ResumeCapability(reader,produced,sample) => self.resume_deliver_capability(reader,produced,sample)?,
                 Event::ResumeAnchorWork(reader,region,branch,pid,request) =>
                     self.resume_anchor_work(reader,region,branch,pid,request)?,
