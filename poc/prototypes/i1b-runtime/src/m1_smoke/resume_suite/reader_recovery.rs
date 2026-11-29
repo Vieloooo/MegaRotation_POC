@@ -97,9 +97,32 @@ enum Engine {
 struct Seal {
     point: RecoveryPoint,
     engine: Engine,
+    checkpoint_at: Delivery,
     stop: Delivery,
     sources: Vec<ReleasedInput>,
     checkpoint_ref: FileRef,
+}
+
+pub(crate) struct PreparedGfr {
+    seal: Seal,
+    typed: GlobalCheckpoint,
+}
+
+pub(crate) struct PreparedD {
+    seal: Seal,
+    typed: Checkpoint,
+}
+
+impl PreparedGfr {
+    pub(crate) fn checkpoint_ref(&self) -> &FileRef {
+        &self.seal.checkpoint_ref
+    }
+}
+
+impl PreparedD {
+    pub(crate) fn checkpoint_ref(&self) -> &FileRef {
+        &self.seal.checkpoint_ref
+    }
 }
 
 pub(crate) struct StoppedGfr {
@@ -124,10 +147,18 @@ impl StoppedGfr {
     pub(crate) fn stop_ref(&self) -> &FileRef {
         &self.sealed_ref
     }
+
+    pub(crate) fn checkpoint_ref(&self) -> &FileRef {
+        &self.seal.checkpoint_ref
+    }
 }
 impl StoppedD {
     pub(crate) fn stop_ref(&self) -> &FileRef {
         &self.sealed_ref
+    }
+
+    pub(crate) fn checkpoint_ref(&self) -> &FileRef {
+        &self.seal.checkpoint_ref
     }
 }
 
@@ -143,6 +174,18 @@ pub(crate) fn stop_gfr(
     let old = live
         .as_ref()
         .ok_or_else(|| problem("the named GFR instance is already stopped"))?;
+    let prepared = prepare_gfr(root, at, point, old, inputs)?;
+    retire_gfr(root, at, prepared, live)
+}
+
+/// Persist the actual position before the external plan selects a restart.
+pub(crate) fn prepare_gfr(
+    root: &Path,
+    at: Delivery,
+    point: RecoveryPoint,
+    old: &ReplayState,
+    inputs: &[ReleasedInput],
+) -> PortResult<PreparedGfr> {
     let typed = old.checkpoint();
     check_gfr_stage(&point, &typed.state)?;
     let original = validate_ledger(root, at, &point, Engine::Gfr, inputs)?;
@@ -174,17 +217,49 @@ pub(crate) fn stop_gfr(
     let seal = Seal {
         point,
         engine: Engine::Gfr,
+        checkpoint_at: at,
         stop: at,
         sources: inputs.to_vec(),
         checkpoint_ref,
     };
-    let sealed_ref = record(root, "stopped", &seal)?;
+    Ok(PreparedGfr { seal, typed })
+}
+
+pub(crate) fn retire_gfr(
+    root: &Path,
+    at: Delivery,
+    mut ready: PreparedGfr,
+    live: &mut Option<ReplayState>,
+) -> PortResult<StoppedGfr> {
+    let old = live
+        .as_ref()
+        .ok_or_else(|| problem("the named GFR instance is already stopped"))?;
+    check(
+        old.checkpoint() == ready.typed,
+        "GFR moved after the selected checkpoint",
+    )?;
+    close_stop(&mut ready.seal, at)?;
+    let sealed_ref = record(root, "stopped", &ready.seal)?;
     drop(live.take().expect("verified running GFR"));
     Ok(StoppedGfr {
-        seal,
+        seal: ready.seal,
         sealed_ref,
-        typed,
+        typed: ready.typed,
     })
+}
+
+fn close_stop(seal: &mut Seal, at: Delivery) -> PortResult<()> {
+    check(
+        at.produced_tick_us <= at.delivered_tick_us
+            && (at.delivered_tick_us, at.causal_wave)
+                >= (
+                    seal.checkpoint_at.delivered_tick_us,
+                    seal.checkpoint_at.causal_wave,
+                ),
+        "X05 stop precedes its durable checkpoint",
+    )?;
+    seal.stop = at;
+    Ok(())
 }
 
 /// The two contexts can use rebuilt, independently scoped handles. Both
@@ -309,7 +384,7 @@ pub(crate) fn reopen_gfr(
     let restored = ready_gfr(loaded, "checkpoint")?;
     let original = validate_ledger(
         root,
-        stopped.seal.stop,
+        stopped.seal.checkpoint_at,
         &stopped.seal.point,
         Engine::Gfr,
         &stopped.seal.sources,
@@ -415,6 +490,17 @@ pub(crate) fn stop_d(
     let old = live
         .as_ref()
         .ok_or_else(|| problem("the named D instance is already stopped"))?;
+    let prepared = prepare_d(root, at, point, old, inputs)?;
+    retire_d(root, at, prepared, live)
+}
+
+pub(crate) fn prepare_d(
+    root: &Path,
+    at: Delivery,
+    point: RecoveryPoint,
+    old: &Derivation,
+    inputs: &[ReleasedInput],
+) -> PortResult<PreparedD> {
     check_d_stage(&point, old)?;
     let original = validate_ledger(root, at, &point, Engine::D, inputs)?;
     let cp = old.checkpoint();
@@ -473,13 +559,34 @@ pub(crate) fn stop_d(
     let seal = Seal {
         point,
         engine: Engine::D,
+        checkpoint_at: at,
         stop: at,
         sources: inputs.to_vec(),
         checkpoint_ref,
     };
-    let sealed_ref = record(root, "stopped", &seal)?;
+    Ok(PreparedD { seal, typed: cp })
+}
+
+pub(crate) fn retire_d(
+    root: &Path,
+    at: Delivery,
+    mut ready: PreparedD,
+    live: &mut Option<Derivation>,
+) -> PortResult<StoppedD> {
+    let old = live
+        .as_ref()
+        .ok_or_else(|| problem("the named D instance is already stopped"))?;
+    check(
+        old.checkpoint() == ready.typed,
+        "D moved after the selected checkpoint",
+    )?;
+    close_stop(&mut ready.seal, at)?;
+    let sealed_ref = record(root, "stopped", &ready.seal)?;
     drop(live.take().expect("verified running D"));
-    Ok(StoppedD { seal, sealed_ref })
+    Ok(StoppedD {
+        seal: ready.seal,
+        sealed_ref,
+    })
 }
 
 pub(crate) struct DInputs<'a, 'data> {
@@ -537,25 +644,10 @@ pub(crate) fn reopen_d(
         }
         Outcome::Reject(error) => return Err(problem(format!("D checkpoint rejected: {error:?}"))),
     };
-    let mut oracle = ready_d(
-        Derivation::init(
-            inputs.config.clone(),
-            inputs.genesis.clone(),
-            inputs.dep.clone(),
-            inputs.genesis_replay,
-        ),
-        "D genesis",
-    )?;
-    let encoded = serde_json::to_value(&expected)?;
-    let count = encoded["action_count"]
-        .as_u64()
-        .ok_or_else(|| problem("D checkpoint has no action count"))?;
-    for _ in 0..count {
-        ready_d(oracle.step(inputs.genesis_replay), "D raw genesis step")?;
-    }
+    let (oracle, encoded, count) = replay_d_genesis(&expected, &inputs)?;
     check(
-        restored.checkpoint() == expected && oracle.checkpoint() == expected,
-        "D replacement and genesis replay differ at the saved action frontier",
+        restored.checkpoint() == expected,
+        "restored D differs from disk",
     )?;
     check_d_stage(&stopped.seal.point, &restored)?;
     let mut cuts = Vec::new();
@@ -596,6 +688,77 @@ pub(crate) fn reopen_d(
         instance: (),
         evidence,
     })
+}
+
+fn replay_d_genesis(
+    expected: &Checkpoint,
+    inputs: &DInputs<'_, '_>,
+) -> PortResult<(Derivation, Value, u64)> {
+    let mut oracle = ready_d(
+        Derivation::init(
+            inputs.config.clone(),
+            inputs.genesis.clone(),
+            inputs.dep.clone(),
+            inputs.genesis_replay,
+        ),
+        "D genesis",
+    )?;
+    let encoded = serde_json::to_value(expected)?;
+    let count = encoded["action_count"]
+        .as_u64()
+        .ok_or_else(|| problem("D checkpoint has no action count"))?;
+    for _ in 0..count {
+        ready_d(oracle.step(inputs.genesis_replay), "D raw genesis step")?;
+    }
+    check(
+        &oracle.checkpoint() == expected,
+        "D genesis replay differs at the saved action frontier",
+    )?;
+    Ok((oracle, encoded, count))
+}
+
+/// Close the pre-cut D arm after this reinstalled reader truly proceeds to
+/// the original cut. The oracle uses the recipient's now-released frontier.
+pub(crate) fn verify_d_continued(
+    root: &Path,
+    at: Delivery,
+    stopped: &StoppedD,
+    reopened_ref: &FileRef,
+    live: &Derivation,
+    inputs: DInputs<'_, '_>,
+    ledger: &[ReleasedInput],
+) -> PortResult<FileRef> {
+    check(
+        stopped.seal.point.stage == Stage::BeforeCut && stopped.seal.point.reader == inputs.reader,
+        "continued cut belongs to a different restart stage or reader",
+    )?;
+    require_reopened(root, at, &stopped.seal, &stopped.sealed_ref, reopened_ref)?;
+    validate_ledger(root, at, &stopped.seal.point, Engine::D, ledger)?;
+    let (oracle, encoded, count) = replay_d_genesis(&live.checkpoint(), &inputs)?;
+    let position = stopped.seal.point.control()?;
+    let actual = ready_d(live.derive_at_resume(position), "reopened D cut")?;
+    let expected = ready_d(oracle.derive_at_resume(position), "genesis D cut")?;
+    check(
+        actual == expected
+            && encoded["cuts"].as_array().is_some_and(|cuts| {
+                cuts.iter()
+                    .filter(|cut| cut["resume_position"] == json!(position))
+                    .count()
+                    == 1
+            }),
+        "continued reader and genesis did not produce the same unique historical cut",
+    )?;
+    let checkpoint_ref = record(root, "d-continued-checkpoint", &live.checkpoint())?;
+    let cut_ref = record(root, "d-cut", &actual)?;
+    record(
+        root,
+        "continued",
+        &json!({
+            "engine":Engine::D, "point":stopped.seal.point, "actual":at, "reopened_ref":reopened_ref,
+            "checkpoint_ref":checkpoint_ref, "cut_ref":cut_ref, "action_count":count,
+            "comparison":"exact_genesis_checkpoint_and_cut", "sources":ledger,
+        }),
+    )
 }
 
 fn ready_d<T>(result: Outcome<T>, label: &str) -> PortResult<T> {
@@ -648,9 +811,10 @@ fn check_gfr_stage(point: &RecoveryPoint, state: &PublicReplayState) -> PortResu
 
 fn check_d_stage(point: &RecoveryPoint, state: &Derivation) -> PortResult<()> {
     if point.stage == Stage::BeforeCut {
-        // D may already have produced the original cut while the paired
-        // GFR reader still waits for its own actual cut delivery.
-        return Ok(());
+        return check(
+            matches!(state.derive_at_resume(point.control()?), Outcome::Wait(_)),
+            "D before-cut checkpoint already derived past the matched cut",
+        );
     }
     let cut = ready_d(state.derive_at_resume(point.control()?), "positioned D cut")?;
     if point.stage == Stage::AfterRecoveredBatch {
@@ -756,14 +920,12 @@ pub(crate) fn verify_d_redelivery(
     )
 }
 
-fn validate_duplicate(
+fn require_reopened(
     root: &Path,
     at: Delivery,
     seal: &Seal,
     stop_ref: &FileRef,
     reopened_ref: &FileRef,
-    ledger: &[ReleasedInput],
-    duplicate: &ReleasedInput,
 ) -> PortResult<()> {
     let reopened: Value = read_json(root, reopened_ref)?;
     let previous: Delivery = serde_json::from_value(reopened["actual"].clone())?;
@@ -773,8 +935,23 @@ fn validate_duplicate(
             && reopened["point"] == json!(seal.point)
             && reopened["genesis_ref"].is_object()
             && (at.delivered_tick_us, at.causal_wave)
-                > (previous.delivered_tick_us, previous.causal_wave)
-            && duplicate.reader == seal.point.reader
+                > (previous.delivered_tick_us, previous.causal_wave),
+        "no matching earlier X05 reopened event",
+    )
+}
+
+fn validate_duplicate(
+    root: &Path,
+    at: Delivery,
+    seal: &Seal,
+    stop_ref: &FileRef,
+    reopened_ref: &FileRef,
+    ledger: &[ReleasedInput],
+    duplicate: &ReleasedInput,
+) -> PortResult<()> {
+    require_reopened(root, at, seal, stop_ref, reopened_ref)?;
+    check(
+        duplicate.reader == seal.point.reader
             && at.event_id == duplicate.delivery.event_id
             && at.producer_seq == duplicate.delivery.producer_seq
             && at.produced_tick_us == duplicate.delivery.produced_tick_us
@@ -910,6 +1087,7 @@ fn validate_ledger(
         })
         .transpose()?;
     let mut recovered = false;
+    let mut named_control = false;
     let mut originals = Originals::default();
     let mut seen = BTreeSet::new();
     for row in inputs {
@@ -954,6 +1132,19 @@ fn validate_ledger(
                 )?;
                 if let Some(existing) = originals.l1.insert(height, hash) {
                     check(existing == hash, "conflicting named L1 header")?;
+                }
+                let control = point.control()?;
+                if height == control.block {
+                    named_control = block["events"].as_array().is_some_and(|events| {
+                        events.iter().any(|event| {
+                            event["event"] == "resume"
+                                && event["position"]["block"] == control.block
+                                && event["position"]["tx"] == control.tx
+                                && event["position"]["log"] == control.log
+                                && event["act"].as_u64().and_then(|s| s.checked_mul(1_000_000))
+                                    == Some(point.resume.key_us)
+                        })
+                    });
                 }
                 if let Some((batch, receipt)) =
                     point.recovered_batch.as_ref().zip(batch_receipt.as_ref())
@@ -1022,6 +1213,10 @@ fn validate_ledger(
         }
     }
     check(
+        engine != Engine::D || point.stage != Stage::BeforeCut || named_control,
+        "D pre-cut checkpoint has no actual named RESUME receipt",
+    )?;
+    check(
         point.recovered_batch.is_none() || recovered,
         "first recovered batch acceptance is missing from this named reader's original L1 frontier",
     )?;
@@ -1076,7 +1271,7 @@ fn validate_reopen(
     )?;
     validate_ledger(
         root,
-        stopped.stop,
+        stopped.checkpoint_at,
         &stopped.point,
         stopped.engine,
         &stopped.sources,

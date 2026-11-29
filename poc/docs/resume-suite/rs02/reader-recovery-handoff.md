@@ -30,3 +30,9 @@ flock --close /tmp/megaroation-poc-heavy.lock cargo test --locked --offline \
 RS01 需从真正的槽拿走旧引擎。GFR 可在 `DeliveryPublicReader` 所在文件增加消耗式 `into_recovery_parts(self)`（原 replay、具名 L1/PELG 输入侧和覆盖坐标），重开后用新 replay 重组槽。只读 recovery callback 用于给叶提供重放环境。旁路克隆不会形成现场重开。GfrA 使用实际 Publisher reader ID，GfrB 与 signer 使用现有具名 ID。
 
 GFR 的 L1 源账接收当前 `{reader,commands,block}` 或 `{gateway_reader,height,verified_block}` 封装。Cut 源账只在目标 GFR 真正取得并附着切面后写入。D 账使用 `rs03/live-da-delivery/<sha>.json`，绑定同读者原始 finalized acceptance、承诺和实际正文。重复送达保持原 event ID、producer sequence 与生产时刻，仅更新实际送达时刻和因果波。重投检查接收本次成功重开的引用和当前已提交的具名账本。GFR 可用幂等的实际切面重投，D 可复用现有具名位置幂等；只有授权收件方确实处理后才能记录比较。
+
+## 接 RS06 的已定位计划
+
+兼容 RS06 的 `RestartPoint` / `Restarted`。先用 `prepare_gfr` 或 `prepare_d` 对实际运行中的引擎落盘，把 `PreparedGfr::checkpoint_ref()` / `PreparedD::checkpoint_ref()` 交给 `RestartPoint`。仅在选择器返回本次目标 `RestartRequest` 时调用 `retire_gfr` / `retire_d`，取走原实例；此时仍须为刚落盘的同一状态。重开成功后，`Restarted.loaded_checkpoint` 使用同一个 checkpoint ref，`raw_ref` 使用 `Reopened::Ready.evidence`。已由外层选择的事件可直接用 `stop_gfr` / `stop_d` 简化。停机证据分别保存做 checkpoint 与真正停机的两组坐标。
+
+为 `B1-x05-before-cut`，RS03 在 D_B 真正接收并验证了配对 L1 收据后、原生 D 生成该切面前提供上述具名 context，保留原 (block,tx,log)。若当前 `advance` 一次消耗整块，需要在现有原生 `step` 的这个前沿让出调度点。重开的 D_B 消费后续真实输入后，用 `verify_d_continued` 对同一具名前沿比较生成的唯一历史切面。 `B1-x05-after-apply` 使用 GfrB 刚提交的同位置 pc。 `B1-x05-after-first-batch` 使用 D_B 实读恢复首批的原始成功 RPC 收据，已取得所需 DA 并执行首个恢复高度后封存。
