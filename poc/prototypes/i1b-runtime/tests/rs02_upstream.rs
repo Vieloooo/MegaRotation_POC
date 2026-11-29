@@ -81,6 +81,10 @@ struct Run {
 
 impl Run {
     fn new(name: &str) -> Self {
+        Self::with_drain(name, 20_000)
+    }
+
+    fn with_drain(name: &str, resume_backlog_delay_us: u64) -> Self {
         let fixture = Fixture::new();
         let archive = Archive::new(name);
         fs::create_dir(archive.0.join("regional")).unwrap();
@@ -95,6 +99,7 @@ impl Run {
                 capacity: sim_espresso::LogCapacity::STANDARD,
                 start_tick_us: 11_000_000,
                 publisher_link_us: 10_000,
+                resume_backlog_delay_us,
             },
         )
         .unwrap();
@@ -165,7 +170,7 @@ impl Run {
         api::RegionalResult {
             key: item.key(),
             height: result.block.metadata.height,
-            delivered_by: api::Pid::new(0).unwrap(),
+            delivered_by: result.descriptor.plan.committee[0].pid,
             ancestry_ref: self.archive.archive(path("result"), &item.encode_store()),
             final_ref: self.archive.archive(path("final"), &result.final_proof),
             body_ref: self.archive.archive(path("body"), &fixture::body(item)),
@@ -372,4 +377,270 @@ fn reopens_with_two_distinct_duplicate_ingress_keys() {
     assert_eq!(run.stages(2).len(), 3);
     assert_eq!(run.completion_keys(1), [11_072_000]);
     assert_eq!(run.completion_keys(2), [12_070_000]);
+}
+
+#[test]
+fn e1_and_e3a_publish_each_retained_result_once_at_the_release_key() {
+    for (name, rounds, mode) in [
+        ("e1", 1, EspressoMode::StopFinalized),
+        ("e1-frozen", 1, EspressoMode::FreezeTheta),
+        ("e3a", 3, EspressoMode::StopFinalized),
+    ] {
+        let mut run = Run::new(name);
+        run.publish_h1();
+        let windows = [
+            (11_250_000, 12_060_000, 13_000_000),
+            (13_100_000, 13_200_000, 14_500_000),
+            (14_600_000, 14_700_000, 16_000_000),
+        ];
+        for (index, &(stop, regional, release)) in windows.iter().take(rounds).enumerate() {
+            let height = index + 2;
+            run.order(stop, mode);
+            run.result(regional, height);
+            run.advance(release - 1);
+            assert!(run.completion_keys(height).is_empty());
+            if mode == EspressoMode::FreezeTheta {
+                assert!(
+                    run.rows
+                        .iter()
+                        .filter(|row| row.finalized_at_us.0 >= stop)
+                        .all(|row| row.proposal.messages.is_empty()
+                            && row.proposal.theta_us.0 == 11_072_000)
+                );
+            }
+            assert_eq!(
+                run.stages(height as u64),
+                [(regional, PublisherStage::Queued)]
+            );
+            run.order(release, EspressoMode::Running);
+            run.advance(release + 21_000);
+            assert_eq!(run.completion_keys(height), [release + 20_000]);
+            run.result(release + 30_000, height);
+            run.advance(release + 40_000);
+            assert_eq!(
+                run.stages(height as u64),
+                [
+                    (regional, PublisherStage::Queued),
+                    (release + 20_000, PublisherStage::Submitted),
+                    (release + 21_000, PublisherStage::Recorded),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn e3b_short_openings_only_finalize_isolated_heartbeats() {
+    let mut run = Run::with_drain("e3b", 100_000);
+    run.publish_h1();
+    run.order(11_250_000, EspressoMode::StopFinalized);
+    run.result(12_060_000, 2);
+    let releases = [
+        13_000_000, 16_000_000, 24_500_000, 63_500_000, 65_000_000, 66_500_000,
+    ];
+    let old_count = run.rows.len();
+    for tick in releases {
+        run.order(tick, EspressoMode::Running);
+        run.order(tick + 100_000, EspressoMode::StopFinalized);
+    }
+    assert_eq!(
+        run.rows[old_count..]
+            .iter()
+            .map(|row| {
+                assert!(row.proposal.messages.is_empty());
+                (row.proposal.theta_us.0, row.finalized_at_us.0)
+            })
+            .collect::<Vec<_>>(),
+        releases.map(|tick| (tick, tick + 1_000))
+    );
+    assert_eq!(run.first_watermark(24_000_000), 24_501_000);
+    assert!(run.completion_keys(2).is_empty());
+
+    run.order(68_000_000, EspressoMode::Running);
+    run.advance(68_511_000);
+    let signer_delay = [0, 10_000];
+    let mut readers = signer_delay.map(|delay| {
+        sim_espresso::ReaderState::new(
+            fixture::SOURCE.to_vec(),
+            format!("signer-{delay}").into_bytes(),
+        )
+        .unwrap()
+    });
+    let mut observations = [Vec::new(), Vec::new()];
+    for row in &run.rows {
+        for (id, reader) in readers.iter_mut().enumerate() {
+            let tick = row.finalized_at_us.0 + signer_delay[id];
+            reader
+                .receive_block(fixture::SOURCE, row.clone(), sim_espresso::TickUs(tick))
+                .unwrap();
+            if row.proposal.theta_us.0 >= 68_000_000 {
+                let (q, theta) = sim_espresso::FinalizedLogReader::tip(reader).unwrap();
+                observations[id]
+                    .push(json!({"q": q, "theta_us": theta.0, "received_tick_us": tick}));
+            }
+        }
+    }
+    for reader in &observations {
+        assert_eq!(
+            reader
+                .iter()
+                .map(|value| value["theta_us"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [68_000_000, 68_250_000, 68_500_000]
+        );
+    }
+    assert_eq!(observations[1][2]["received_tick_us"], 68_511_000);
+    fs::write(
+        run.archive.0.join("reader-observations.json"),
+        serde_json::to_vec(&observations).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn stop_retains_the_original_position_and_key_of_an_existing_proposal() {
+    let mut run = Run::new("inflight-ordering");
+    run.publish_h1();
+    run.result(12_060_000, 2);
+    run.order(12_070_500, EspressoMode::StopFinalized);
+    let original_q = run.rows.last().unwrap().proposal.q + 1;
+    assert_eq!(run.stages(2).last().unwrap().1, PublisherStage::Submitted);
+    run.advance(24_500_000);
+    assert!(run.completion_keys(2).is_empty());
+    run.order(24_750_000, EspressoMode::Running);
+    run.advance(24_751_000);
+    let published = &run.rows[original_q as usize];
+    assert_eq!(published.proposal.q, original_q);
+    assert_eq!(published.proposal.theta_us.0, 12_070_000);
+    assert_eq!(published.proposal.proposed_at_us.0, 12_070_000);
+    assert_eq!(published.finalized_at_us.0, 24_750_000);
+    assert!(!published.proposal.messages.is_empty());
+    assert_eq!(run.completion_keys(2), [12_070_000]);
+}
+
+#[test]
+fn ordering_finalizes_while_publisher_is_stopped_and_queue_reconciles_after_reopen() {
+    let mut run = Run::new("inflight-publisher");
+    run.publish_h1();
+    run.result(12_060_000, 2);
+    run.publisher(12_070_500, false);
+    run.advance(12_071_000);
+    assert_eq!(run.completion_keys(2), [12_070_000]);
+    assert_eq!(run.stages(2).last().unwrap().1, PublisherStage::Submitted);
+    run.publisher(12_100_000, true);
+    run.advance(12_110_000);
+    assert_eq!(
+        run.stages(2).last().copied(),
+        Some((12_100_000, PublisherStage::Recorded))
+    );
+    assert_eq!(run.completion_keys(2), [12_070_000]);
+}
+
+#[test]
+fn p1_recovers_path_before_h69_and_keeps_individual_signer_delivery() {
+    let mut run = Run::new("p1-signer-path-h69");
+    run.publish_h1();
+    run.result(12_060_000, 2);
+    run.publisher(12_060_000, false);
+    run.publisher(30_000_000, true);
+    run.advance(65_610_000);
+    assert!(run.completion_keys(69).is_empty());
+    let paths = run
+        .observed
+        .iter()
+        .filter_map(|(_, output)| match output {
+            UpstreamOutput::Path(path) if path.region.get() == 2 => Some(path.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let withdrawn = paths.iter().find(|path| !path.ready).unwrap();
+    assert_eq!(withdrawn.observed_tick_us, 12_060_000);
+    let first_ready = paths
+        .iter()
+        .find(|path| path.ready && path.observed_tick_us >= 30_000_000)
+        .unwrap();
+    let rechecked = paths
+        .iter()
+        .rev()
+        .find(|path| path.ready && path.observed_tick_us <= 65_610_000)
+        .unwrap();
+    assert_eq!(first_ready.observed_tick_us, 30_000_000);
+    assert_eq!(rechecked.observed_tick_us, 65_000_000);
+    assert_ne!(first_ready.evidence_ref, rechecked.evidence_ref);
+    let mut delivered = [None, None, None];
+    let mut ingress = Vec::new();
+    for (reader, tick, evidence) in [
+        (0, 12_060_000, withdrawn),
+        (0, 30_000_000, first_ready),
+        (0, 65_000_000, rechecked),
+        (1, 65_610_000, rechecked),
+    ] {
+        assert!(tick >= evidence.observed_tick_us);
+        assert_eq!(
+            sha(&run.archive.read(&evidence.evidence_ref).unwrap()),
+            evidence.evidence_ref.sha256
+        );
+        delivered[reader] = evidence.ready.then_some(tick);
+        ingress.push(json!({
+            "recipient": format!("signer-{reader}"), "region": evidence.region, "publisher_id": evidence.publisher_id,
+            "endpoint_id": evidence.endpoint_id, "ready": evidence.ready,
+            "produced_tick_us": evidence.observed_tick_us,
+            "delivered_tick_us": tick, "raw_ref": evidence.evidence_ref,
+        }));
+    }
+    let eligible_before = ingress
+        .iter()
+        .filter(|row| {
+            row["ready"] == true && row["delivered_tick_us"].as_u64().unwrap() <= 63_511_000
+        })
+        .map(|row| row["recipient"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(eligible_before, BTreeSet::from(["signer-0"]));
+    assert_eq!(delivered.iter().filter(|tick| tick.is_some()).count(), 2);
+
+    run.result(79_269_000, 69);
+    run.advance(79_280_000);
+    assert_eq!(run.completion_keys(69), [79_279_000]);
+    assert_eq!(
+        run.stages(69),
+        [
+            (79_269_000, PublisherStage::Queued),
+            (79_279_000, PublisherStage::Submitted),
+            (79_280_000, PublisherStage::Recorded),
+        ]
+    );
+    let submitted = run
+        .observed
+        .iter()
+        .find_map(|(_, output)| match output {
+            UpstreamOutput::Publication(progress)
+                if progress.height == 69 && progress.stage == PublisherStage::Submitted =>
+            {
+                Some(&progress.raw_ref)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let submission = run.archive.json(submitted);
+    let endpoint_ref: FileRef =
+        serde_json::from_value(submission["detail"]["endpoint_ref"].clone()).unwrap();
+    let endpoint = run.archive.json(&endpoint_ref);
+    assert_eq!(endpoint["publisher_id"], first_ready.publisher_id);
+    assert_eq!(endpoint["endpoint_id"], first_ready.endpoint_id);
+    assert_eq!(endpoint["service_generation"], 1);
+    let h69 = run.fixture.result(69);
+    let expected = poc_publication_bridge::publication_messages(h69, fixture::SOURCE).unwrap();
+    let published = run
+        .rows
+        .iter()
+        .find(|row| row.finalized_at_us.0 == 79_280_000)
+        .unwrap();
+    assert_eq!(published.proposal.messages, expected);
+    let proof = run.archive.json(&first_ready.evidence_ref);
+    assert_eq!(proof["service_generation"], endpoint["service_generation"]);
+    fs::write(run.archive.0.join("publisher-path-delivery.json"), serde_json::to_vec(&json!({
+        "layer": "component-reader-fixture", "deliveries": ingress, "h69_submission_ref": submitted,
+        "h69_q": published.proposal.q, "h69_theta_us": published.proposal.theta_us.0,
+        "h69_finalized_tick_us": published.finalized_at_us.0,
+    })).unwrap()).unwrap();
 }
