@@ -2127,6 +2127,233 @@
         "original_scope": "旧 Force K3 ingress，未形成 h14 区域结果"
       },
       "replay_output_sha256": "dc27aa287ab8db8919f47d6ecb99878b50003812f54652f6a41c819860345597"
+    },
+    "rs03-t11-r4-late": {
+      "producer_commit": "66b6edce34150aec468317ff2df866cd17a4c8e7",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/manifest.json",
+          "sha256": "3460fdb14b66eb168ab2fb04758a13b971f605b91d16065fde45cce7d4c7b07d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late/authority-request.json",
+          "sha256": "eb7450e9369eabb1ec5dffea3b6967542fc4f3b9b90df252dced4cd1e96e2d4e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late/authority-transaction.bin",
+          "sha256": "946e44322a7049950425be22820c04bcb7990af2881b15cc5582b3470856e0aa"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late/block.json",
+          "sha256": "bc9777894d90c72aad07594144db1cbb49af6ece9120a62c3b34e0ba8c1a27c5"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late/receipt.json",
+          "sha256": "cf40f7bbe4b0895a9d76eeac823b7c63566eac45937eb03a95b04dd9bdc4d4e4"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late/pair.json",
+          "sha256": "f49e0f5bb53ecb872330f08d517594e7d63d7c25a1cbbbf0a1c44dc0de59d03c"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late/cut.json",
+          "sha256": "5c3aa0e2e45145d5b9a73a83f08f8399a956f9ca6160f3388bfbf43d85c092fd"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late/replay.jsonl",
+          "sha256": "c9b8f3e0df9a176ecdf1b60f83f6ef378b00ac6f507d5ade5b854e69f4490675"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/late/cut-wait.json",
+          "sha256": "7afc404e83d8b847445cd57171a91a46bc3907580c4dd3e68c52a80c07810491"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "poc/verification/resume-suite/check.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/late",
+          "--scope",
+          "case",
+          "--manifest-sha256",
+          "c1af8b3692924215e2870ada15a7ea106cefc1096ff41e86b21a9ab1c2bd21a8",
+          "--report",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/late/rs05-report.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_manifest": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/late/manifest.json",
+        "sha256": "c1af8b3692924215e2870ada15a7ea106cefc1096ff41e86b21a9ab1c2bd21a8"
+      },
+      "component_report": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/late/rs05-report.json",
+        "sha256": "346139a335dc3182e8efd79ba4441b5f940b4156562a22d0391ffef7092a974b"
+      },
+      "source_audit": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/late.raw-audit.json",
+        "sha256": "9c9a45c0703a31d8bfd266010f6a1b95410e227fa29a320e707d843800215f4a"
+      },
+      "observed": {
+        "case_id": "E2-t11-late-expired",
+        "signed_origin": 32,
+        "target": 68,
+        "actual_origin": 39,
+        "receipt_l1_position": [
+          41,
+          0,
+          1
+        ],
+        "authority_tx_hash": "0xabc389a8c43d02d0c98866d4c8c1ef4c6c8610499f5cd6f9582f76e567e92006",
+        "cut_digest": "401a0e8d00f64b6523113a6fa4482d3b859ef51e6306c0493074219f30167d90",
+        "lifecycle": [
+          "BranchClosed",
+          "Resumed",
+          "SessionClosed"
+        ],
+        "apply_key_us": 92000000,
+        "watermark": {
+          "through_key_us": 92000000,
+          "through_q": 2
+        },
+        "failed_targets": {
+          "equal": {
+            "block": 42,
+            "caller_transaction_nonce": 3,
+            "control_seq": 2,
+            "inbox_height": 68,
+            "prior_control_seq": 1,
+            "retained_cursor_position": [
+              41,
+              0,
+              0
+            ],
+            "signed_target": 68,
+            "signers": [
+              "0x0c67d7aec7a4f2db8a6abbe31e8c721f69d5727c",
+              "0xc4627f7ca102394b6635edb80dd815c6f2c4448b"
+            ],
+            "transaction": 0,
+            "transaction_hash": "0xfb09c8f48676a14695f796c529dfc1d58090915ec96e6ca4ad4b6d1e1619dd19"
+          },
+          "lower": {
+            "block": 43,
+            "caller_transaction_nonce": 4,
+            "control_seq": 3,
+            "inbox_height": 68,
+            "prior_control_seq": 1,
+            "retained_cursor_position": [
+              41,
+              0,
+              0
+            ],
+            "signed_target": 67,
+            "signers": [
+              "0x0c67d7aec7a4f2db8a6abbe31e8c721f69d5727c",
+              "0xc4627f7ca102394b6635edb80dd815c6f2c4448b"
+            ],
+            "transaction": 0,
+            "transaction_hash": "0x0d80d863eceecc09a41eabcdd595c7f38f2263d2fec51409441ad527f151a78a"
+          }
+        }
+      }
+    },
+    "rs03-t11-r4-equality": {
+      "producer_commit": "66b6edce34150aec468317ff2df866cd17a4c8e7",
+      "observed_layer": "component",
+      "method": "offline_replayed",
+      "archive": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality",
+      "original_inputs": [
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/manifest.json",
+          "sha256": "3460fdb14b66eb168ab2fb04758a13b971f605b91d16065fde45cce7d4c7b07d"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality/authority-request.json",
+          "sha256": "01eed49f6079835c42c39d57090ba522c27e834635fa53604114fc77aa64d666"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality/authority-transaction.bin",
+          "sha256": "938adff7780e6c375c8a40cd0f69e18f303acbd7d78e5e0752be059d8c2eadbb"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality/block.json",
+          "sha256": "3babc4e202bcd55063ca331bb51e73e8393b343a820e52a06f34ac556e543c3e"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality/receipt.json",
+          "sha256": "3ad368b293b496aabcf0b281ede92f6555df17cfeddcca44da92768a43c68b90"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality/pair.json",
+          "sha256": "cd967e09c7b1e31367530fd630c8def6bdc89e3f70d716a0ddd8f923f7eee2a1"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality/cut.json",
+          "sha256": "30a4740c2ad685af17f281e8899c89b376f5c56bb04cbfd12a18dbd9aaf6498c"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality/replay.jsonl",
+          "sha256": "079138ce26a43f3cd9c0a3a98804d8942eebb360d3e8e9264064c589f89e30df"
+        },
+        {
+          "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs03/t11-66b6edc-r4/run/equality/cut-wait.json",
+          "sha256": "a6670435d8b2707dd3f4749b4bf04af83419a38e3e2b97c9c04c53caa5e71796"
+        }
+      ],
+      "replay": {
+        "argv": [
+          "poc/verification/resume-suite/check.py",
+          "--bundle",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/equality",
+          "--scope",
+          "case",
+          "--manifest-sha256",
+          "96f9ce7b8e2c71dda9181f1076fd5708e0775dea7570599b90858bd5f878ae47",
+          "--report",
+          "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/equality/rs05-report.json"
+        ],
+        "cwd": "/home/jy/.codex/worktrees/9119/megaroation_poc"
+      },
+      "component_manifest": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/equality/manifest.json",
+        "sha256": "96f9ce7b8e2c71dda9181f1076fd5708e0775dea7570599b90858bd5f878ae47"
+      },
+      "component_report": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/equality/rs05-report.json",
+        "sha256": "fc69e117c6eb62f6aaa301baeea710039731f6eb2a1332ebaba4b4ca102b87b8"
+      },
+      "source_audit": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/resume-suite-20261130/rs05/t11-66b6edc-r4/equality.raw-audit.json",
+        "sha256": "dad8af80c10081dfe0be696a78c1c8f125a09f6bb2abc8b689014884289673d7"
+      },
+      "observed": {
+        "case_id": "E2-t11-expire-equality",
+        "signed_origin": 40,
+        "target": 67,
+        "actual_origin": 38,
+        "receipt_l1_position": [
+          40,
+          0,
+          1
+        ],
+        "authority_tx_hash": "0x19b451ddcaa094a3f599bd262d59cc1c71f5407842fd2e4914d3cf5b48951984",
+        "cut_digest": "655ac1be4de12dcc1447aeb578785a805a940c2f3bbe976499d6480b63b23533",
+        "lifecycle": [
+          "BranchClosed",
+          "Resumed",
+          "SessionAssigned"
+        ],
+        "apply_key_us": 90000000,
+        "watermark": {
+          "through_key_us": 91000000,
+          "through_q": 3
+        },
+        "failed_targets": {}
+      }
     }
   },
   "matrix": [
@@ -2471,9 +2698,10 @@
           "required_layer": "component",
           "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
-            "legacy-rollback"
+            "legacy-rollback",
+            "rs03-t11-r4-late"
           ],
-          "observed": "M4 b3 tx116/117 的真实 equal/lower 失败无日志，b3 cursor=3，随后原 seq 真正更新到 h8。",
+          "observed": "M4 b3 tx116/117 的真实 equal/lower 失败无日志，b3 cursor=3，随后原 seq 真正更新到 h8。 本轮真实 b42 等目标 h68、b43 低目标 h67 均回滚，原 cursor=(41,0,0) 和 seq1 保持。",
           "missing": null
         },
         {
@@ -2482,18 +2710,23 @@
           "status": "VERIFIED_AT_LAYER",
           "actual_evidence": [
             "late-resume",
-            "m4-positioned-gfr"
+            "m4-positioned-gfr",
+            "rs03-t11-r4-late",
+            "rs03-t11-r4-equality"
           ],
-          "observed": "实际旧 M5 N4 b22 act=54s，而 Expire=53s，原始 GFR 先 Resumed 后关且无 Assign；M4 向量验证等号和 SessionEnd。",
+          "observed": "实际旧 M5 N4 b22 act=54s，而 Expire=53s，原始 GFR 先 Resumed 后关且无 Assign；M4 向量验证等号和 SessionEnd。 本轮实际 N28 两臂补齐严格 Expire 和等号，同窗的独立 SessionEnd 仍由 M4 定向向量覆盖。",
           "missing": null
         },
         {
           "condition": "本轮实际 N28 h68/b41 和 h67/b40 及各自等号/晚到时序",
           "required_layer": "component",
-          "status": "NOT_RUN",
-          "actual_evidence": [],
-          "observed": "",
-          "missing": "两个独立的 N28 已授权定向臂各自需真实配对收据、按交易位置 cut、实际 GFR 生命周期及同键顺序。晚到臂禁止可运行 Assign，等号臂先 Assign 再处理适用 Expire。"
+          "status": "VERIFIED_AT_LAYER",
+          "actual_evidence": [
+            "rs03-t11-r4-late",
+            "rs03-t11-r4-equality"
+          ],
+          "observed": "两个原始 2/3 授权分别实际收录到 b41/tx0 与 b40/tx0。h68/b39 在 key92 对齐后同控制进入 HALT，无 Assign；h67/b38 在 key90 先 Resumed→SessionAssigned，再独立处理同键 Expire(h68)，随后 Espresso，进入 HALT。",
+          "missing": null
         }
       ]
     },
