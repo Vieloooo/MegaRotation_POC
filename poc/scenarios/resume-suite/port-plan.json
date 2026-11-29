@@ -146,6 +146,34 @@
         "tick_us": 77200000
       },
       "receipt": "真实区块和交易位置、A/B 分别实收和应用"
+    },
+    "B1-x05-before-cut": {
+      "compare_to": "B1",
+      "receipt": "真实切面产生前的 D B 持久 checkpoint"
+    },
+    "B1-x05-after-apply": {
+      "compare_to": "B1",
+      "receipt": "GFR B 已持久应用同一 RESUME 后的 checkpoint"
+    },
+    "B1-x05-after-first-batch": {
+      "compare_to": "B1",
+      "receipt": "实际新锚首批成功收录后的 D B checkpoint"
+    },
+    "E2-t11-late-expired": {
+      "compare_to": "E2",
+      "receipt": "具名本地测试委员会验签后的 h68 原件至 b41，实际成功才判断过期态"
+    },
+    "E2-t11-expire-equality": {
+      "compare_to": "E2",
+      "receipt": "具名本地测试委员会验签后的 h67 原件至 b40，保留原签名"
+    },
+    "B1-t14-fill-wait": {
+      "compare_to": "B1",
+      "receipt": "实际 h′ 必需依赖，整步 WAIT"
+    },
+    "B1-t14-first-child-wait": {
+      "compare_to": "B1",
+      "receipt": "具名应用 h′ 后的实际 h′+1 必需依赖"
     }
   },
   "routing": {
@@ -205,7 +233,50 @@
     },
     "E3b-reconcile": {
       "kind": "heartbeat_windows",
-      "sustained_from_us": 68000000
+      "sustained_from_us": 68000000,
+      "reconcile": {
+        "not_before_us": 68750000,
+        "restore_us": 82000000
+      }
+    },
+    "B1-x05-before-cut": {
+      "kind": "restart_reader",
+      "reader": "d_b",
+      "phase": "before_cut"
+    },
+    "B1-x05-after-apply": {
+      "kind": "restart_reader",
+      "reader": "gfr_b",
+      "phase": "after_apply"
+    },
+    "B1-x05-after-first-batch": {
+      "kind": "restart_reader",
+      "reader": "d_b",
+      "phase": "after_first_batch"
+    },
+    "E2-t11-late-expired": {
+      "kind": "hold_authorized_resume",
+      "target_height": 68,
+      "release_block": 41,
+      "directed_only": true
+    },
+    "E2-t11-expire-equality": {
+      "kind": "hold_authorized_resume",
+      "target_height": 67,
+      "release_block": 40,
+      "directed_only": true
+    },
+    "B1-t14-fill-wait": {
+      "kind": "hold_resume_material",
+      "reader": "gfr_b",
+      "phase": "fill",
+      "until_tick_us": 77200000
+    },
+    "B1-t14-first-child-wait": {
+      "kind": "hold_resume_material",
+      "reader": "gfr_b",
+      "phase": "first_child",
+      "until_tick_us": 86200000
     }
   }
 }

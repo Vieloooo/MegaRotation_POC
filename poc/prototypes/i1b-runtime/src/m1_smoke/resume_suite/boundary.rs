@@ -12,7 +12,10 @@ use super::{
 };
 use crate::m1_smoke::{
     check,
-    force_suite::{config::reference_bytes, request::Inclusion},
+    force_suite::{
+        config::{decode_sha, reference_bytes},
+        request::Inclusion,
+    },
     problem,
 };
 
@@ -27,6 +30,15 @@ pub(crate) enum Route {
 pub(crate) struct Decision {
     pub route: Route,
     pub receipts: Vec<Receipt>,
+    pub ordering: Vec<OrderingChange>,
+    pub restart: Option<RestartRequest>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct OrderingChange {
+    pub mode: EspressoMode,
+    pub tick_us: u64,
+    pub cause: Delivery,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -90,6 +102,37 @@ pub(crate) enum Observation<'a> {
         message_count: usize,
         raw_ref: &'a FileRef,
     },
+    /// Notify only after submitting the original signed RESUME to the actual gateway.
+    ResumeReleased {
+        intent: &'a TxIntent,
+        release_ref: &'a FileRef,
+    },
+    /// Notify the actual emitted/handled recheck of the durable original outbox.
+    ResumeReconciled {
+        intent: &'a TxIntent,
+        reconcile_ref: &'a FileRef,
+    },
+    OrderingTransitionApplied {
+        change: OrderingChange,
+        raw_ref: &'a FileRef,
+    },
+    ReaderResumeApplied {
+        reader: ReaderId,
+        pair: &'a ResumePair,
+        application_ref: &'a FileRef,
+    },
+    RestartPoint {
+        reader: ReaderId,
+        phase: RestartPhase,
+        pair: &'a ResumePair,
+        checkpoint: &'a FileRef,
+        recovered: Option<&'a RecoveredBatch>,
+    },
+    Restarted {
+        request: &'a RestartRequest,
+        loaded_checkpoint: &'a FileRef,
+        raw_ref: &'a FileRef,
+    },
     Clock,
 }
 
@@ -98,6 +141,10 @@ pub(crate) enum Observation<'a> {
 pub(crate) enum TxClass {
     Other,
     Resume,
+    /// The caller read the real authorized outbox or directed release and validated its signed request.
+    VerifiedResume {
+        target_height: u64,
+    },
     Batch(BatchRange),
 }
 
@@ -119,6 +166,46 @@ pub(crate) struct AcceptedBatch {
     pub raw_ref: FileRef,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MaterialPhase {
+    Fill,
+    FirstChild,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RestartPhase {
+    BeforeCut,
+    AfterApply,
+    AfterFirstBatch,
+}
+
+#[derive(Clone)]
+pub(crate) struct RecoveredBatch {
+    pub accepted: AcceptedBatch,
+    pub branch: u64,
+    pub parent_native_hash: Hash32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct RestartRequest {
+    pub reader: ReaderId,
+    pub phase: RestartPhase,
+    pub point: Delivery,
+    pub checkpoint: FileRef,
+    pub position: L1Position,
+    pub control_tx_hash: Hash32,
+    pub control_receipt: FileRef,
+    pub recovered_batch: Option<FileRef>,
+    pub application_ref: Option<FileRef>,
+}
+
+struct PendingRestart {
+    request: RestartRequest,
+    completed: Option<FileRef>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "stream", rename_all = "snake_case")]
 pub(crate) enum ReaderObject {
@@ -136,6 +223,12 @@ pub(crate) enum ReaderObject {
     },
     Da {
         commitment: Hash32,
+    },
+    ResumeDependency {
+        position: L1Position,
+        tx_hash: Hash32,
+        height: u64,
+        phase: MaterialPhase,
     },
 }
 
@@ -166,9 +259,66 @@ enum Rule {
         covers_height: u64,
         until_tick_us: u64,
     },
+    HoldAuthorizedResume {
+        target_height: u64,
+        release_block: u64,
+        #[serde(default)]
+        directed_only: bool,
+        directed_authorization: Option<DirectedAuthorization>,
+    },
+    HoldResumeMaterial {
+        reader: ReaderId,
+        phase: MaterialPhase,
+        until_tick_us: u64,
+    },
+    RestartReader {
+        reader: ReaderId,
+        phase: RestartPhase,
+    },
     HeartbeatWindows {
         sustained_from_us: u64,
+        reconcile: Option<ReconcilePlan>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectedAuthorization {
+    raw_tx_sha256: String,
+    request_sha256: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReconcilePlan {
+    not_before_us: u64,
+    restore_us: u64,
+}
+
+struct ReconcileRun {
+    cause: Delivery,
+    identity: Value,
+    release_ref: FileRef,
+    stop_tick: Option<u64>,
+    stopped: Option<(Delivery, FileRef)>,
+    restored: Option<(Delivery, FileRef)>,
+    reconciled: bool,
+}
+
+impl ReconcileRun {
+    fn context(&self) -> Value {
+        json!({"cause":self.cause, "original":self.identity, "release_ref":self.release_ref,
+               "stop_tick_us":self.stop_tick})
+    }
+}
+
+fn strictly_after(after: Delivery, before: Delivery) -> bool {
+    (after.delivered_tick_us, after.causal_wave) > (before.delivered_tick_us, before.causal_wave)
+}
+
+fn resume_identity(intent: &TxIntent) -> Value {
+    json!({"lane":intent.lane, "action_id":intent.action_id, "tx_hash":intent.tx_hash,
+           "nonce":intent.nonce, "raw_tx_ref":intent.raw_tx_ref, "request_or_job_ref":intent.request_or_job_ref})
 }
 
 #[derive(Deserialize)]
@@ -214,15 +364,19 @@ enum ReaderKey {
     L1(u64),
     Watermark(u64),
     Da,
+    ResumeDependency(MaterialPhase, u64, u64),
 }
 
 impl ReaderObject {
-    fn key(self) -> ReaderKey {
+    fn key(self, origin: Delivery) -> ReaderKey {
         match self {
             Self::Cut { position, .. } => ReaderKey::Cut(position.block, position.tx, position.log),
             Self::L1 { block, .. } => ReaderKey::L1(block),
             Self::Watermark { q, .. } => ReaderKey::Watermark(q),
             Self::Da { .. } => ReaderKey::Da,
+            Self::ResumeDependency { phase, height, .. } => {
+                ReaderKey::ResumeDependency(phase, height, origin.event_id)
+            }
         }
     }
 }
@@ -262,6 +416,9 @@ struct Enabled {
     windows: Vec<Window>,
     ordering_stopped_from: Option<u64>,
     finalized_ordering: BTreeMap<u64, Value>,
+    reconcile: Option<ReconcileRun>,
+    restart: Option<PendingRestart>,
+    material_applied: Option<FileRef>,
 }
 
 pub(crate) struct Boundary(Option<Enabled>);
@@ -345,6 +502,9 @@ impl Boundary {
             windows,
             ordering_stopped_from,
             finalized_ordering: BTreeMap::new(),
+            reconcile: None,
+            restart: None,
+            material_applied: None,
         })))
     }
 
@@ -352,6 +512,8 @@ impl Boundary {
         let mut notes = Vec::new();
         let mut route = Route::Pass;
         let mut receipts = Vec::new();
+        let mut ordering = Vec::new();
+        let mut restart = None;
         if let Some(state) = self.0.as_mut() {
             let now = at.delivered_tick_us;
             check(
@@ -364,13 +526,30 @@ impl Boundary {
             )?;
             state.last_tick = now;
             state.close_windows(now, &mut notes);
-            route = state.observe(at, input, &mut notes)?;
+            match input {
+                Observation::ResumeReleased { .. }
+                | Observation::ResumeReconciled { .. }
+                | Observation::OrderingTransitionApplied { .. } => {
+                    state.reconcile_observation(at, input, &mut ordering, &mut notes)?;
+                }
+                Observation::ReaderResumeApplied { .. }
+                | Observation::RestartPoint { .. }
+                | Observation::Restarted { .. } => {
+                    restart = state.followup_observation(at, input, &mut notes)?
+                }
+                _ => route = state.observe(at, input, &mut notes)?,
+            }
             receipts = notes
                 .into_iter()
                 .map(|note| state.receipt(now, Some(at), note))
                 .collect();
         }
-        Ok(Decision { route, receipts })
+        Ok(Decision {
+            route,
+            receipts,
+            ordering,
+            restart,
+        })
     }
 
     pub(crate) fn finish(&mut self, tick_us: u64) -> PortResult<Vec<Receipt>> {
@@ -388,6 +567,7 @@ impl Boundary {
         let mut notes = Vec::new();
         state.close_windows(tick_us, &mut notes);
         state.unreleased(&mut notes);
+        state.reconcile_gaps(&mut notes);
         Ok(notes
             .into_iter()
             .map(|note| state.receipt(tick_us, None, note))
@@ -436,7 +616,60 @@ impl Rule {
                     "invalid named DA delay",
                 )?;
             }
-            Self::HeartbeatWindows { sustained_from_us } => {
+            Self::HoldAuthorizedResume {
+                target_height,
+                release_block,
+                directed_only,
+                directed_authorization,
+            } => {
+                if let Some(auth) = directed_authorization {
+                    check(
+                        *directed_only
+                            && decode_sha(&auth.raw_tx_sha256)? != [0; 32]
+                            && decode_sha(&auth.request_sha256)? != [0; 32],
+                        "directed RESUME authorization must pin both original SHA-256 values",
+                    )?;
+                }
+                check(
+                    (1..=input.profile.limits.dep_through_height).contains(target_height)
+                        && (1..=last_block).contains(release_block),
+                    "invalid directed RESUME target or inclusion slot",
+                )?;
+            }
+            Self::HoldResumeMaterial { until_tick_us, .. } => {
+                check(
+                    (1..=hard).contains(until_tick_us),
+                    "invalid named RESUME material release time",
+                )?;
+            }
+            Self::RestartReader { reader, phase } => {
+                check(
+                    matches!(
+                        (reader, phase),
+                        (
+                            ReaderId::DA | ReaderId::DB,
+                            RestartPhase::BeforeCut | RestartPhase::AfterFirstBatch
+                        ) | (ReaderId::GfrA | ReaderId::GfrB, RestartPhase::AfterApply)
+                    ),
+                    "restart phase does not belong to the named GFR/D reader",
+                )?;
+            }
+            Self::HeartbeatWindows {
+                sustained_from_us,
+                reconcile,
+            } => {
+                if let Some(spec) = reconcile {
+                    check(
+                        *sustained_from_us <= spec.not_before_us
+                            && spec.not_before_us < spec.restore_us
+                            && spec.restore_us <= hard,
+                        "invalid reconcile ordering window",
+                    )?;
+                    check(!input.scenario.fault_batches.iter().any(|batch| {
+                        matches!(batch.trigger, Trigger::Tick { tick_us } if tick_us > *sustained_from_us)
+                            && batch.operations.iter().any(|op| matches!(op, FaultOperation::Espresso { .. }))
+                    }), "reconcile ordering interruption cannot also be a static fault")?;
+                }
                 return windows(input, *sustained_from_us);
             }
         }
@@ -570,7 +803,12 @@ impl Enabled {
                 pair,
                 activation_us,
             } => {
-                if matches!(self.rule, Rule::HoldResumeReader { .. }) {
+                if matches!(
+                    self.rule,
+                    Rule::HoldResumeReader { .. }
+                        | Rule::HoldResumeMaterial { .. }
+                        | Rule::RestartReader { .. }
+                ) {
                     check(
                         pair.resume_recorded.block == pair.block.height,
                         "boundary RESUME receipt block differs",
@@ -608,7 +846,14 @@ impl Enabled {
                 anchor_native_hash,
                 raw_ref,
             } => {
-                if matches!(self.rule, Rule::HoldRecoveryBatch { .. }) {
+                if matches!(
+                    self.rule,
+                    Rule::HoldRecoveryBatch { .. }
+                        | Rule::RestartReader {
+                            phase: RestartPhase::AfterFirstBatch,
+                            ..
+                        }
+                ) {
                     check(
                         pair.target_height == anchor_height && anchor_height < u64::MAX,
                         "boundary recovery anchor height disagrees with the actual control",
@@ -678,9 +923,375 @@ impl Enabled {
                     notes,
                 )?;
             }
+            Observation::ReaderResumeApplied { .. }
+            | Observation::RestartPoint { .. }
+            | Observation::Restarted { .. } => unreachable!("handled by Boundary::observe"),
             Observation::Clock => {}
+            Observation::ResumeReleased { .. }
+            | Observation::ResumeReconciled { .. }
+            | Observation::OrderingTransitionApplied { .. } => {
+                unreachable!("handled by Boundary::observe")
+            }
         }
         Ok(Route::Pass)
+    }
+
+    fn reconcile_observation(
+        &mut self,
+        at: Delivery,
+        input: Observation<'_>,
+        actions: &mut Vec<OrderingChange>,
+        notes: &mut Vec<Note>,
+    ) -> PortResult<()> {
+        let Rule::HeartbeatWindows {
+            reconcile: Some(spec),
+            ..
+        } = self.rule
+        else {
+            return Ok(());
+        };
+        let now = at.delivered_tick_us;
+        match input {
+            Observation::ResumeReleased {
+                intent,
+                release_ref,
+            } => {
+                check(
+                    intent.lane == L1Lane::Governance,
+                    "boundary release must be an actual governance RESUME",
+                )?;
+                let identity = resume_identity(intent);
+                if let Some(original) = &self.reconcile {
+                    if original.identity["action_id"] == identity["action_id"]
+                        || original.identity["tx_hash"] == identity["tx_hash"]
+                        || original.identity["nonce"] == identity["nonce"]
+                    {
+                        check(
+                            original.identity == identity,
+                            "boundary original RESUME release identity changed",
+                        )?;
+                    }
+                    return Ok(());
+                }
+                let stop = now.max(spec.not_before_us);
+                let original = ReconcileRun {
+                    cause: at,
+                    identity,
+                    release_ref: release_ref.clone(),
+                    stop_tick: (stop < spec.restore_us).then_some(stop),
+                    stopped: None,
+                    restored: None,
+                    reconciled: false,
+                };
+                let context = original.context();
+                if original.stop_tick.is_some() {
+                    actions.extend([
+                        OrderingChange {
+                            mode: EspressoMode::StopFinalized,
+                            tick_us: stop,
+                            cause: at,
+                        },
+                        OrderingChange {
+                            mode: EspressoMode::Running,
+                            tick_us: spec.restore_us,
+                            cause: at,
+                        },
+                    ]);
+                    notes.push(Note::new(
+                        Status::Hit,
+                        "reconcile_original_resume_released",
+                        Route::Pass,
+                        context,
+                    ));
+                } else {
+                    notes.push(Note::miss(
+                        "reconcile_first_release_after_window",
+                        Some(context),
+                    ));
+                }
+                self.reconcile = Some(original);
+            }
+            Observation::OrderingTransitionApplied { change, raw_ref } => {
+                let original = self.reconcile.as_mut().ok_or_else(|| {
+                    problem("boundary ordering change has no actual RESUME release")
+                })?;
+                check(
+                    original.cause == change.cause
+                        && change.tick_us == now
+                        && strictly_after(at, original.cause),
+                    "boundary ordering change lacks its release cause or actual tick",
+                )?;
+                let applied = (at, raw_ref.clone());
+                let record =
+                    json!({"resume":original.context(), "change":change, "raw_ref":raw_ref});
+                match change.mode {
+                    EspressoMode::StopFinalized => {
+                        check(
+                            original.stop_tick == Some(now),
+                            "boundary ordering stop occurred outside its requested slot",
+                        )?;
+                        if let Some(previous) = &original.stopped {
+                            return check(
+                                *previous == applied,
+                                "boundary repeated ordering stop differs",
+                            );
+                        }
+                        original.stopped = Some(applied);
+                        notes.push(Note::new(
+                            Status::Hit,
+                            "reconcile_ordering_stopped",
+                            Route::Pass,
+                            record,
+                        ));
+                    }
+                    EspressoMode::Running => {
+                        check(
+                            original
+                                .stopped
+                                .as_ref()
+                                .is_some_and(|(stop, _)| strictly_after(at, *stop))
+                                && now == spec.restore_us,
+                            "boundary ordering restart lacks its actual stop or restoration tick",
+                        )?;
+                        if let Some(previous) = &original.restored {
+                            return check(
+                                *previous == applied,
+                                "boundary repeated ordering recovery differs",
+                            );
+                        }
+                        original.restored = Some(applied);
+                        notes.push(Note::new(
+                            Status::Release,
+                            "reconcile_ordering_restored",
+                            Route::Pass,
+                            record,
+                        ));
+                    }
+                    EspressoMode::FreezeTheta => {
+                        return Err(problem(
+                            "reconcile uses the normal Espresso stop and recovery",
+                        ));
+                    }
+                }
+            }
+            Observation::ResumeReconciled {
+                intent,
+                reconcile_ref,
+            } => {
+                let Some(original) = self.reconcile.as_mut() else {
+                    return Ok(());
+                };
+                let identity = resume_identity(intent);
+                if identity["action_id"] != original.identity["action_id"]
+                    && identity["tx_hash"] != original.identity["tx_hash"]
+                    && identity["nonce"] != original.identity["nonce"]
+                {
+                    return Ok(());
+                }
+                check(
+                    identity == original.identity && strictly_after(at, original.cause),
+                    "boundary reconciliation did not preserve the original RESUME transaction",
+                )?;
+                // A real recheck after the outage starts exercises the directed arm.
+                if original
+                    .stopped
+                    .as_ref()
+                    .is_some_and(|(stop, _)| strictly_after(at, *stop))
+                    && !original.reconciled
+                {
+                    original.reconciled = true;
+                    notes.push(Note::new(
+                        Status::Hit,
+                        "reconcile_same_original_tx",
+                        Route::Pass,
+                        json!({"resume":original.context(), "raw_ref":reconcile_ref}),
+                    ));
+                }
+            }
+            _ => unreachable!("only reconcile observations reach this method"),
+        }
+        Ok(())
+    }
+
+    fn reconcile_gaps(&self, notes: &mut Vec<Note>) {
+        let Rule::HeartbeatWindows {
+            reconcile: Some(_), ..
+        } = self.rule
+        else {
+            return;
+        };
+        match &self.reconcile {
+            None => notes.push(Note::miss("reconcile_original_resume_never_released", None)),
+            Some(run) if run.stop_tick.is_none() => {}
+            Some(run) => {
+                if run.stopped.is_none() {
+                    notes.push(Note::miss(
+                        "reconcile_ordering_stop_not_observed",
+                        Some(run.context()),
+                    ));
+                }
+                if run.restored.is_none() {
+                    notes.push(Note::miss(
+                        "reconcile_ordering_restore_not_observed",
+                        Some(run.context()),
+                    ));
+                }
+                if !run.reconciled {
+                    notes.push(Note::miss(
+                        "reconcile_original_tx_recheck_not_observed",
+                        Some(run.context()),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn followup_observation(
+        &mut self,
+        at: Delivery,
+        input: Observation<'_>,
+        notes: &mut Vec<Note>,
+    ) -> PortResult<Option<RestartRequest>> {
+        match input {
+            Observation::ReaderResumeApplied {
+                reader,
+                pair,
+                application_ref,
+            } => {
+                let expects_apply = matches!(self.rule,
+                    Rule::HoldResumeMaterial { reader: owner, phase: MaterialPhase::FirstChild, .. }
+                    | Rule::RestartReader { reader: owner, phase: RestartPhase::AfterApply }
+                        if reader == owner);
+                if expects_apply
+                    && self
+                        .control
+                        .as_ref()
+                        .is_some_and(|known| known.pair == *pair)
+                {
+                    if let Some(previous) = &self.material_applied {
+                        check(
+                            previous == application_ref,
+                            "named RESUME application evidence changed",
+                        )?;
+                    } else {
+                        self.material_applied = Some(application_ref.clone());
+                    }
+                }
+            }
+            Observation::RestartPoint {
+                reader,
+                phase,
+                pair,
+                checkpoint,
+                recovered,
+            } => {
+                let Rule::RestartReader {
+                    reader: owner,
+                    phase: wanted,
+                } = self.rule
+                else {
+                    return Ok(None);
+                };
+                if reader != owner
+                    || phase != wanted
+                    || !self
+                        .control
+                        .as_ref()
+                        .is_some_and(|known| known.pair == *pair)
+                {
+                    return Ok(None);
+                }
+                let application_ref = if phase == RestartPhase::AfterApply {
+                    let Some(applied) = self.material_applied.clone() else {
+                        return Ok(None);
+                    };
+                    Some(applied)
+                } else {
+                    None
+                };
+                let recovered_ref = if phase == RestartPhase::AfterFirstBatch {
+                    let (Some(batch), Some(anchor)) = (recovered, &self.anchor) else {
+                        return Ok(None);
+                    };
+                    let row = &batch.accepted;
+                    if anchor.pair != *pair
+                        || batch.branch != anchor.branch
+                        || batch.parent_native_hash != anchor.anchor_native_hash
+                        || row.first != anchor.anchor_height + 1
+                        || row.last < row.first
+                        || row.position.block < pair.block.height
+                    {
+                        return Ok(None);
+                    }
+                    Some(row.raw_ref.clone())
+                } else {
+                    check(
+                        recovered.is_none(),
+                        "unrelated recovered batch on the named restart point",
+                    )?;
+                    None
+                };
+                let request = RestartRequest {
+                    reader,
+                    phase,
+                    point: at,
+                    checkpoint: checkpoint.clone(),
+                    position: pair.resume_recorded,
+                    control_tx_hash: pair.tx_hash,
+                    control_receipt: pair.receipt_ref.clone(),
+                    recovered_batch: recovered_ref,
+                    application_ref,
+                };
+                if let Some(original) = &self.restart {
+                    if original.request.point.event_id == at.event_id {
+                        check(
+                            original.request == request,
+                            "same restart point has another checkpoint",
+                        )?;
+                    }
+                    return Ok(None);
+                }
+                self.restart = Some(PendingRestart {
+                    request: request.clone(),
+                    completed: None,
+                });
+                notes.push(Note::new(
+                    Status::Hit,
+                    "named_restart_checkpoint",
+                    Route::Pass,
+                    json!(&request),
+                ));
+                return Ok(Some(request));
+            }
+            Observation::Restarted {
+                request,
+                loaded_checkpoint,
+                raw_ref,
+            } => {
+                if !matches!(self.rule, Rule::RestartReader { .. }) {
+                    return Ok(None);
+                }
+                let original = self
+                    .restart
+                    .as_mut()
+                    .ok_or_else(|| problem("unsolicited named restart"))?;
+                check(
+                    original.request == *request
+                        && &request.checkpoint == loaded_checkpoint
+                        && strictly_after(at, request.point),
+                    "restart did not reload the same named durable checkpoint",
+                )?;
+                if let Some(previous) = &original.completed {
+                    check(previous == raw_ref, "named restart evidence changed")?;
+                } else {
+                    original.completed = Some(raw_ref.clone());
+                    notes.push(Note::new(Status::Release, "named_restart_reopened", Route::Pass,
+                        json!({"request":request, "loaded_checkpoint":loaded_checkpoint,"raw_ref":raw_ref})));
+                }
+            }
+            _ => unreachable!("only the follow-up observations reach this method"),
+        }
+        Ok(None)
     }
 
     fn offer_tx(
@@ -694,7 +1305,9 @@ impl Enabled {
     ) -> PortResult<Route> {
         if !matches!(
             self.rule,
-            Rule::DeferResumeOneBlock { .. } | Rule::HoldRecoveryBatch { .. }
+            Rule::DeferResumeOneBlock { .. }
+                | Rule::HoldRecoveryBatch { .. }
+                | Rule::HoldAuthorizedResume { .. }
         ) {
             return Ok(Route::Pass);
         }
@@ -738,12 +1351,37 @@ impl Enabled {
                 Rule::DeferResumeOneBlock {
                     reference_first_block,
                 },
-                TxClass::Resume,
+                TxClass::Resume | TxClass::VerifiedResume { .. },
                 L1Lane::Governance,
             ) => {
                 original["reference_first_block"] = json!(reference_first_block);
                 next.checked_add(1)
                     .ok_or_else(|| problem("boundary L1 block overflow"))?
+            }
+            (
+                Rule::HoldAuthorizedResume {
+                    target_height,
+                    release_block,
+                    directed_only,
+                    directed_authorization,
+                },
+                TxClass::VerifiedResume {
+                    target_height: actual,
+                },
+                L1Lane::Governance,
+            ) if actual == *target_height
+                && (!directed_only
+                    || directed_authorization.as_ref().is_some_and(|auth| {
+                        auth.raw_tx_sha256 == intent.raw_tx_ref.sha256
+                            && auth.request_sha256 == intent.request_or_job_ref.sha256
+                    })) =>
+            {
+                if let Some(auth) = directed_authorization {
+                    original["directed_authorization"] = json!({
+                        "raw_tx_sha256":auth.raw_tx_sha256, "request_sha256":auth.request_sha256
+                    });
+                }
+                *release_block
             }
             (Rule::HoldRecoveryBatch { release_block }, TxClass::Batch(batch), L1Lane::Batch) => {
                 check(
@@ -785,14 +1423,33 @@ impl Enabled {
         let fields = stable.as_object_mut().unwrap();
         fields.remove("reference_first_block");
         fields.remove("actual_resume_anchor");
+        fields.remove("directed_authorization");
         let mut pending = Pending::new(stable, route);
         original["actual_next_block"] = json!(next);
         if next >= block {
             pending.released = true;
-            notes.push(Note::miss(
-                "tx_arrived_at_or_past_hold_slot",
-                Some(original),
-            ));
+            if next == block
+                && matches!(
+                    self.rule,
+                    Rule::HoldAuthorizedResume {
+                        directed_only: true,
+                        directed_authorization: Some(_),
+                        ..
+                    }
+                )
+            {
+                notes.push(Note::new(
+                    Status::Hit,
+                    "directed_resume_at_named_slot",
+                    Route::Pass,
+                    original,
+                ));
+            } else {
+                notes.push(Note::miss(
+                    "tx_arrived_at_or_past_hold_slot",
+                    Some(original),
+                ));
+            }
         } else {
             notes.push(Note::new(Status::Hit, "original_tx_held", route, original));
         }
@@ -824,6 +1481,41 @@ impl Enabled {
                 })
         {
             return Ok(Some((until_tick_us, json!(batch))));
+        }
+        if let (
+            Rule::HoldResumeMaterial {
+                reader: expected,
+                phase: needed,
+                until_tick_us,
+            },
+            ReaderObject::ResumeDependency {
+                position,
+                tx_hash,
+                height,
+                phase,
+            },
+            Some(control),
+        ) = (&self.rule, object, &self.control)
+        {
+            let target = match phase {
+                MaterialPhase::Fill => Some(control.pair.target_height),
+                MaterialPhase::FirstChild if self.material_applied.is_some() => {
+                    control.pair.target_height.checked_add(1)
+                }
+                MaterialPhase::FirstChild => None,
+            };
+            if reader == *expected
+                && phase == *needed
+                && target == Some(height)
+                && position == control.pair.resume_recorded
+                && tx_hash == control.pair.tx_hash
+            {
+                return Ok(Some((
+                    *until_tick_us,
+                    json!({"pair":control.pair, "application_ref":self.material_applied}),
+                )));
+            }
+            return Ok(None);
         }
         let (
             Rule::HoldResumeReader {
@@ -883,7 +1575,7 @@ impl Enabled {
             "invalid boundary reader original coordinate",
         )?;
         let identity = json!({"origin":origin, "reader":reader, "object":object, "raw_ref":raw_ref,"basis":basis});
-        let key = (reader, object.key());
+        let key = (reader, object.key(origin));
         let ready = at.delivered_tick_us >= until;
         if let Some(pending) = self.readers.get_mut(&key) {
             return pending.reoffer(&identity, ready, notes);
@@ -915,7 +1607,10 @@ impl Enabled {
         raw_ref: &FileRef,
         notes: &mut Vec<Note>,
     ) -> PortResult<Route> {
-        let Rule::HeartbeatWindows { sustained_from_us } = self.rule else {
+        let Rule::HeartbeatWindows {
+            sustained_from_us, ..
+        } = self.rule
+        else {
             return Ok(Route::Pass);
         };
         let tick = at.delivered_tick_us;
@@ -971,7 +1666,10 @@ impl Enabled {
         raw_ref: &FileRef,
         notes: &mut Vec<Note>,
     ) -> PortResult<()> {
-        let Rule::HeartbeatWindows { sustained_from_us } = self.rule else {
+        let Rule::HeartbeatWindows {
+            sustained_from_us, ..
+        } = self.rule
+        else {
             return Ok(());
         };
         let original = json!({"offer_event_id":offer_id, "q":q, "theta_us":theta, "message_count":count, "raw_ref":raw_ref});
@@ -983,6 +1681,17 @@ impl Enabled {
         }
         let now = at.delivered_tick_us;
         if now >= sustained_from_us {
+            if let Some(run) = &self.reconcile {
+                if run.restored.is_none() {
+                    self.finalized_ordering.insert(q, original.clone());
+                    if run.stopped.is_some() {
+                        notes.push(Note::miss(
+                            "finalization_during_reconcile_ordering_stop",
+                            Some(json!({"resume":run.context(), "finalized":original})),
+                        ));
+                    }
+                }
+            }
             return Ok(());
         }
         self.finalized_ordering.insert(q, original.clone());
@@ -1046,7 +1755,14 @@ impl Enabled {
 
     fn unreleased(&self, notes: &mut Vec<Note>) {
         match &self.rule {
-            Rule::DeferResumeOneBlock { .. } | Rule::HoldRecoveryBatch { .. } => match &self.tx {
+            Rule::HoldAuthorizedResume {
+                directed_only: true,
+                directed_authorization: None,
+                ..
+            } => notes.push(Note::miss("directed_resume_authorization_missing", None)),
+            Rule::DeferResumeOneBlock { .. }
+            | Rule::HoldRecoveryBatch { .. }
+            | Rule::HoldAuthorizedResume { .. } => match &self.tx {
                 None => notes.push(Note::miss("matching_tx_never_offered", None)),
                 Some(tx) if !tx.pending.released => notes.push(Note::miss(
                     "held_tx_never_reoffered",
@@ -1054,6 +1770,22 @@ impl Enabled {
                 )),
                 _ => {}
             },
+            Rule::RestartReader { reader, phase } => {
+                if let Some(restart) = &self.restart {
+                    if restart.completed.is_none() {
+                        notes.push(Note::miss(
+                            "named_restart_reopen_not_observed",
+                            Some(json!(restart.request)),
+                        ));
+                    }
+                } else {
+                    notes.push(Note::miss(
+                        "named_restart_checkpoint_never_offered",
+                        Some(json!({"reader":reader,"phase":phase})),
+                    ));
+                }
+            }
+            Rule::HoldResumeMaterial { reader, .. } => self.missing_reader(*reader, notes),
             Rule::HoldResumeReader { reader, .. } => self.missing_reader(*reader, notes),
             Rule::HoldAcceptedDa { readers, .. } => {
                 for reader in readers {
@@ -1561,6 +2293,498 @@ mod tests {
             3
         );
         assert!(selector.finish(160_000_000).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rs06_boundary_t11_only_preserves_the_actual_authorized_target() {
+        for (case, target, block) in [("E2-t11-late-expired", 68, 41)] {
+            let input = Input::new(case);
+            let mut selector = input.selector();
+            let tx = intent(L1Lane::Governance);
+            let origin = delivery(20, 63_520_000);
+            let offer = |class, next_block| Observation::Tx {
+                origin,
+                next_block,
+                intent: &tx,
+                class,
+            };
+            assert_eq!(
+                selector
+                    .observe(origin, offer(TxClass::Resume, 32))
+                    .unwrap()
+                    .route,
+                Route::Pass
+            );
+            assert_eq!(
+                selector
+                    .observe(
+                        origin,
+                        offer(
+                            TxClass::VerifiedResume {
+                                target_height: target + 1
+                            },
+                            32
+                        )
+                    )
+                    .unwrap()
+                    .route,
+                Route::Pass
+            );
+            let kind = TxClass::VerifiedResume {
+                target_height: target,
+            };
+            if let Rule::HoldAuthorizedResume {
+                directed_authorization,
+                ..
+            } = &mut selector.0.as_mut().unwrap().rule
+            {
+                *directed_authorization = Some(DirectedAuthorization {
+                    raw_tx_sha256: tx.raw_tx_ref.sha256.clone(),
+                    request_sha256: tx.request_or_job_ref.sha256.clone(),
+                });
+            }
+            let receipt = selector.observe(origin, offer(kind, 32)).unwrap();
+            assert_eq!(receipt.route, Route::HoldUntilBlock { block });
+            assert_eq!(
+                receipt.receipts[0].object.as_ref().unwrap()["nonce"],
+                tx.nonce
+            );
+            let reoffer = selector
+                .observe(delivery(21, 2 * block * 1_000_000), offer(kind, block))
+                .unwrap();
+            assert_eq!(reoffer.receipts[0].status, Status::Release);
+        }
+        let input = Input::new("E2-t11-expire-equality");
+        let mut unopened = input.selector();
+        let tx = intent(L1Lane::Governance);
+        let origin = delivery(30, 70_000_000);
+        let offer = || Observation::Tx {
+            origin,
+            next_block: 36,
+            intent: &tx,
+            class: TxClass::VerifiedResume { target_height: 67 },
+        };
+        assert_eq!(
+            unopened.observe(origin, offer()).unwrap().route,
+            Route::Pass
+        );
+        assert_eq!(
+            unopened.finish(160_000_000).unwrap()[0].reason,
+            "directed_resume_authorization_missing"
+        );
+        let mut matched = input.selector();
+        if let Rule::HoldAuthorizedResume {
+            directed_authorization,
+            ..
+        } = &mut matched.0.as_mut().unwrap().rule
+        {
+            *directed_authorization = Some(DirectedAuthorization {
+                raw_tx_sha256: tx.raw_tx_ref.sha256.clone(),
+                request_sha256: tx.request_or_job_ref.sha256.clone(),
+            });
+        }
+        assert_eq!(
+            matched.observe(origin, offer()).unwrap().route,
+            Route::HoldUntilBlock { block: 40 }
+        );
+        let mut direct = input.selector();
+        if let Rule::HoldAuthorizedResume {
+            directed_authorization,
+            ..
+        } = &mut direct.0.as_mut().unwrap().rule
+        {
+            *directed_authorization = Some(DirectedAuthorization {
+                raw_tx_sha256: tx.raw_tx_ref.sha256.clone(),
+                request_sha256: tx.request_or_job_ref.sha256.clone(),
+            });
+        }
+        let hit = direct
+            .observe(
+                origin,
+                Observation::Tx {
+                    origin,
+                    next_block: 40,
+                    intent: &tx,
+                    class: TxClass::VerifiedResume { target_height: 67 },
+                },
+            )
+            .unwrap();
+        assert_eq!(hit.route, Route::Pass);
+        assert_eq!(hit.receipts[0].reason, "directed_resume_at_named_slot");
+    }
+
+    #[test]
+    fn rs06_boundary_x05_binds_actual_named_checkpoint_and_reopen() {
+        for (case, reader, phase) in [
+            ("B1-x05-before-cut", ReaderId::DB, RestartPhase::BeforeCut),
+            (
+                "B1-x05-after-apply",
+                ReaderId::GfrB,
+                RestartPhase::AfterApply,
+            ),
+            (
+                "B1-x05-after-first-batch",
+                ReaderId::DB,
+                RestartPhase::AfterFirstBatch,
+            ),
+        ] {
+            let input = Input::new(case);
+            let mut selector = input.selector();
+            let paired = pair(33, 75);
+            let source = reference("runtime/original-state.json");
+            selector
+                .observe(
+                    delivery(1, 67_500_000),
+                    Observation::ResumeFinalized {
+                        pair: &paired,
+                        activation_us: 76_000_000,
+                    },
+                )
+                .unwrap();
+            let mut recovered = RecoveredBatch {
+                accepted: AcceptedBatch {
+                    position: L1Position {
+                        block: 44,
+                        tx: 2,
+                        log: 0,
+                    },
+                    tx_hash: hash(6),
+                    first: 76,
+                    last: 77,
+                    commitment: hash(9),
+                    raw_ref: reference("runtime/first-batch.json"),
+                },
+                branch: 7,
+                parent_native_hash: hash(8),
+            };
+            let checkpoint = reference("runtime/checkpoint.bin");
+            let tick = if phase == RestartPhase::AfterFirstBatch {
+                selector
+                    .observe(
+                        delivery(2, 76_001_000),
+                        Observation::ResumeActivated {
+                            pair: &paired,
+                            branch: 7,
+                            anchor_height: 75,
+                            anchor_native_hash: hash(8),
+                            raw_ref: &source,
+                        },
+                    )
+                    .unwrap();
+                recovered.branch = 8;
+                assert!(
+                    selector
+                        .observe(
+                            delivery(3, 89_500_000),
+                            Observation::RestartPoint {
+                                reader,
+                                phase,
+                                pair: &paired,
+                                checkpoint: &checkpoint,
+                                recovered: Some(&recovered)
+                            }
+                        )
+                        .unwrap()
+                        .restart
+                        .is_none()
+                );
+                recovered.branch = 7;
+                89_500_000
+            } else if phase == RestartPhase::AfterApply {
+                76_001_000
+            } else {
+                67_500_000
+            };
+            let recovered = (phase == RestartPhase::AfterFirstBatch).then_some(&recovered);
+            let at = delivery(4, tick);
+            if phase == RestartPhase::AfterApply {
+                assert!(
+                    selector
+                        .observe(
+                            at,
+                            Observation::RestartPoint {
+                                reader,
+                                phase,
+                                pair: &paired,
+                                checkpoint: &checkpoint,
+                                recovered
+                            }
+                        )
+                        .unwrap()
+                        .restart
+                        .is_none()
+                );
+                selector
+                    .observe(
+                        at,
+                        Observation::ReaderResumeApplied {
+                            reader,
+                            pair: &paired,
+                            application_ref: &source,
+                        },
+                    )
+                    .unwrap();
+            }
+            let selected = selector
+                .observe(
+                    at,
+                    Observation::RestartPoint {
+                        reader,
+                        phase,
+                        pair: &paired,
+                        checkpoint: &checkpoint,
+                        recovered,
+                    },
+                )
+                .unwrap();
+            let request = selected.restart.unwrap();
+            assert_eq!(request.position, paired.resume_recorded);
+            assert!(
+                selector
+                    .observe(
+                        at,
+                        Observation::RestartPoint {
+                            reader,
+                            phase,
+                            pair: &paired,
+                            checkpoint: &checkpoint,
+                            recovered
+                        }
+                    )
+                    .unwrap()
+                    .restart
+                    .is_none()
+            );
+            assert!(
+                selector
+                    .observe(
+                        delivery(5, tick + 1),
+                        Observation::Restarted {
+                            request: &request,
+                            loaded_checkpoint: &source,
+                            raw_ref: &source
+                        }
+                    )
+                    .is_err()
+            );
+            let done = selector
+                .observe(
+                    delivery(6, tick + 1),
+                    Observation::Restarted {
+                        request: &request,
+                        loaded_checkpoint: &checkpoint,
+                        raw_ref: &source,
+                    },
+                )
+                .unwrap();
+            assert_eq!(done.receipts[0].reason, "named_restart_reopened");
+            assert!(selector.finish(160_000_000).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn rs06_boundary_t14_distinguishes_actual_fill_and_named_first_child() {
+        for (case, phase, height, until) in [
+            ("B1-t14-fill-wait", MaterialPhase::Fill, 75, 77_200_000),
+            (
+                "B1-t14-first-child-wait",
+                MaterialPhase::FirstChild,
+                76,
+                86_200_000,
+            ),
+        ] {
+            let input = Input::new(case);
+            let mut selector = input.selector();
+            let paired = pair(33, 75);
+            selector
+                .observe(
+                    delivery(1, 67_500_000),
+                    Observation::ResumeFinalized {
+                        pair: &paired,
+                        activation_us: 76_000_000,
+                    },
+                )
+                .unwrap();
+            let at = delivery(2, 76_100_000);
+            let raw = reference("runtime/real-dependency.bin");
+            let offer = |reader, height, phase| Observation::ReaderOffer {
+                origin: at,
+                reader,
+                raw_ref: &raw,
+                object: ReaderObject::ResumeDependency {
+                    position: paired.resume_recorded,
+                    tx_hash: paired.tx_hash,
+                    height,
+                    phase,
+                },
+            };
+            assert_eq!(
+                selector
+                    .observe(at, offer(ReaderId::GfrA, height, phase))
+                    .unwrap()
+                    .route,
+                Route::Pass
+            );
+            assert_eq!(
+                selector
+                    .observe(at, offer(ReaderId::GfrB, height + 1, phase))
+                    .unwrap()
+                    .route,
+                Route::Pass
+            );
+            if phase == MaterialPhase::FirstChild {
+                assert_eq!(
+                    selector
+                        .observe(at, offer(ReaderId::GfrB, height, phase))
+                        .unwrap()
+                        .route,
+                    Route::Pass
+                );
+                selector
+                    .observe(
+                        at,
+                        Observation::ReaderResumeApplied {
+                            reader: ReaderId::GfrB,
+                            pair: &paired,
+                            application_ref: &raw,
+                        },
+                    )
+                    .unwrap();
+            }
+            assert_eq!(
+                selector
+                    .observe(at, offer(ReaderId::GfrB, height, phase))
+                    .unwrap()
+                    .route,
+                Route::HoldUntilTick { tick_us: until }
+            );
+            let ready = selector
+                .observe(delivery(3, until), offer(ReaderId::GfrB, height, phase))
+                .unwrap();
+            assert_eq!(ready.receipts[0].status, Status::Release);
+        }
+    }
+
+    #[test]
+    fn rs06_boundary_reconcile_requires_actual_release_and_same_original() {
+        let input = Input::new("E3b-reconcile");
+        let mut selector = input.selector();
+        let original = intent(L1Lane::Governance);
+        let raw = reference("runtime/gateway-release.json");
+        let at = delivery(20, 68_531_000);
+        let before = selector
+            .observe(
+                at,
+                Observation::Tx {
+                    next_block: 35,
+                    origin: at,
+                    intent: &original,
+                    class: TxClass::Resume,
+                },
+            )
+            .unwrap();
+        assert!(before.ordering.is_empty());
+        let emitted = selector
+            .observe(
+                at,
+                Observation::ResumeReleased {
+                    intent: &original,
+                    release_ref: &raw,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            emitted
+                .ordering
+                .iter()
+                .map(|r| r.tick_us)
+                .collect::<Vec<_>>(),
+            vec![68_750_000, 82_000_000]
+        );
+        let stop = emitted.ordering[0];
+        let restore = emitted.ordering[1];
+        let duplicate = selector
+            .observe(
+                at,
+                Observation::ResumeReleased {
+                    intent: &original,
+                    release_ref: &raw,
+                },
+            )
+            .unwrap();
+        assert!(duplicate.ordering.is_empty() && duplicate.receipts.is_empty());
+        selector
+            .observe(
+                delivery(21, 68_750_000),
+                Observation::OrderingTransitionApplied {
+                    change: stop,
+                    raw_ref: &raw,
+                },
+            )
+            .unwrap();
+        let mut substituted = intent(L1Lane::Governance);
+        substituted.raw_tx_ref = reference("runtime/substitution.bin");
+        assert!(
+            selector
+                .observe(
+                    delivery(22, 69_000_000),
+                    Observation::ResumeReconciled {
+                        intent: &substituted,
+                        reconcile_ref: &raw
+                    }
+                )
+                .is_err()
+        );
+        let recheck = selector
+            .observe(
+                delivery(23, 69_000_000),
+                Observation::ResumeReconciled {
+                    intent: &original,
+                    reconcile_ref: &raw,
+                },
+            )
+            .unwrap();
+        assert!(
+            recheck
+                .receipts
+                .iter()
+                .any(|r| r.reason == "reconcile_same_original_tx")
+        );
+        let resumed = selector
+            .observe(
+                delivery(24, 82_000_000),
+                Observation::OrderingTransitionApplied {
+                    change: restore,
+                    raw_ref: &raw,
+                },
+            )
+            .unwrap();
+        assert_eq!(resumed.receipts[0].reason, "reconcile_ordering_restored");
+        assert!(
+            selector
+                .finish(160_000_000)
+                .unwrap()
+                .iter()
+                .all(|r| !r.reason.starts_with("reconcile_"))
+        );
+
+        let mut late = input.selector();
+        let actual = late
+            .observe(
+                delivery(30, 82_000_000),
+                Observation::ResumeReleased {
+                    intent: &original,
+                    release_ref: &raw,
+                },
+            )
+            .unwrap();
+        assert!(actual.ordering.is_empty());
+        assert!(
+            actual
+                .receipts
+                .iter()
+                .any(|r| r.reason == "reconcile_first_release_after_window")
+        );
     }
 
     #[test]

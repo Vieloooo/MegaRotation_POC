@@ -184,6 +184,11 @@ def ack_effects(events, archive, manifest, results):
                             raise ValueError("signature cache hit differs from prior signature")
                     signatures.setdefault(signature_key, (content, event.row["seq"]))
             effects[event.raw.sha256] = (event.row["seq"], [record["kind"] for record in obj["effects"]])
+            for record in obj["effects"]:
+                lifecycle = record["kind"].get("Lifecycle")
+                if lifecycle and lifecycle["event"] == "started":
+                    cid = bytes(lifecycle["cid"]).hex()
+                    results.native_enter[cid].setdefault(pid, {"tick_us":at,"original":event.raw.loc()})
             results.ok(event, "Final/durable-ack", "regional")
         except FileNotFoundError as error:
             results.add(event, "INCONCLUSIVE", "Final/durable-ack", "regional", "controlled native output",
@@ -294,7 +299,8 @@ def final_and_public(events, results, public, archive, profile, materials, manif
                 verified_bodies[cid, physical["physical"]] = physical, desc, event
             results.ok(event, "Final/effects", "regional")
 
-    bodies, proofs, first, tips = (defaultdict(dict) for _ in range(4))
+    bodies, proofs, first, buffered = (defaultdict(dict) for _ in range(4))
+    next_q = defaultdict(int)
     for event in events:
         if event.reader not in G_READERS | SIGNERS:
             continue
@@ -302,28 +308,25 @@ def final_and_public(events, results, public, archive, profile, materials, manif
         if event.raw is not None and event.raw.sha256 in public and event.row["outcome"] == "COMMITTED":
             block = public[event.raw.sha256]
             q, source = block["q"], block["source"]
-            if not tips[reader] and q not in (0, 1):
-                results.add(event, "INCONCLUSIVE", "G/espresso-prefix", "g", "public input coverage",
-                            "reader prefix from first PELG block", q, event.raw)
-                continue
-            if tips[reader] and (source not in tips[reader] or q not in (
-                    tips[reader][source], tips[reader][source] + 1)):
-                results.add(event, "INCONCLUSIVE", "G/espresso-prefix", "g", "public input coverage",
-                            "contiguous reader prefix", q, event.raw)
-                continue
-            tips[reader][source] = q
-            for kind, *values in block["objects"]:
-                identity, index = tuple(values[:-1]), values[-1]
-                if kind == "body":
-                    bodies[reader].setdefault(identity, (q, index))
-                elif identity in witnesses:
-                    proofs[reader].setdefault(identity, (q, index))
-            for identity, proof_pos in proofs[reader].items():
-                if all(body in bodies[reader] for body in witnesses[identity]):
-                    bound = max(proof_pos, *(bodies[reader][body] for body in witnesses[identity]))
-                    target = identity[0]
-                    if target not in first[reader] or bound < first[reader][target][0]:
-                        first[reader][target] = (bound, block["key_us"], block["finalized_us"])
+            lane = reader, source
+            if q >= next_q[lane]:
+                buffered[lane].setdefault(q, block)
+            while next_q[lane] in buffered[lane]:
+                q = next_q[lane]
+                block = buffered[lane].pop(q)
+                next_q[lane] += 1
+                for kind, *values in block["objects"]:
+                    identity, index = tuple(values[:-1]), values[-1]
+                    if kind == "body":
+                        bodies[reader].setdefault(identity, (q, index))
+                    elif identity in witnesses:
+                        proofs[reader].setdefault(identity, (q, index))
+                for identity, proof_pos in proofs[reader].items():
+                    if all(body in bodies[reader] for body in witnesses[identity]):
+                        bound = max(proof_pos, *(bodies[reader][body] for body in witnesses[identity]))
+                        target = identity[0]
+                        if target not in first[reader] or bound < first[reader][target][0]:
+                            first[reader][target] = (bound, block["key_us"], block["finalized_us"])
         if event.row["kind"] == "g_append" and event.outcome is not None:
             value = decode(event.outcome.raw)
             physical = hex_value(value["physical_hash"])
@@ -393,12 +396,20 @@ def replay_d(events, results, archive, profile, materials, manifest):
     if arguments.get("l1_bundle") and arguments.get("driver_trace"):
         from check_l1 import audit
         canonical = decode(archive.ref(arguments["l1_bundle"]).raw)
-        audited = audit(canonical, decode(archive.ref(arguments["driver_trace"]).raw))
+        driver_trace = decode(archive.ref(arguments["driver_trace"]).raw)
+        audited = audit(canonical, driver_trace)
         verified_receipts = authenticate(canonical, authority.path)
         results.l1_send_ticks = audited["submit_us"]
         results.l1_finalized = audited["finalized_us"]
         results.l1_mined = audited["mine_us"]
         results.l1_read = audited["read_us"]
+        for step in driver_trace:
+            command = step.get("command", {})
+            if command.get("op") == "submit":
+                data = bytes.fromhex(command["raw"].removeprefix("0x"))
+                tx_hash = "0x" + keccak256(data).hex()
+                if tx_hash in audited["submit_us"]:
+                    results.l1_raw_tx[tx_hash] = digest(data)
     for event in isolated:
         reader, kind = event.reader, event.row["kind"]
         if kind == "d_da":
@@ -458,11 +469,12 @@ def replay_d(events, results, archive, profile, materials, manifest):
             declared = model.complete if is_chained else snapshot["through_block"]
             if waiting:
                 reported = event.row["l1_position"]
-                if (event.row["outcome"] != "WAIT" or reported is None or l1_position(reported) != waiting[0]):
+                # A producer may commit a snapshot of the unchanged derived prefix
+                # while its original input is blocked. An explicit WAIT has a position.
+                if reported is not None and l1_position(reported) != waiting[0]:
                     results.add(event, "FAIL", "D/accepted-da-wait", "d", "unresolved DA blocks exact cursor position",
                                 waiting, {"outcome": event.row["outcome"], "position": reported}, original)
                     continue
-                results.ok(event, "D/accepted-da-wait", "d")
             if len(claimed) != len(model.blocks) or declared != model.complete:
                 results.add(event, "FAIL", "D/frontier", "d", "derived prefix at complete L1 block",
                             {"blocks": len(model.blocks), "through_block": model.complete},
@@ -478,6 +490,8 @@ def replay_d(events, results, archive, profile, materials, manifest):
                     break
             else:
                 results.ok(event, "D/native-row", "d")
+                if waiting and event.row["outcome"] == "WAIT" and reported is not None:
+                    results.ok(event, "D/accepted-da-wait", "d")
                 if audited is not None:
                     verified = Derived(model.complete, event.tick, event.row["seq"], original.loc(),
                                        {row["metadata"][0]: row for row in model.blocks},

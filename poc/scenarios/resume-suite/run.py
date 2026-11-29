@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import fcntl
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -15,11 +16,12 @@ import time
 from bundle import (
     CHECKER, PAIR_STREAMS, REVIEW_FILES, attempt_path, bind_corpus, check_bundle,
     checked_ref, collect_capture, compare_events, copy_inputs, decode, file_ref, index_runtime,
-    make_interface, read_manifest, valid_sha,
+    make_interface, read_manifest, valid_sha, verify_grant_pause,
 )
 from capture import AUTHORITY, native_resume
 from force_tools import runner as force
 from inputs import InputError, HERE, load_json
+from prepare_inputs import POSITIONED_END_TO_END, STATE_MACHINE_CASES
 from schedule import SCHEDULE
 
 LOCK = Path("/tmp/megaroation-poc-heavy.lock")
@@ -30,7 +32,9 @@ SHORT_REQUIRED = {
     "E1", "E2", "E2-freeze-theta", "E3a", "E3b", "P1", "P1-path-late", "B1",
     "B1-batcher-b30", "B1-batcher-b31", "B1-certifier-b32", "E2-E-first", "E2-B-first",
     "E2-late-control", "B1-late-control", "B1-recovery-b60", "B1-recovery-b61", "B1-recovery-b62",
+    *POSITIONED_END_TO_END, *STATE_MACHINE_CASES,
 }
+SHORT_COMPONENT_ALTERNATIVES = {"P1-path-late", "B1-certifier-b32"}
 
 
 class Pending(ValueError):
@@ -160,6 +164,65 @@ def verify_runtime_tools(manifest):
                 raise InputError(f"runtime dependency changed: {variable} ({name})")
 
 
+
+def verify_directed_name(named, manifest):
+    fields = {"schema_version", "case_id", "run_id", "scenario_sha256", "raw_tx_ref", "request_ref"}
+    if (not isinstance(named, dict) or not fields <= named.keys()
+            or type(named["schema_version"]) is not int or named["schema_version"] != 1
+            or (named["case_id"], named["run_id"], named["scenario_sha256"]) != (
+                manifest["case_id"], manifest["run_id"], manifest["scenario"]["sha256"])):
+        raise InputError("directed input does not identify the same frozen T11 scenario")
+
+
+def bind_directed_input(source, archive, manifest):
+    """Archive the named original request and raw transaction without signing or rebuilding either."""
+    if manifest["case_id"] not in STATE_MACHINE_CASES:
+        if source is not None:
+            raise InputError("--directed-input is for a registered T11 state-machine case")
+        return
+    if source is None:
+        manifest["pending"].append("named T11 original raw transaction and request")
+        return
+    source = source.resolve(strict=True)
+    source_root = source.parent
+    input_bytes = force.regular_file(source).read_bytes()
+    named = decode(input_bytes)
+    verify_directed_name(named, manifest)
+    output = {"input": archive.put("directed_input", "inputs/directed-input.json", input_bytes, source)}
+    for key, rel in (("raw_tx_ref", "inputs/directed/raw-tx.bin"), ("request_ref", "inputs/directed/request.json")):
+        path = checked_ref(source_root, named[key])
+        if path.stat().st_size == 0:
+            raise InputError(f"empty directed original: {key}")
+        ref = archive.copy(f"directed_{key}", rel, path)
+        if ref["sha256"] != named[key]["sha256"]:
+            raise InputError(f"directed original changed during archival: {key}")
+        output[key] = ref
+    manifest["directed_resume"] = output
+    manifest["directed_authorization"] = {
+        "raw_tx_sha256": output["raw_tx_ref"]["sha256"],
+        "request_sha256": output["request_ref"]["sha256"],
+        "request_ref": output["request_ref"],
+    }
+
+
+def check_directed_originals(root, old):
+    directed = old.get("directed_resume")
+    if directed is None:
+        raise Pending(f"state-machine evidence lacks named T11 input: {old['case_id']}")
+    bound = decode(checked_ref(root, directed["input"]).read_bytes())
+    verify_directed_name(bound, old)
+    for key in ("raw_tx_ref", "request_ref"):
+        if directed[key]["sha256"] != bound[key]["sha256"]:
+            raise InputError(f"state-machine evidence changed original {key}")
+        checked_ref(root, directed[key])
+    if "directed_authorization" in old and old["directed_authorization"] != {
+        "raw_tx_sha256": directed["raw_tx_ref"]["sha256"],
+        "request_sha256": directed["request_ref"]["sha256"],
+        "request_ref": directed["request_ref"],
+    }:
+        raise InputError("checker authorization view differs from named originals")
+
+
 def write_native_invocation(args, archive, manifest, tools):
     genesis = archive.files["genesis"]
     checked_ref(archive.root, genesis)
@@ -171,12 +234,21 @@ def write_native_invocation(args, archive, manifest, tools):
     invocation = {
         "candidate": args.candidate, "attempt_id": manifest["attempt_id"], "run_id": manifest["run_id"],
         "case_id": case_id, "scenario": manifest.get("scenario"),
+        "verification_scope": manifest.get("verification_scope", "case"),
         "wall_pause": manifest["wall_pause"], "inputs": manifest["materials"], "runtime_tools": tools,
         "runtime_tool_sha256": {key: manifest["binary_sha256"][key] for key in tools},
         "genesis": genesis, "boundary_plan": plan["cases"].get(case_id),
         "limits": manifest["limits"],
     }
     rule = plan["routing"].get(case_id)
+    directed = manifest.get("directed_resume")
+    if directed is not None:
+        check_directed_originals(archive.root, manifest)
+        invocation["directed_resume"] = directed
+        rule = {**rule, "directed_authorization": {
+            "raw_tx_sha256": directed["raw_tx_ref"]["sha256"],
+            "request_sha256": directed["request_ref"]["sha256"],
+        }}
     if rule is not None:
         if manifest.get("scenario") is None:
             raise InputError("bound boundary plan requires the original Scenario FileRef")
@@ -202,15 +274,31 @@ def checker_pass(record, manifest, case):
     old = read_manifest(manifest_path, record["manifest_sha256"])
     report = read_pinned(Path(record["report"]), record["report_sha256"], "RS05 report")
     provenance = report["provenance"]
-    if (old["termination"], old["execution"], old["layer"], old["case_id"], old.get("synthetic"), old["candidate_commit"],
-            old["binary_sha256"], report["status"], report["layer"], report["case_id"], report["run_id"],
-            provenance["candidate_commit"], provenance["binary_sha256"],
-            provenance["evidence_manifest_sha256"], provenance["checker_sha256"]) != (
-                "complete", "EXECUTED", "end_to_end", case, False, manifest["candidate_commit"],
-                manifest["binary_sha256"], "PASS", "end_to_end", case, old["run_id"],
-                manifest["candidate_commit"], manifest["binary_sha256"], record["manifest_sha256"],
-                checker_fingerprint()):
+    layer = old["layer"]
+    allowed = ("component",) if case in STATE_MACHINE_CASES else (
+        ("end_to_end", "component") if case in SHORT_COMPONENT_ALTERNATIVES else ("end_to_end",)
+    )
+    producer = old.get("candidate_commit")
+    binaries = old.get("binary_sha256")
+    if not (old["termination"] == "complete" and old["execution"] in ("EXECUTED", "ARCHIVED_EXISTING")
+            and old.get("synthetic") is False and old["case_id"] == case
+            and layer in allowed and isinstance(producer, str) and re.fullmatch(r"[0-9a-f]{40}", producer)
+            and isinstance(binaries, dict) and binaries and all(valid_sha(v) for v in binaries.values())
+            and report["status"] == "PASS" and report["layer"] == layer and report["case_id"] == case
+            and report["run_id"] == old["run_id"] and provenance["candidate_commit"] == producer
+            and provenance["binary_sha256"] == binaries
+            and provenance["evidence_manifest_sha256"] == record["manifest_sha256"]
+            and provenance["checker_sha256"] == checker_fingerprint()):
+        raise Pending(f"short acceptance lacks same-revision RS05 PASS or binding at its required layer: {case}")
+    if layer == "end_to_end" and (old["execution"] != "EXECUTED" or producer != manifest["candidate_commit"]
+                                   or binaries != manifest["binary_sha256"]):
         raise Pending(f"short acceptance lacks same-revision RS05 PASS: {case}")
+    checked_ref(manifest_path.parent, old["scenario"])
+    if case in STATE_MACHINE_CASES:
+        if old.get("verification_scope") != "state_machine":
+            raise Pending(f"short acceptance lacks state-machine scope: {case}")
+        check_directed_originals(manifest_path.parent, old)
+
     return manifest_path.parent, old
 
 
@@ -235,7 +323,8 @@ def long_preflight(card, manifest):
     for name in ("estimated_events", "estimated_evidence_bytes", "free_floor_bytes", "host_wall_limit_s"):
         if type(metrics.get(name)) is not int or metrics[name] <= 0:
             raise InputError(f"invalid measured N64 resource field: {name}")
-    if not short["event_count"] or not short["indexed_payload_bytes"] or not short["runtime"]["elapsed_us"]:
+    if (short["layer"] != "end_to_end" or not short["event_count"] or not short["indexed_payload_bytes"]
+            or not short["runtime"]["elapsed_us"]):
         raise Pending("the N64 calibration source lacks short runtime measurements")
     if (metrics["estimated_events"] > manifest["limits"]["max_events"]
             or metrics["estimated_evidence_bytes"] > manifest["limits"]["max_evidence_bytes"]):
@@ -377,7 +466,7 @@ def launch_bound(args, archive, manifest, binary, runtime_env, floor, *, probe=F
             raise Pending(f"host heavy-task lock is busy: {LOCK}") from exc
         verify_runtime_tools(manifest)
         return launch(argv, root, "runtime", {**os.environ, **overrides}, manifest,
-                      args.wall_limit_s, floor, "component" if probe else "end_to_end")
+                      args.wall_limit_s, floor, "component" if probe else manifest.get("case_layer", "end_to_end"))
 
 
 def develop(args, archive, manifest, binary):
@@ -438,11 +527,7 @@ def pair_capture(normal_root, normal, paused_root, paused):
     pause = paused.get("wall_pause_receipt")
     if pause is None:
         return {"status": "INCONCLUSIVE", "missing": ["actual wall pause receipt"]}
-    witness = decode(checked_ref(paused_root, pause).read_bytes())
-    if any(witness.get(key) != value for key, value in WALL_PAUSE.items()) or (
-            witness.get("run_id") != paused["run_id"] or type(witness.get("elapsed_us")) is not int
-            or witness["elapsed_us"] < 650_000):
-        raise InputError("candidate pause receipt does not bind the requested duration and actual delay")
+    verify_grant_pause(paused_root, paused, WALL_PAUSE)
     difference = compare_events((normal_root, normal["events"]), (paused_root, paused["events"]))
     if difference is not None:
         return {"status": "DIFFERENT", "stream": "events", "first_difference": difference}
@@ -455,8 +540,9 @@ def pair_capture(normal_root, normal, paused_root, paused):
         if not left or not right:
             missing.append(name)
             continue
-        checked_ref(normal_root, left)
-        checked_ref(paused_root, right)
+        if not checked_ref(normal_root, left).stat().st_size or not checked_ref(paused_root, right).stat().st_size:
+            missing.append(name)
+            continue
         if left["sha256"] != right["sha256"]:
             return {"status": "DIFFERENT", "stream": name, "baseline": left, "paused": right}
     return {"status": "INCONCLUSIVE", "missing": missing} if missing else {"status": "MATCH"}
@@ -479,6 +565,8 @@ def bind_baseline(args, archive, manifest):
 
 def execute(args, archive, manifest, binary):
     root = archive.root
+    if manifest["case_id"] in STATE_MACHINE_CASES and "directed_resume" not in manifest:
+        raise Pending("T11 needs the named original raw/request input from the local test committee")
     card, runtime_env = approved_tools(args, archive, manifest)
     floor = 0
     if manifest["schedule_id"] == SCHEDULE:
@@ -520,7 +608,10 @@ def capture(args):
         else:
             scenario_ref, scenario, profile = copy_inputs(archive, args.input_root, args.case)
             entry = bind_corpus(archive, scenario, args.input_root.resolve(strict=True))
-            manifest.update(requested_adapters=entry["required_adapters"], synthetic=False)
+            manifest.update(requested_adapters=entry["required_adapters"], synthetic=False,
+                            case_layer=entry["layer"], verification_scope=entry.get("verification_scope", "case"))
+            if manifest["verification_scope"] == "state_machine":
+                manifest["layer"] = entry["layer"]
             if args.command == "prepare":
                 manifest["pending"].extend(entry["required_adapters"])
         manifest.update(scenario=scenario_ref, profile=scenario["profile"], case_id=scenario["case_id"],
@@ -528,6 +619,13 @@ def capture(args):
                         limits=profile["limits"], materials=profile["materials"], end=scenario["end"],
                         config_ref=profile["config_ref"],
                         fault_batch_count=len(scenario["fault_batches"]), input_status="PREPARED")
+        if args.command != "interface":
+            directed = getattr(args, "directed_input", None)
+            if directed is None and manifest["case_id"] in STATE_MACHINE_CASES:
+                companion = args.input_root / "directed" / f"{manifest['case_id']}.json"
+                if companion.is_file():
+                    directed = companion
+            bind_directed_input(directed, archive, manifest)
         bind_sources(archive)
         archive.verify()
         if args.command in ("preflight", "native-preflight", "develop", "execute"):
@@ -599,6 +697,7 @@ def main():
         if name != "interface":
             command.add_argument("--case", type=Path, required=True)
             command.add_argument("--input-root", type=Path, default=HERE)
+            command.add_argument("--directed-input", type=Path)
         if name in ("preflight", "native-preflight", "develop", "execute"):
             command.add_argument("--candidate", required=True)
             command.add_argument("--binary", type=Path, required=True)

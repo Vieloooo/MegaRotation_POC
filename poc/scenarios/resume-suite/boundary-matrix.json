@@ -12,15 +12,15 @@
     "T08": {"inputs": ["DA-reader-wait"], "pending": "用真实收据解析 DA 引用；错误开口单独交付的组件臂。"},
     "T09": {"inputs": ["B1-cut-reader-delay", "B1-espresso-reader-delay"], "pending": "实际控制位置和覆盖 act 的公开水位解析。"},
     "T10": {"inputs": [], "pending": "独立重放端口需接收同块不同 tx/log 的两个合法控制、中间批次、顺序反转、错误 cut 和重复交付。"},
-    "T11": {"inputs": ["E2-late-control", "B1-late-control"], "pending": "独立重放需要 cursor 等号/低目标回滚、定向 h68 迟至 b41 与 h67/b40 同键等号，及 SessionEnd 边界。"},
+    "T11": {"inputs": ["E2-late-control", "B1-late-control", "E2-t11-late-expired", "E2-t11-expire-equality"], "pending": "本轮 N28 的 h68/b41、h67/b40 单列状态机验证，消费具名且已验证的本地注册委员会原件。cursor 等号/低目标回滚与 SessionEnd 继续独立定向验证。"},
     "T12": {"inputs": ["E2-fourth-enter", "E2-first-slot-miss"], "pending": "旧 cid 终态、错误 anchor/state 与过期样本可由原生组件入口定向重投。"},
     "T13": {"inputs": ["B1-recovery-b60", "B1-recovery-b61", "B1-recovery-b62"], "pending": "按实际新会话锁定恢复首批，仅推迟该原始交易。"},
-    "T14": {"inputs": ["B1-cut-reader-delay", "E2-first-slot-miss"], "pending": "分别扣 h′ 和 h′+1 的真实 DEP/DA，指定 D 已越目标的历史输入，错锚、根或重复控制走独立重放。"},
+    "T14": {"inputs": ["B1-cut-reader-delay", "E2-first-slot-miss", "B1-t14-fill-wait", "B1-t14-first-child-wait"], "pending": "需要 RS01 逐高原件送达。D 已越目标、错锚/根和重复控制继续独立重放。"},
     "X01": {"inputs": ["E2-first-slot-miss", "E2-fourth-enter"], "pending": "只扣证明、正文或祖先并单独让节点 lease 过期，由原生组件端口驱动。"},
     "X02": {"inputs": ["B1", "B1-certifier-b32", "lost-batch-reply"], "pending": "按真实组包/DA/签署/送达/本地记账转换分别退出并重开原目录。"},
     "X03": {"inputs": ["E2-l1_mining-wait", "E2-l1_finality-wait", "B1-l1-reader-delay"], "pending": "与真实释放、收录和 finalized 事件对齐；Authority/Inbox 回滚定向重放。"},
     "X04": {"inputs": ["E2-one-offline", "E2-one-signer", "lost-governance-reply"], "pending": "签署/广播者重开、重复投递及释放前候选变化。"},
-    "X05": {"inputs": ["B1-cut-reader-delay", "B1-l1-reader-delay", "DA-reader-wait"], "pending": "GFR/D 在切面之前、应用后、首批收录后从持久 checkpoint 实际重开。"},
+    "X05": {"inputs": ["B1-cut-reader-delay", "B1-l1-reader-delay", "DA-reader-wait", "B1-x05-before-cut", "B1-x05-after-apply", "B1-x05-after-first-batch"], "pending": "三个真实重开位置已绑定到实际 checkpoint；RS02 实现重开，RS01 交付，RS05 独立重放。"},
     "X06": {"inputs": ["E2-fourth-enter", "E2-quorum-after-expire"], "pending": "在已签原交易之后、实际激活之前核对 R2 仅三人，第四人按实证区分合法槽和已公开 HALT 两臂。"}
   }
 }
