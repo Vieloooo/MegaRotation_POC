@@ -20,7 +20,10 @@ use config::EspressoMode;
 use fixture::{Fixture, sha};
 use serde_json::{Value, json};
 use sim_espresso::{FinalizedBlock, decode_finalized};
-use upstream::{Upstream, UpstreamConfig};
+use upstream::{
+    OrderingCandidate, OrderingDecision, OrderingFinalization, OrderingRoute, Upstream,
+    UpstreamConfig,
+};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -77,6 +80,57 @@ struct Run {
     wakes: BTreeSet<u64>,
     rows: Vec<FinalizedBlock>,
     observed: Vec<(u64, UpstreamOutput)>,
+    gate: Option<GateFixture>,
+    ordering_links: Vec<OrderingFinalization>,
+}
+
+struct GateFixture {
+    windows: Vec<(u64, u64)>,
+    sustained_from: u64,
+    selected: BTreeSet<u64>,
+    next_id: u64,
+    offers: Vec<(OrderingCandidate, OrderingDecision)>,
+}
+
+impl GateFixture {
+    fn new(windows: Vec<(u64, u64)>, sustained_from: u64) -> Self {
+        Self {
+            windows,
+            sustained_from,
+            selected: BTreeSet::new(),
+            next_id: 1_000_000,
+            offers: Vec::new(),
+        }
+    }
+
+    fn route(&mut self, candidate: OrderingCandidate) -> OrderingDecision {
+        let at = candidate.offered_at;
+        let original = candidate.origin.unwrap_or_else(|| {
+            self.next_id += 1;
+            Delivery {
+                event_id: self.next_id,
+                producer_seq: self.next_id,
+                ..at
+            }
+        });
+        let route = match self
+            .windows
+            .iter()
+            .find(|&&(start, end)| (start..end).contains(&at.delivered_tick_us))
+        {
+            Some(&(start, _)) if candidate.empty_heartbeat && self.selected.insert(start) => {
+                OrderingRoute::Pass
+            }
+            Some(_) => OrderingRoute::HoldUntil(self.sustained_from),
+            None => OrderingRoute::Pass,
+        };
+        let decision = OrderingDecision {
+            origin: original,
+            route,
+        };
+        self.offers.push((candidate, decision));
+        decision
+    }
 }
 
 impl Run {
@@ -111,6 +165,8 @@ impl Run {
             wakes: BTreeSet::from([11_000_000]),
             rows: Vec::new(),
             observed: Vec::new(),
+            gate: None,
+            ordering_links: Vec::new(),
         }
     }
 
@@ -129,11 +185,41 @@ impl Run {
 
     fn deliver(&mut self, at: Delivery, input: UpstreamInput) {
         let tick = at.delivered_tick_us;
-        let result = self
+        let bridge_inputs = self.fixture.inputs();
+        let mut port = self
             .service
-            .port(&self.archive, &self.fixture.inputs(), &self.fixture.stops)
-            .step(at, input);
-        for output in result.unwrap() {
+            .port(&self.archive, &bridge_inputs, &self.fixture.stops);
+        let outputs = match &mut self.gate {
+            Some(gate) => {
+                let gated = port
+                    .step_with_ordering_gate(at, input, |offer| Ok(gate.route(offer)))
+                    .unwrap();
+                for link in &gated.finalized {
+                    let (row, reference) = gated
+                        .outputs
+                        .iter()
+                        .find_map(|output| match output {
+                            UpstreamOutput::Finalized(row, raw_ref) if row.proposal.q == link.q => {
+                                Some((row, raw_ref))
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert_eq!(&link.raw_ref, reference);
+                    assert_eq!(link.theta_us, row.proposal.theta_us.0);
+                    assert_eq!(link.message_count, row.proposal.messages.len());
+                    assert!(gate.offers.iter().any(|(candidate, decision)| {
+                        candidate.raw_ref == link.offer_ref
+                            && decision.origin == link.origin
+                            && decision.route == OrderingRoute::Pass
+                    }));
+                }
+                self.ordering_links.extend(gated.finalized);
+                gated.outputs
+            }
+            None => port.step(at, input).unwrap(),
+        };
+        for output in outputs {
             match &output {
                 UpstreamOutput::WakeAt(wake) => {
                     assert!(*wake >= tick);
@@ -643,4 +729,160 @@ fn p1_recovers_path_before_h69_and_keeps_individual_signer_delivery() {
         "h69_q": published.proposal.q, "h69_theta_us": published.proposal.theta_us.0,
         "h69_finalized_tick_us": published.finalized_at_us.0,
     })).unwrap()).unwrap();
+}
+
+#[test]
+fn rs02_e3b_pre_proposal_holds_real_work_and_links_each_window() {
+    let mut run = Run::with_drain("e3b-pre-propose", 0);
+    let openings = [
+        13_000_000, 16_000_000, 24_500_000, 63_500_000, 65_000_000, 66_500_000,
+    ];
+    run.gate = Some(GateFixture::new(
+        openings
+            .iter()
+            .map(|&tick| (tick, tick + 100_000))
+            .collect(),
+        68_000_000,
+    ));
+    run.publish_h1();
+    run.order(11_250_000, EspressoMode::StopFinalized);
+    run.result(12_060_000, 2);
+    let before = run.rows.len();
+    for tick in openings {
+        run.order(tick, EspressoMode::Running);
+        run.order(tick + 100_000, EspressoMode::StopFinalized);
+    }
+    assert_eq!(run.stages(2), [(12_060_000, PublisherStage::Queued)]);
+    assert_eq!(
+        run.rows[before..]
+            .iter()
+            .map(|row| {
+                assert!(row.proposal.messages.is_empty());
+                (row.proposal.theta_us.0, row.finalized_at_us.0)
+            })
+            .collect::<Vec<_>>(),
+        openings.map(|tick| (tick, tick + 1_000))
+    );
+    run.order(68_000_000, EspressoMode::Running);
+    run.advance(68_501_000);
+    assert_eq!(
+        run.stages(2),
+        [
+            (12_060_000, PublisherStage::Queued),
+            (68_000_000, PublisherStage::Rejected)
+        ]
+    );
+    let gate = run.gate.as_ref().unwrap();
+    let blocked = gate
+        .offers
+        .iter()
+        .find(|(_, decision)| decision.route == OrderingRoute::HoldUntil(68_000_000))
+        .unwrap();
+    let retained = gate
+        .offers
+        .iter()
+        .find(|(candidate, _)| candidate.origin == Some(blocked.1.origin))
+        .unwrap();
+    assert_eq!(blocked.0.raw_ref, retained.0.raw_ref);
+    assert_eq!(retained.1.route, OrderingRoute::Pass);
+    assert!(
+        !run.ordering_links
+            .iter()
+            .any(|link| link.origin == blocked.1.origin)
+    );
+    let hit_links = run
+        .ordering_links
+        .iter()
+        .filter(|link| openings.contains(&link.theta_us))
+        .collect::<Vec<_>>();
+    assert_eq!(hit_links.len(), openings.len());
+    fs::write(
+        run.archive.0.join("pre-propose-outcome.json"),
+        serde_json::to_vec(&json!({
+            "scope": "component window routing",
+            "expected_windows": openings,
+            "finalized_hits": hit_links,
+            "released_then_retired": {"origin": blocked.1.origin, "offer_ref": retained.0.raw_ref},
+            "misses": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn rs02_ordering_gate_retains_publication_order_and_replays_committed_links() {
+    let mut run = Run::with_drain("ordering-gate-fifo", 0);
+    run.gate = Some(GateFixture::new(vec![(14_500_000, 14_600_000)], 15_000_000));
+    run.publish_h1();
+    run.order(11_250_000, EspressoMode::StopFinalized);
+    run.result(12_060_000, 2);
+    run.result(13_060_000, 3);
+    run.order(14_500_000, EspressoMode::Running);
+    run.advance(14_550_000);
+    assert_eq!(run.stages(2).len(), 1);
+    assert_eq!(run.stages(3).len(), 1);
+    run.advance(15_000_000);
+    let at = run.step(15_001_000, UpstreamInput::Poll);
+    let keys = [run.fixture.result(2).key(), run.fixture.result(3).key()];
+    let rows = run
+        .observed
+        .iter()
+        .filter_map(|(tick, output)| match output {
+            UpstreamOutput::Complete(value) if *tick == 15_001_000 => Some(value.key),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rows, keys);
+    let links = run.ordering_links.clone();
+    let replay = run
+        .service
+        .port(&run.archive, &run.fixture.inputs(), &run.fixture.stops)
+        .step_with_ordering_gate(at, UpstreamInput::Poll, |_| {
+            panic!("committed Poll minted an offer again")
+        })
+        .unwrap();
+    let q_released = run
+        .rows
+        .iter()
+        .filter(|row| row.finalized_at_us.0 == at.delivered_tick_us)
+        .map(|row| row.proposal.q)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        replay.finalized,
+        links
+            .into_iter()
+            .filter(|link| q_released.contains(&link.q))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn rs02_ordering_gate_never_replaces_an_in_flight_proposal() {
+    let mut run = Run::with_drain("ordering-gate-inflight", 0);
+    run.gate = Some(GateFixture::new(vec![(13_000_000, 13_100_000)], 15_000_000));
+    run.publish_h1();
+    run.result(12_989_000, 2);
+    run.advance(13_001_000);
+    let finished = run
+        .rows
+        .iter()
+        .find(|row| row.proposal.proposed_at_us.0 == 12_999_000)
+        .unwrap();
+    let q = finished.proposal.q;
+    assert_eq!(finished.proposal.theta_us.0, 12_999_000);
+    assert_eq!(finished.finalized_at_us.0, 13_000_000);
+    assert!(!finished.proposal.messages.is_empty());
+    let link = run.ordering_links.iter().find(|link| link.q == q).unwrap();
+    assert_eq!(link.origin.delivered_tick_us, 12_999_000);
+    assert!(link.message_count > 0);
+    fs::write(
+        run.archive.0.join("pre-propose-outcome.json"),
+        serde_json::to_vec(&json!({
+            "scope": "component window routing",
+            "miss": {"type":"earlier proposed publication finalized in the window","link":link}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 }
