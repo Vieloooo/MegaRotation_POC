@@ -24,6 +24,7 @@ pub(crate) struct RuntimeCapture {
     genesis: FileRef,
     capture: Capture,
     last_seq: u64,
+    frozen_prefix: Option<FileRef>,
 }
 
 impl RuntimeCapture {
@@ -41,6 +42,7 @@ impl RuntimeCapture {
             genesis: genesis.clone(),
             capture,
             last_seq: 0,
+            frozen_prefix: None,
         })
     }
 
@@ -56,6 +58,16 @@ impl RuntimeCapture {
 
     pub(crate) fn fault(&mut self, receipt: &FaultReceipt) -> PortResult<()> {
         self.capture.fault_receipt(receipt)
+    }
+
+    pub(crate) fn last_seq(&self) -> u64 {
+        self.last_seq
+    }
+
+    pub(crate) fn bind_frozen_prefix(&mut self, reference: &FileRef) -> PortResult<()> {
+        check(self.frozen_prefix.is_none(), "RESUME frozen prefix already bound")?;
+        self.frozen_prefix = Some(reference.clone());
+        Ok(())
     }
 
     pub(crate) fn begin_first_grant_pause(
@@ -123,6 +135,7 @@ impl RuntimeCapture {
             artifacts: CaptureArtifacts {
                 native_roots,
                 derivation_inputs,
+                frozen_prefix: self.frozen_prefix,
                 ..Default::default()
             },
         })

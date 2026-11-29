@@ -493,6 +493,7 @@ enum Event {
     ResumeFinalize(u64),
     ResumeL1(u64),
     ResumeSecondaryL1(u64),
+    ResumeFreeze,
     ResumeReopenGfrB,
     ResumeRedeliverGfrBCut,
     ResumeBatcherL1(u64),
@@ -720,6 +721,13 @@ struct LiveResume<'a> {
     cut_witnesses: BTreeMap<(ResumeReader, L1Position), CutWitness>,
     boundary: Option<LiveBoundary>,
     x05: Option<LiveX05>,
+    authority_capture_seq: Option<u64>,
+    frozen: Option<FrozenResumePrefix>,
+}
+
+struct FrozenResumePrefix {
+    reference: ResumeFileRef,
+    hashes: Vec<(u64, Hash32)>,
 }
 
 struct PendingHistoricalCut {
@@ -851,7 +859,8 @@ async fn run_mode(root: PathBuf, force: bool, wall_pause_ms: u64, scenario: Opti
         let x05 = LiveX05::for_case(&run.input);
         check(x05.is_none() || boundary.is_some(), "X05 invocation lacks a bound restart plan")?;
         Some(LiveResume { governance: governs, readers, probes: BTreeMap::new(),
-            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05 })
+            polls: BTreeSet::new(), anchor_members: BTreeMap::new(), anchor_requests: BTreeMap::new(), transaction: None, applied_target: None, completed_recovery: None, capability_sample: None, capability_revision: 0, pending_cuts: Vec::new(), cut_witnesses: BTreeMap::new(), boundary, x05,
+            authority_capture_seq: None, frozen: None })
     } else { None };
     let mut hub = Hub {
         trace: File::options()
@@ -2821,6 +2830,10 @@ impl Hub<'_> {
         let outcome = outcome.as_ref().map(|value|self.resume_raw(value)).transpose()?;
         self.capture_resume_outcome(at, "gfr", resume_capture_reader(reader), kind,
             reference.clone(), Some(&row.position), None,outcome)?;
+        if reader == ResumeReader::GfrA {
+            let seq = self.capture.as_ref().expect("RESUME capture").last_seq();
+            self.live.as_mut().expect("live").authority_capture_seq = Some(seq);
+        }
         Ok(reference)
     }
 
@@ -3517,12 +3530,76 @@ impl Hub<'_> {
         self.log("ResumeRecoveryEndpoint",None,detail)
     }
 
+    fn resume_freeze_prefix(&mut self) -> M1Result<()> {
+        let live = self.live.as_ref().expect("formal RESUME capture");
+        check(live.frozen.is_none(), "RESUME froze its public prefix twice")?;
+        let state = self.public.replay.public_state();
+        let position = state.pc.clone().ok_or_else(|| problem("freeze has no committed public position"))?;
+        let g_event_seq = live.authority_capture_seq
+            .ok_or_else(|| problem("freeze has no original authority capture event"))?;
+        let genesis_height = state.genesis.anchor.block.height;
+        let height = genesis_height.checked_add(u64::try_from(state.entries.len())?)
+            .ok_or_else(|| problem("frozen G height overflow"))?;
+        let native_hash = state.entries.last().map_or(state.genesis.native_hash, |row| row.block.native_hash);
+        let hashes = std::iter::once((genesis_height, state.genesis.native_hash))
+            .chain(state.entries.iter().map(|row| (row.block.state.metadata.height, row.block.native_hash)))
+            .collect::<Vec<_>>();
+        let rows = state.entries.iter().map(|row| Ok(json!({
+            "height": row.block.state.metadata.height, "origin": row.block.state.metadata.origin,
+            "native_hash": row.block.native_hash, "post_state_root": row.block.state.root()?,
+            "position": poc_types::hex(&checked(poc_viewer_gfr::encode_position(&row.position))?),
+        }))).collect::<M1Result<Vec<_>>>()?;
+        let raw = self.resume_raw(&json!({
+            "replay_position": poc_types::hex(&checked(poc_viewer_gfr::encode_position(&position))?),
+            "branch": state.branch, "height": height, "native_hash": native_hash,
+            "tick_us": self.now.tick, "g_event_seq": g_event_seq,
+            "genesis_native_hash": hashes[0].1, "rows": rows,
+        }))?;
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at, "gfr", "gfr_a", "g_freeze", raw.clone(), Some(&position), None)?;
+        self.capture.as_mut().expect("capture").bind_frozen_prefix(&raw)?;
+        self.live.as_mut().expect("live").frozen = Some(FrozenResumePrefix { reference: raw, hashes });
+        Ok(())
+    }
+
+    fn resume_observe_frozen_delivery(&mut self) -> M1Result<()> {
+        let Some(frozen) = self.live.as_ref().and_then(|live| live.frozen.as_ref()) else { return Ok(()); };
+        let relay = &self.upstream.as_ref().expect("RESUME").delivery.as_ref().expect("batch relay").live;
+        let readers = [ResumeReader::DA, ResumeReader::DB].map(|reader| {
+            let view = relay.view(reader);
+            let mut matched_height = None;
+            let mut first_difference = None;
+            for &(height, expected) in &frozen.hashes {
+                let actual = relay.native_hash_at(reader, height);
+                if actual != Some(expected) {
+                    first_difference = Some(json!({"height":height,"expected":expected,"actual":actual}));
+                    break;
+                }
+                matched_height = Some(height);
+            }
+            let d = view.as_ref().and_then(|value| value.d.as_ref()).map(|tip| json!({
+                "height":tip.height, "native_hash":tip.native_hash, "origin":tip.origin,
+                "post_state_root":tip.post_state_root, "prefix_ref":tip.prefix_ref,
+            }));
+            json!({"reader":reader,"matched_height":matched_height,"first_difference":first_difference,
+                "d":d,
+                "verified_l1":view.as_ref().and_then(|value|value.verified_l1.as_ref()),
+                "inbox_cursor":view.as_ref().and_then(|value|value.inbox_cursor)})
+        });
+        let raw = self.resume_raw(&json!({
+            "tick_us": self.now.tick, "freeze_ref": frozen.reference, "readers": readers,
+        }))?;
+        let at = self.resume_delivery()?;
+        self.capture_resume_event(at, "hub", "observer", "frozen_delivery_frontier", raw, None, None)
+    }
+
     fn seal_resume_capture(&mut self, success:bool)-> M1Result<()> {
         if self.capture.is_none() { return Ok(()); }
         if let Some(boundary) = self.live.as_mut().and_then(|live| live.boundary.as_mut()) {
             let receipts = boundary.selector.finish(self.now.tick)?;
             boundary.write_receipts(&receipts)?;
         }
+        self.resume_observe_frozen_delivery()?;
         let root = self.root.parent().ok_or_else(||problem("missing attempt root"))?;
         let frontier = root.join("rs04-governance/checkpoint.json");
         if frontier.is_file() {
@@ -3557,6 +3634,10 @@ impl Hub<'_> {
         }).collect::<Vec<_>>();
         let slots = run.cutoff / l1::L1_SLOT_US;
         let finality = run.clock.l1_finality_us;
+        let freeze = match run.input.scenario.end.freeze {
+            super::resume_suite::config::Freeze::Tick { tick_us } if run.formal => Some(tick_us),
+            _ => None,
+        };
         if run.delivery_probe {
             let path = run.batcher_driver.clone().ok_or_else(|| problem("missing bound RESUME_SUITE_BATCHER_DRIVER"))?;
             let actual = std::env::var_os("RESUME_SUITE_BATCHER_DRIVER").map(PathBuf::from)
@@ -3572,6 +3653,7 @@ impl Hub<'_> {
         for (tick, batch) in timed {
             self.schedule(tick, Event::ResumeFault(batch, None))?;
         }
+        if let Some(tick_us) = freeze { self.schedule(tick_us, Event::ResumeFreeze)?; }
         self.schedule(0, Event::ResumeL1(0))?;
         for slot in 1..=slots {
             let tick = slot * l1::L1_SLOT_US;
@@ -4040,6 +4122,14 @@ impl Hub<'_> {
             if !was_halted && matches!(state.tail, poc_viewer_gfr::Tail::Halt { .. }) {
                 self.log("ResumePublicHalt", None, json!({"height":state.entries.len(),"position":state.pc}))?;
             }
+            let freeze_height = self.upstream.as_ref().and_then(|run| match run.input.scenario.end.freeze {
+                super::resume_suite::config::Freeze::FirstGCovering { height } => Some(height),
+                _ => None,
+            });
+            if self.live.as_ref().is_some_and(|live| live.frozen.is_none())
+                && freeze_height.is_some_and(|height| self.public.replay.public_state().entries.len() as u64 >= height) {
+                self.resume_freeze_prefix()?;
+            }
         }
     }
 
@@ -4217,6 +4307,13 @@ impl Hub<'_> {
                     self.resume_batch_outputs(outputs)?;
                 }
                 Event::ResumeSecondaryL1(slot) => self.resume_gfr_b_l1(slot)?,
+                Event::ResumeFreeze => {
+                    if self.events.first_key_value().is_some_and(|(key, _)| key.tick == self.now.tick) {
+                        self.schedule(self.now.tick, Event::ResumeFreeze)?;
+                    } else {
+                        self.resume_freeze_prefix()?;
+                    }
+                }
                 Event::ResumeReopenGfrB => self.resume_reopen_gfr_b()?,
                 Event::ResumeRedeliverGfrBCut => self.resume_redeliver_gfr_b_cut()?,
                 Event::ResumeReaderOrdering(reader, row, reference) => self.resume_reader_ordering(reader, row, reference)?,
