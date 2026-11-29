@@ -1317,3 +1317,6 @@ fn rs04_clock_gap_resets_without_intervening_poll() {
     );
     assert_eq!(f.decision(0, 63_251_000)["wait"], "ORDERING_NOT_ADVANCING");
 }
+
+#[path = "../live_governance/governance_boundaries.rs"]
+mod rs02_governance_boundaries;
