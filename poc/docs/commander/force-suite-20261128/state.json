@@ -134,7 +134,7 @@
       "g1_prefix_bundle": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g1/k4-prefix-496f09c-1/evidence-bundle.json",
       "g1_prefix_bundle_sha256": "e284c1cc1f3556e17ff2c734de45fad0bd45a1b7f9aa1516303fa6a38aa44ea6",
       "g1_prefix_status": "FAILED/INCONCLUSIVE at tau29.002/seq10358; formal K4 not completed",
-      "current_blocker": "G5三runtime路径及直接回归仍收口，未冻结新候选/未编译；等待具名候选独立复核、同SHA有限回归、新release binary/recipe。",
+      "current_blocker": "G5 有限验收和运行交接完成。等待 FS05 原输入 K3 的真实结果。",
       "bootstrap_finding": {
         "source_prefix": "496f09c542291e0e17b264ee293af71ea6d6976b",
         "tx_hash": "0x7e4a0e0f80cf5b6a00fcda3648d62c9fd236d3999dc47e3f782f3b63a5dac612",
@@ -353,7 +353,16 @@
         "scope": "normal共享lane pair receipt/parent_view/无派发钟fallback/最小HeldLocalReject分类；无case特判、无legacy-recovery-Certify改动、新SUT仍待。"
       },
       "matrix_carrier_integration_contract": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs01-matrix-carrier-order-integration.md",
-      "g5_status": "implementation-in-progress-no-named-candidate-no-compile",
+      "g5_status": "accepted-direct-tests-and-release-ready-for-original-K3",
+      "g5_execution_recipe": {
+        "candidate": "21cee98d5342a8888ed59498fe4351a751186c92",
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs01/g5-staggered-ingress/tester/candidate-21cee98d5342a8888ed59498fe4351a751186c92/fs05-k3-recipe.NOT_RUN.json",
+        "sha256": "90c70ec2bfcae83de741a7102624d322d22f47bde5f65c40afa7d8b3b458c934",
+        "binary_sha256": "262ae2a168fcfc6119a9502944e21f52e6802cf07707482f2a454552ec95630a",
+        "runtime_dependencies_verified": 19,
+        "handoff_sha256": "5055659730df3e879a18ef8633cd499f3ab8ba77d43c46d30899761ab533ad3d",
+        "coordinator_verified": true
+      },
       "matrix_carrier_working_integration": {
         "path": "poc/prototypes/i1b-runtime/tests/fs02_rule_batch.rs",
         "source_commit": "305661738c4c079f01cf5d7f09fe92b4e0095b89",
@@ -367,8 +376,8 @@
       "thread_id": "01a22199-c728-7fc1-a882-3e76ce8c2ced",
       "title": "FS02 Force地区探测与自动治理",
       "worktree": "/home/jy/.codex/worktrees/force-fs02/megaroation_poc",
-      "status": "waiting-integration",
-      "phase": "F15-bounded-repair-delivered",
+      "status": "active",
+      "phase": "matrix-joint-input-interface-readonly",
       "baseline_sha": "82fc03a2fd3140dcc7605204319bce8827a3fd89",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
@@ -376,7 +385,7 @@
       "creation_mechanism": "native thread/start after managed-worktree creation",
       "candidate_sha": null,
       "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:46:40.742775+08:00",
-      "service_tier_verification": "native resume/settings default ACK on samekey task",
+      "service_tier_verification": "本轮resume+settings default ACK",
       "wait_cursor": "b1facda2-5510-406b-a214-e1ad7e05e95e:2",
       "shared_types_sha": "899e7698e3a99a86063fc08b51c139c2ffdf6946",
       "latest_dependency_delivery": {
@@ -414,10 +423,10 @@
       "rule_batch_order_delivery_sha": "ddd613e88b2a5583693891b24b69b9760536009a",
       "rule_batch_order_binary_sha256": "046eae9925fb8f1cea984abfdbb3089108d5ef98e073d3249f47b6e7bae4a86d",
       "rule_batch_order_tester_manifest_sha256": "c42b31f196480514fb17e70b0937ee80f4fbd8528ec32b592e8bc5767f1e5829",
-      "current_blocker": "none forboundedrepair; G2 consumesverifiedcode, waitnew concretegap",
+      "current_blocker": "只读共同报告单次评估/实际Rust构建边界可行性；无实现、build或执行授权。",
       "samekey_contract": "poc/docs/commander/force-suite-20261128/fs02-applied-samekey.md",
       "samekey_scope": "governance.rs APPLIED deadline guard and minimal existing component tests; other owners untouched",
-      "last_message_delivery": "Queued message 01a22231-c62b-7c42-b004-edb090edd325 for thread 01a22199-c728-7fc1-a882-3e76ce8c2ced.",
+      "last_message_delivery": "Queued message 01a2235f-89bb-7e62-b8b3-d2935c6190ac for thread 01a22199-c728-7fc1-a882-3e76ce8c2ced.",
       "samekey_dispatched_at": "2026-11-28T20:46:57.089708+08:00",
       "samekey_local_contract_sha": "34e5dcee710a254cee5d46362a6d4f42171e9074",
       "samekey_guard_candidate_sha": "b500678742aedde471a260374326dcb88d4a4369",
@@ -427,7 +436,10 @@
       "samekey_monitor_local_contract_sha": "85d4c256e07a0de1d6bfacaf30fdbbef7ffd7317",
       "samekey_monitor_candidate_observed_sha": "20ade159a857ce78eda30e481ea6923f04b7b8d4",
       "samekey_monitor_status": "20ade independentdynamic andsameSHA Tester5exacttargetspassed; docs-onlyd86 final; fullF15/F1 stillopen",
-      "samekey_monitor_delivery_sha": "d86a90033bdde5ae7a24b795e7b332d1db911000"
+      "samekey_monitor_delivery_sha": "d86a90033bdde5ae7a24b795e7b332d1db911000",
+      "latest_dispatch_contract": "/mnt/reth/jy/megaroation_poc/poc/docs/commander/force-suite-20261128/fs02-joint-evaluation-interface-triage.md",
+      "dispatch_pending_at": "2026-11-29T02:15:43.381239+08:00",
+      "latest_dispatched_at": "2026-11-29T02:16:33.507254+08:00"
     },
     "FS03": {
       "thread_id": "01a22199-d2df-7ad0-93d6-9e8746587999",
@@ -485,8 +497,8 @@
       "thread_id": "01a22171-748f-70e0-b3a9-f7ed0d554f1c",
       "title": "FS04 Force独立预期与检查器",
       "worktree": "/home/jy/.codex/worktrees/fce4/megaroation_poc",
-      "status": "active",
-      "phase": "full-matrix-data-only-preparation",
+      "status": "waiting-matrix-execution-window",
+      "phase": "full-matrix-data-prepared-accepted-no-execution",
       "requested_model": "gpt-6.1-sol",
       "requested_effort": "ultra",
       "model_verification": "native saved gpt-6.1-sol/ultra at 2026-11-29T01:46:40.742775+08:00",
@@ -602,7 +614,7 @@
         "sha256": "3cef6e65c45e48a8d4ea4bc09eae38a1f4d6fefc04e69a32eb01bbd3977a17dc",
         "bytes": 68899
       },
-      "current_blocker": "完整矩阵data-only生成/独立对账进行中，暂无最终manifest/hash可消费；共同报告一次评估仍BLOCKED，actual执行0。",
+      "current_blocker": "完整data已独立对账，等待统一candidate/实际port binary/hash/重窗口；共同单次评估入口仍BLOCKED。",
       "k3_prefix_candidate_sha": "9f2a883d9b4f9f9458fa5bc8ad1ea4c3fe6e41da",
       "k3_prefix_status": "9f independent23vectors+sameSHA Tester5groups passed; PREPARATION/INC actualcase0,notliveintake",
       "k3_prefix_preparation_checkpoint": {
@@ -664,7 +676,16 @@
         "report_sha256": "4bc69a391e1d18872a2f5690b5b98f5ab9ff9e26c9215b0844031b70178ec121",
         "coordinator_verified_artifacts": 17
       },
-      "matrix_preparation_status": "in-progress-not-final-input-delivery; actual-State-SUT-build-executions-zero"
+      "matrix_preparation_status": "in-progress-not-final-input-delivery; actual-State-SUT-build-executions-zero",
+      "matrix_preparation_checkpoint": {
+        "path": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/fs04/matrix-full-preparation/checkpoint.json",
+        "sha256": "4e91404735191198ac6ea88c8ace23c18f478c1c194c10409529545ca2c9daf7",
+        "coordinator_direct_pins_verified": 13,
+        "static_rows": 196608,
+        "ordered_rows": 128,
+        "atomic_plans": 64,
+        "actual_state_steps": 0
+      }
     },
     "FS05": {
       "thread_id": "01a2219b-2ad5-7191-8515-136464fe99aa",
@@ -834,11 +855,72 @@
     "freeze_record": "poc/docs/commander/force-suite-20261128/interface-freeze.md",
     "status": "frozen-for-components; integrated-runtime-acceptance-pending"
   },
+  "four_case_dispatch_20261129": {
+    "dispatching_thread": "01a22516-e841-75a0-8648-2f29a446c6d2",
+    "current_phase": "visualization",
+    "producer_for_final_suite": "41d3ff20e098189b9aac6ee1aa8c92a225f441e4",
+    "final_short_results": {"K1": "PASS", "K2": "PASS", "K2-pause": "PASS", "K2-pair": "PASS", "K3": "PASS", "K4": "PASS"},
+    "long_001": {
+      "status": "USER_PAUSED",
+      "stopped_at": "2026-11-29T16:36:42+08:00",
+      "last_complete_seq": 276670,
+      "last_virtual_us": 179805250,
+      "G_height": 169,
+      "pair_started": false,
+      "stop_evidence": ".build/commander-jobs/force-suite-20261128/fs05/final-suite-prep/tester/41d3ff2-long-001/user-paused-report.md"
+    },
+    "monitoring": {
+      "target_thread": "01a22516-e841-75a0-8648-2f29a446c6d2",
+      "watcher": ".build/commander-jobs/force-suite-20261128/coordinator/watch-four-cases.py",
+      "log": ".build/commander-jobs/force-suite-20261128/coordinator/four-cases-watch.jsonl",
+      "stop_on_completion_or_user_stop": ".build/commander-jobs/force-suite-20261128/coordinator/four-cases.stop",
+      "poll_seconds": 60,
+      "idle_audit_seconds": 1200,
+      "first_status_read_verified": true
+    },
+    "candidate": "21cee98d5342a8888ed59498fe4351a751186c92",
+    "model": "gpt-6.2-astra",
+    "reasoning_effort": "ultra",
+    "service_tier": "default",
+    "settings_evidence": "Four feature chats accepted the dispatch. Saved model/effort and each worktree service tier checked. Effective per-turn tier not exposed.",
+    "K3": {
+      "status": "PASS_BOUNDED_G5_K3",
+      "started_local": "2026-11-29T10:28:40+08:00",
+      "native_pid_at_start": 3824328,
+      "verified_prefix": {
+        "physical_h14_GAccepted": {"seq": 11668, "delivered_us": 24035500},
+        "ForceResolution": {"seq": 13782, "public_key_us": 26000000, "delivered_us": 26001000, "anchor_height": 14, "region": 2, "beta": 1, "r": 2},
+        "independent_verdict": "PASS",
+        "checker_revision": "33ca5c77f9dd17b90fca292756d0e8bcdb479693",
+        "assertions_passed": 8,
+        "report_sha256": "e7b9a340a2ca9b32e11390bde332514fe19bc2997bc6556ed9eaf8c2f6ea2bab",
+        "checkpoint_sha256": "4ec81705418bd335c382b9290a49739d065dd3dcce14f95cbe178d320f30168b",
+        "both_D_through": 20,
+        "end_us": 45510250
+      },
+      "expectations_commit": "2470111ecc8096397fec6b14702aaea204971aee",
+      "attempt": ".build/commander-jobs/force-suite-20261128/fs05/live-21cee98/k3-001"
+    },
+    "long_dependency": {
+      "owner": "FS01",
+      "status": "SimEspresso accepted at 6cf25e9; downstream capacities assigned to FS01",
+      "remaining_components": ["SessionManager", "Publication Bridge", "Viewer/GFR"],
+      "final_handoff_path": ".build/commander-jobs/force-suite-20261128/fs01/final-capacity/handoff.json",
+      "candidate_observation": "SimEspresso producer and reader both enforce 4096 log positions. Even 1800 seconds of configured heartbeats requires about 7161 positions.",
+      "handoff": "FS05 finishes current K3. FS01 supplies bounded capacity change and independent boundary regressions. FS05 and FS04 bind final four short cases and the long run to the same accepted candidate."
+    },
+    "accepted_turns": {
+      "FS05": "01a2251f-d125-73a3-8ad5-e97285643071",
+      "FS04": "01a2251f-e3d1-7750-815d-e16031dbf44e",
+      "FS02": "01a22520-553f-7753-a021-c68b06180139",
+      "FS01": "01a22521-55c6-7531-ba6a-029027641500"
+    }
+  },
   "next_actions": [
-    "FS01 v1.1三runtime路径最小G5修复，新SHA独立/有限直接回归、一次release binary/recipe；已验305 test-only补丁仅在安全freeze前受控收入，不扩生产路径。",
-    "FS04复用P1/oracle/生成器做32768基础、六真实label映射、64连续路径的输入和独立预期data-only准备；明确unsupported共同报告入口，actual执行计数0。",
-    "G5候选接受后原FS05不变K3一次；正例达到再同版K1/K2/K4、规定pair/实际全矩阵；四case及资源校准后固定long/pair。",
-    "FS04 b2a新50a报告和FS06首b431离线页已接受，不为相同未命中结果反复导出；等待新测试结果再补位，20分钟/max5/单heavy保持。"
+    "FS05 独占原生运行，先按 G5 封存配方执行原 K3；FS04 从独立预期和本次原件核对 h14、实际 Force、慢读者与两份 D。",
+    "K3 验收通过后 FS05 在同一版本运行 K1、K2 和 650 ms 暂停对照、K4，FS04 逐例验收。若出现实现差异，封存最早事件交原 owner；修订后在最终候选汇总四例。",
+    "FS01 根据短跑测量准备长跑资源口径。四例通过并校准后，在同一程序上执行 seed 20261128 的 1800+60 虚拟秒连续长测和规范要求的暂停重放。",
+    "FS02 并行准备共同报告单次评估的窄规则测试，避开主线重窗口。完整规则矩阵的准备、执行和判定分列。"
   ],
   "integration_plan": {
     "lead": "FS01 existing context/worktree",
@@ -983,5 +1065,12 @@
       "status": "FS01工作文件已精确匹配305 blob，候选commit/build尚待；不能用旧305 binary冒新SHA。"
     },
     "unsupported": "共同报告单次评估无现成入口，预备manifest须BLOCKED；192路径/preflight不算actual full coverage。"
+  },
+  "matrix_joint_evaluation": {
+    "status": "source/read-only proposal ready; FS02 exact build/interface feasibility pending",
+    "source_report": "/mnt/reth/jy/megaroation_poc/.build/commander-jobs/force-suite-20261128/coordinator/matrix-joint-evaluation-gap.md",
+    "sha256": "f96bb434a3ddd1e236e3be015aefb7154a56eea3d65f3f73b6908add494eea97",
+    "native_joint_delivery": "BLOCKED_NO_PRODUCTION_INPUT",
+    "rule_layer_group_bridge": "not implemented, requires explicit contract/true linkable build path; no claimnative coverage"
   }
 }
