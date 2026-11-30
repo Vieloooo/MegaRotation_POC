@@ -252,8 +252,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T11:07:59.234867+08:00",
-      "next_check_at": "2026-11-30T11:27:59.234867+08:00",
+      "last_checked_at": "2026-11-30T11:48:06.044757+08:00",
+      "next_check_at": "2026-11-30T12:08:06.044757+08:00",
       "start": "2026-11-30T01:26:47+08:00",
       "depends_on": "afcb41ad68ef38ce88122904c9258cbba021471e",
       "settings_evidence": {
@@ -428,7 +428,14 @@
       "normal_attempt": "formal-f60f4a0-N64-normal-20261130T033736327782060Z-001",
       "coverage": "REDUCED_PRIORITY8",
       "previous_attempt": "formal-f60f4a0-N64-normal-20261130T032821285029989Z-001",
-      "previous_stop": "resource_monitor_error at 33.647500s: checkpoint file renamed during disk scan"
+      "previous_stop": "resource_monitor_error at 33.647500s: checkpoint file renamed during disk scan",
+      "live_checkpoint": {
+        "tick_us": 53032000,
+        "native_allocation_samples": 2,
+        "allocated_bytes": 745873408,
+        "committed_fault_batch": 1,
+        "fault_tick_us": 50104748
+      }
     },
     "next_pair_status": {
       "normal": "dual end_to_end PASS",
