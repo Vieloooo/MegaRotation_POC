@@ -104,8 +104,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T15:13:55.505171+08:00",
-      "next_check_at": "2026-11-30T15:33:55.505171+08:00",
+      "last_checked_at": "2026-11-30T15:33:59.920244+08:00",
+      "next_check_at": "2026-11-30T15:53:59.920244+08:00",
       "start": "2026-11-30T01:11:57+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -140,8 +140,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T15:13:55.505171+08:00",
-      "next_check_at": "2026-11-30T15:33:55.505171+08:00",
+      "last_checked_at": "2026-11-30T15:33:59.920244+08:00",
+      "next_check_at": "2026-11-30T15:53:59.920244+08:00",
       "start": "2026-11-30T01:11:53+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
