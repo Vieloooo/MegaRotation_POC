@@ -38,8 +38,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T07:56:07.754929+08:00",
-      "next_check_at": "2026-11-30T08:16:07.754929+08:00",
+      "last_checked_at": "2026-11-30T08:16:10.830554+08:00",
+      "next_check_at": "2026-11-30T08:36:10.830554+08:00",
       "start": "2026-11-30T00:55:19+08:00",
       "created_via": "codex exec --worktree; persisted thread.started and turn.started",
       "settings_evidence": {
@@ -422,7 +422,8 @@
   ],
   "next_release": {
     "commit": "e7f4d004d489dc580a2b47ce27196421b6f29d82",
-    "status": "RS06 build and preflight requested",
-    "remaining_short": 37
+    "status": "formal B1 admitted and dispatched to RS06",
+    "remaining_short": 37,
+    "review_card_sha256": "a6a3a1ac9af2e2f2474ee67354fa019795857a9e9f445a9e8996cdf7e9b942d9"
   }
 }
