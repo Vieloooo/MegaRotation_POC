@@ -3,9 +3,9 @@
 use commonware_cryptography::Signer;
 use poc_publication_bridge::{BridgeResult, RecordDelivery};
 use poc_session_manager::{
-    ActionId, ActionIntent, ActionKind, ActionReceipt, CommitRef, Manager, ManagerBinding,
-    ManagerInput, Phase, PlanOutcome, PreparedRef, ReceiptOutcome, Selection, VerifiedGenesis,
-    VerifiedReplayInput,
+    ActionId, ActionIntent, ActionKind, ActionReceipt, ActionStatus, CommitRef, Manager,
+    ManagerBinding, ManagerInput, Phase, PlanOutcome, PreparedRef, ReceiptOutcome, Selection,
+    VerifiedGenesis, VerifiedReplayInput,
 };
 use poc_types::domain::*;
 use poc_viewer_gfr::{
@@ -1594,6 +1594,41 @@ fn action_id(id: ActionId) -> Value {
         "revision": id.origin_revision, "ordinal": id.ordinal})
 }
 
+fn persist_guard_only_close(
+    worker_dir: &Path,
+    manager: &Manager,
+    intent: &ActionIntent,
+    at: Key,
+    has_target_config: bool,
+) -> M1Result<(ActionReceipt, String)> {
+    let ActionKind::Close { cid, instance_ref: None, cause } = &intent.kind else {
+        return Err(problem("guard-only Close requires an absent instance reference"));
+    };
+    let view = manager.view();
+    check(
+        !has_target_config
+            && view.guards().terminal(*cid) == Some(*cause)
+            && view.program(*cid).is_some_and(|program| program.instance_ref.is_none()
+                && program.prepared.is_none() && !program.entered)
+            && view.action(intent.id).is_some_and(|action| action.status == ActionStatus::Pending
+                && action.intent == *intent),
+        "guard-only Close conflicts with the committed program or worker installation",
+    )?;
+    let id = intent.id;
+    let manager_path = format!("manager/{:04}.json", id.origin_revision);
+    let manager_bytes = fs::read(worker_dir.join(&manager_path))?;
+    let manager_ref = Hash32::new(hash_parts(b"PoC/M1/manager-commit/v1", &[&manager_bytes]));
+    let bytes = serde_json::to_vec(&json!({
+        "action":action_id(id), "cid":cid, "cause":format!("{cause:?}"),
+        "instance_ref":null, "tick_us":at.tick, "event_id":at.id,
+        "manager_commit":{"path":manager_path,"commit_ref":manager_ref},
+    }))?;
+    let path = format!("close-guard-{:04}-{}.json", id.origin_revision, id.ordinal);
+    durable_file(&worker_dir.join(&path), &bytes)?;
+    let receipt_ref = Hash32::new(hash_parts(b"PoC/M1/guard-only-close/v1", &[&bytes]));
+    Ok((ActionReceipt { id, receipt_ref, outcome: ReceiptOutcome::Closed { instance_ref: None } }, path))
+}
+
 impl Hub<'_> {
     fn commit_manager(&mut self, node: u32, input: ManagerInput) -> M1Result<()> {
         let worker = &mut self.workers[node as usize];
@@ -1853,6 +1888,22 @@ impl Hub<'_> {
                     instance_ref,
                     cause,
                 } => {
+                    if instance_ref.is_none() {
+                        let worker = &self.workers[node as usize];
+                        let has_target_config = worker.config.iter().chain(&worker.next_config)
+                            .any(|cfg| cfg.cid == *cid.as_bytes())
+                            || worker.pending_prepare.as_ref().is_some_and(|(_, install)| install.descriptor.cid == cid);
+                        let dir = self.root.join(format!("worker-{node}"));
+                        let (receipt, path) = persist_guard_only_close(
+                            &dir, &worker.manager, &intent, self.now, has_target_config)?;
+                        let receipt_ref = receipt.receipt_ref;
+                        self.commit_manager(node, ManagerInput::Receipt(receipt))?;
+                        self.log("CloseGuardOnly", Some(node), json!({
+                            "cid":cid,"action":action_id(id),"cause":format!("{cause:?}"),
+                            "receipt_ref":receipt_ref,"path":format!("worker-{node}/{path}"),
+                        }))?;
+                        continue;
+                    }
                     let native_stop=self.workers[node as usize].local_stop_ack.clone();
                     let ack=if let Some(ack)=native_stop {ack} else {
                         self.grant(node,input::Kind::Close(p::Cid {cid:cid.as_bytes().to_vec()})).await?
@@ -7815,6 +7866,72 @@ mod g4_tests {
     use super::*;
     use crate::m1_smoke::profile::g4_test_support::{build_at, final_for, late_material};
     use commonware_codec::Encode;
+
+    #[test]
+    fn resume_closes_a_never_created_program_with_a_durable_guard_receipt() {
+        let (_, _, mut manager, install) = g5_route_fixture();
+        let cid = install.descriptor.cid;
+        let create = manager.dispatchable(0)[0].id;
+        assert!(matches!(manager.view().action(create).unwrap().intent.kind, ActionKind::Create { .. }));
+        let position = ReplayPosition { key_us: 88_037_000, kind: ReplayKind::Espresso, index: ReplayIndex::Espresso(278) };
+        let input = VerifiedReplayInput {
+            source: Hash32::new([2; 32]),
+            seq: manager.view().next_source_seq(),
+            validation_ref: Hash32::new([4; 32]),
+            record: poc_viewer_gfr::ReplayRecord {
+                position: position.clone(),
+                input_ref: InputRef::Espresso(278),
+                effects: vec![],
+                events: vec![poc_viewer_gfr::LifecycleEvent {
+                    position,
+                    body: LifecycleBody::SessionClosed {
+                        session: install.descriptor.plan.session,
+                        reason: CloseReason::Complete,
+                    },
+                }],
+            },
+        };
+        let PlanOutcome::Planned(delta) = manager.plan(ManagerInput::ConsumeRecord(input), 0).unwrap()
+        else { panic!("public close must commit") };
+        let dir = std::env::temp_dir().join(format!("rs01-guard-close-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        fs::create_dir(dir.join("manager")).unwrap();
+        let original = serde_json::to_vec(&json!({"revision":delta.target_revision(),"decision":"Replay"})).unwrap();
+        let commit_ref = Hash32::new(hash_parts(b"PoC/M1/manager-commit/v1", &[&original]));
+        let record = format!("manager/{:04}.json", delta.target_revision());
+        durable_file(&dir.join(&record), &original).unwrap();
+        let commit = CommitRef::for_delta(&delta, commit_ref);
+        manager.accept_commit(delta, commit).unwrap();
+        assert_eq!(manager.view().action(create).unwrap().status, ActionStatus::Cancelled);
+        let pending = manager.dispatchable(0);
+        assert_eq!(pending.len(), 1);
+        let close = pending[0].clone();
+        let at = Key { tick: 88_038_000, wave: 1, tie: [0; 32], id: 84_553 };
+        assert!(persist_guard_only_close(&dir, &manager, &close, at, true).is_err());
+        let (receipt, path) = persist_guard_only_close(&dir, &manager, &close, at, false).unwrap();
+        let bytes = fs::read(dir.join(path)).unwrap();
+        let witness: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(witness["manager_commit"], json!({"path":record,"commit_ref":commit_ref}));
+        assert_eq!(witness["event_id"], at.id);
+        assert_eq!(witness["action"], action_id(close.id));
+        assert_eq!(witness["cid"], json!(cid));
+        assert_eq!(receipt.outcome, ReceiptOutcome::Closed { instance_ref: None });
+        assert_eq!(receipt.receipt_ref, Hash32::new(hash_parts(b"PoC/M1/guard-only-close/v1", &[&bytes])));
+
+        let PlanOutcome::Planned(delta) = manager.plan(ManagerInput::Receipt(receipt.clone()), 0).unwrap()
+        else { panic!("guard-only Close receipt must be accepted") };
+        let commit = CommitRef::for_delta(&delta, receipt.receipt_ref);
+        manager.accept_commit(delta, commit).unwrap();
+        assert_eq!(manager.view().action(close.id).unwrap().status, ActionStatus::Applied);
+        assert_eq!(manager.view().program(cid).unwrap().phase, Phase::Terminated);
+        assert!(manager.dispatchable(0).is_empty());
+        assert!(!dir.join("root-step").exists());
+    }
 
     #[test]
     fn resume_rejects_mismatched_original_evidence() {
