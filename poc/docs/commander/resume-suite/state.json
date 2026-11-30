@@ -41,8 +41,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T10:36:32.757889+08:00",
-      "next_check_at": "2026-11-30T10:56:32.757889+08:00",
+      "last_checked_at": "2026-11-30T10:56:37.750049+08:00",
+      "next_check_at": "2026-11-30T11:16:37.750049+08:00",
       "start": "2026-11-30T00:55:19+08:00",
       "created_via": "codex exec --worktree; persisted thread.started and turn.started",
       "settings_evidence": {
@@ -414,7 +414,8 @@
       "deferred": 26,
       "b61_manifest": "8d95ff95a8ef884e43256a39f8312d6b4bb6bd65ca743d2df205cfb1bcb4edf5"
     },
-    "next_pair_candidate": "f60f4a0539f02db7956e89e63da6a815bf5e30bd"
+    "next_pair_candidate": "f60f4a0539f02db7956e89e63da6a815bf5e30bd",
+    "next_pair_normal_attempt": "formal-f60f4a0-E2-20261130T025823183897603Z-001"
   },
   "release_history": [
     {
