@@ -69,6 +69,7 @@ pub(crate) struct NativeManifest {
     genesis: FileRef,
     public_config_projection: Option<FileRef>,
     runtime_tools: BTreeMap<String, PathBuf>,
+    resume_backlog_delay_us: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +82,13 @@ struct ManifestDocument {
     files: Option<ManifestFiles>,
     #[serde(default)]
     runtime_tools: BTreeMap<String, PathBuf>,
+    resume_backlog_delay_us: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct InvocationScenario {
+    case_id: String,
+    scenario: FileRef,
 }
 
 #[derive(Deserialize)]
@@ -102,7 +110,8 @@ impl NativeManifest {
             path.is_file() && path.starts_with(&root),
             "RESUME material manifest is outside input root",
         )?;
-        let manifest: ManifestDocument = serde_json::from_slice(&fs::read(path)?)?;
+        let bytes = fs::read(&path)?;
+        let manifest: ManifestDocument = serde_json::from_slice(&bytes)?;
         check(
             manifest
                 .run_id
@@ -118,6 +127,24 @@ impl NativeManifest {
                         && manifest.genesis.is_some())),
             "RESUME invocation does not bind the loaded scenario and material refs",
         )?;
+        if manifest.resume_backlog_delay_us.is_some() {
+            let binding: InvocationScenario = serde_json::from_slice(&bytes)?;
+            check(
+                manifest.run_id.as_deref() == Some(input.scenario.run_id.as_str())
+                    && binding.case_id == input.scenario.case_id
+                    && binding.scenario.sha256 == input.scenario_sha256,
+                "RESUME backlog timing does not bind the loaded scenario",
+            )?;
+            reference_bytes(&root, &binding.scenario)?;
+            if invocation {
+                let invocation_ref = super::runtime_capture::bound_runtime_invocation(&root)?;
+                check(
+                    root.join(&invocation_ref.path) == path
+                        && reference_bytes(&root, &invocation_ref)? == bytes,
+                    "RESUME backlog timing does not bind the runtime invocation",
+                )?;
+            }
+        }
         let files = manifest.files.unwrap_or(ManifestFiles {
             genesis: None,
             public_config_projection: None,
@@ -130,6 +157,7 @@ impl NativeManifest {
                 files.public_config_projection,
             )?,
             runtime_tools: manifest.runtime_tools,
+            resume_backlog_delay_us: manifest.resume_backlog_delay_us,
         })
     }
 }
@@ -242,7 +270,7 @@ pub(in crate::m1_smoke) fn native_material_receipt(
     let manifest = NativeManifest::load(root, manifest_path, input, false)?;
     let public = native_inputs(input, root, &manifest)?;
     let hex = |hash: &poc_types::domain::Hash32| poc_types::hex(hash.as_bytes());
-    let receipt = json!({
+    let mut receipt = json!({
         "schema_version": super::api::VERSION,
         "result": "NATIVE_INPUT_BOUND",
         "run_id": input.scenario.run_id,
@@ -255,6 +283,9 @@ pub(in crate::m1_smoke) fn native_material_receipt(
         "genesis_native_hash": hex(&public.genesis.native_hash),
         "genesis_state_root": hex(&public.genesis.state.root()?),
     });
+    if let Some(delay) = manifest.resume_backlog_delay_us {
+        receipt["resume_backlog_delay_us"] = json!(delay);
+    }
     durable_file(output, &serde_json::to_vec_pretty(&receipt)?)?;
     Ok(())
 }
@@ -788,13 +819,14 @@ impl UpstreamRun {
         let attempt = root
             .parent()
             .ok_or_else(|| problem("missing RESUME attempt root"))?;
-        let upstream = super::upstream::Upstream::create(
-            attempt,
-            public.resume_upstream_config(
-                self.input.scenario.run_id.clone(),
-                clock.publisher_link_us,
-            ),
-        )?;
+        let mut upstream_config = public.resume_upstream_config(
+            self.input.scenario.run_id.clone(),
+            clock.publisher_link_us,
+        );
+        if let Some(delay) = self.manifest.resume_backlog_delay_us {
+            upstream_config.resume_backlog_delay_us = delay;
+        }
+        let upstream = super::upstream::Upstream::create(attempt, upstream_config)?;
         let mut l1 = crate::m1_smoke::l1::SuiteL1::start_resume(
             root,
             &public.inputs,
@@ -1045,5 +1077,51 @@ impl BatchRelay {
         self.pending_tx = Some((receipt.tx_hash, action.nonce));
         let outputs = self.live.feedback(at, BatchFeedback::Enqueue(receipt.clone()))?;
         Ok((receipt, outputs))
+    }
+}
+
+#[cfg(test)]
+mod backlog_timing_tests {
+    use super::*;
+
+    #[test]
+    fn resume_backlog_timing_requires_the_bound_scenario() {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/resume-suite");
+        let scenario = corpus.join("cases/E2-B-first.json");
+        let input = BoundInput::load(&scenario, &corpus).unwrap();
+        let root = std::env::temp_dir().join(format!("rs01-backlog-binding-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        fs::copy(scenario, root.join("scenario.json")).unwrap();
+        let path = root.join("invocation.json");
+        let mut doc = json!({
+            "genesis":{"path":"genesis.bin","sha256":"0".repeat(64)},
+            "case_id":input.scenario.case_id,
+            "run_id":input.scenario.run_id,
+            "scenario":{"path":"scenario.json","sha256":input.scenario_sha256},
+        });
+        let write = |doc: &Value| fs::write(&path, serde_json::to_vec(doc).unwrap()).unwrap();
+        write(&doc);
+        assert_eq!(NativeManifest::load(&root, &path, &input, false).unwrap().resume_backlog_delay_us, None);
+        doc["resume_backlog_delay_us"] = json!(152_000);
+        write(&doc);
+        assert_eq!(NativeManifest::load(&root, &path, &input, false).unwrap().resume_backlog_delay_us, Some(152_000));
+        doc["case_id"] = json!("E2");
+        write(&doc);
+        assert!(NativeManifest::load(&root, &path, &input, false).is_err());
+        doc["case_id"] = json!(input.scenario.case_id);
+        doc["scenario"]["sha256"] = json!("0".repeat(64));
+        write(&doc);
+        assert!(NativeManifest::load(&root, &path, &input, false).is_err());
+        doc["scenario"]["sha256"] = json!(input.scenario_sha256);
+        doc["resume_backlog_delay_us"] = json!(-1);
+        write(&doc);
+        assert!(NativeManifest::load(&root, &path, &input, false).is_err());
     }
 }

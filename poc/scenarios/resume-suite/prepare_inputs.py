@@ -9,6 +9,7 @@ from schedule import END_US, FREEZE_US, SCHEDULE, SEEDS, espresso, long_schedule
 
 HERE = Path(__file__).resolve().parent
 OLD_BATCH_DRAIN_ADAPTER = "RS06 旧游标首段授权及 RS01/RS03 原始放行与清账"
+B_FIRST_BACKLOG_ADAPTER = "RS01 E2-B-first 恢复积压延迟与首个真实空心跳"
 NEXT_REGULAR_SUCCESS_CASES = {
     "B1-x02-da-bytes-without-receipt",
     "B1-x02-included-before-reconcile",
@@ -160,7 +161,8 @@ def generate():
     case("E2-E-first", [*e2, *outage("batcher", 13_520_000, 65_600_000)],
          "上游先恢复。已证 HALT+D 越过但仍缺交付能力；待各成员实收就绪以后才签。")
     case("E2-B-first", [*sorted_outage(11_250_000, 63_600_000), *outage("batcher", 13_520_000, 30_000_000)],
-         "下游先恢复。G 等真实公开水位宣布 HALT，随后观察三次连续推进。")
+         "下游先恢复。首个恢复空心跳先最终确认，63.752 秒起按已验证公开截止复核旧积压。",
+         adapters=[B_FIRST_BACKLOG_ADAPTER])
     for label, base, profile, early, late, tick_us in (
         ("E2", e2, "n28-upstream", 32, 33, 63_541_000),
         ("B1", b1, "n28-batches", 33, 34, 65_541_000),
