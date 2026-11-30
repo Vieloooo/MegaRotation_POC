@@ -252,8 +252,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T10:27:52.742690+08:00",
-      "next_check_at": "2026-11-30T10:47:52.742690+08:00",
+      "last_checked_at": "2026-11-30T10:47:55.366269+08:00",
+      "next_check_at": "2026-11-30T11:07:55.366269+08:00",
       "start": "2026-11-30T01:26:47+08:00",
       "depends_on": "afcb41ad68ef38ce88122904c9258cbba021471e",
       "settings_evidence": {
@@ -400,13 +400,19 @@
     },
     "b_first_input_commit": "32d4c02528c0e1e46adf39ec114cb4763b2b2987",
     "b_first_rerun_verdict": "f57c2a2 dual PASS and timing audit PASS",
-    "b61_followup": "Native completed, original 1 GiB envelope truncated. RS06 assigned 2 GiB case-specific evidence recovery; 206855 runtime index entries independently rehashed.",
+    "b61_followup": "Priority cutoff PASS with two end-to-end checks after 2 GiB reseal of unchanged runtime. h71 in b61; h72 in b62. Two-height batch example in T13 unexercised.",
     "main_integration": {
       "revision": "f52a7f9",
       "runtime": "f57c2a2",
       "verifier": "fdf49ce",
       "runner_unit_tests": 22,
       "verifier_unit_tests": 29
+    },
+    "priority_wave_result": {
+      "passed": 8,
+      "total": 8,
+      "deferred": 26,
+      "b61_manifest": "8d95ff95a8ef884e43256a39f8312d6b4bb6bd65ca743d2df205cfb1bcb4edf5"
     }
   },
   "release_history": [
