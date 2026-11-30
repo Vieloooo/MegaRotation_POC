@@ -47,6 +47,20 @@ def audit(args):
     binary = archive.read("inputs/bin/m1-smoke")
     require(binary.sha256 == manifest["binary_sha256"]["m1-smoke"] == args.binary_sha256,
             "actual archived executable equals pinned Release", binary.loc())
+    formal = manifest["mode"] == "execute"
+    review = None
+    if formal:
+        require(True if args.review_card_sha256 else None, "independent formal review-card pin", raw.loc())
+        review_ref = manifest["files"]["review_card"]
+        review = archive.ref(review_ref)
+        card = decode(review.raw)
+        require(review.sha256 == args.review_card_sha256 and card["status"] == "VERIFIED"
+                and card["candidate_commit"] == candidate and "B1" in card["case_ids"]
+                and card["m1_smoke_sha256"] == binary.sha256
+                and card["final_helper"]["sha256"] == manifest["binary_sha256"]["final_helper"],
+                "actual formal card binds B1, candidate, Release and Final helper", review.loc())
+    elif args.review_card_sha256:
+        raise Finding("FAIL", "review-card verification requires a formal runner attempt", raw.loc())
 
     report_raw = args.case_report.read_bytes()
     report = decode(report_raw)
@@ -283,7 +297,8 @@ def audit(args):
             "four original R2 Start/Ack entries by 76.500 bound to first h71", event_raw.loc())
     return {"status":report["status"], "candidate":candidate,"manifest_sha256":raw.sha256,
             "case_report":{"path":str(args.case_report),"sha256":args.case_report_sha256,"checker_sha256":proof["checker_sha256"]},
-            "execution_class":manifest["execution_class"], "formal_review":manifest["formal_review"],
+            "execution_class":"formal" if formal else manifest["execution_class"], "formal_review":formal,
+            "review_card_sha256":review.sha256 if review else None,
             "source_inputs":source_files+[evidence["authorization"]], "capture_argv":manifest["capture_argv"],
             "m1_smoke_sha256":binary.sha256,"batch":{"hash":batch_hash,"nonce":release["nonce"],"source":evidence["release"],
                 "driver":batch_report,"process_lifecycle":{tick:{"source":ref,"trace_line":line} for tick,(_,ref,line) in lifecycle.items()}},
@@ -299,6 +314,7 @@ def main():
         parser.add_argument("--"+opt,type=Path,required=True)
     for opt in ("manifest-sha256","binary-sha256","case-report-sha256"):
         parser.add_argument("--"+opt,required=True)
+    parser.add_argument("--review-card-sha256")
     args = parser.parse_args()
     try:
         evidence = audit(args)
