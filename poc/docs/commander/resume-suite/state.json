@@ -371,7 +371,18 @@
       "current_case": null,
       "E3b": "PASS",
       "queue_phase": "WAITING_HOST_LOCK"
-    }
+    },
+    "first_wave_allowlist": [
+      "B1-batcher-b31",
+      "E2-fourth-enter",
+      "E2-first-slot-miss",
+      "B1-certifier-b32",
+      "E2-E-first",
+      "E2-B-first",
+      "B1-recovery-b61",
+      "P1-path-late"
+    ],
+    "deferred_this_wave": 26
   },
   "release_history": [
     {
