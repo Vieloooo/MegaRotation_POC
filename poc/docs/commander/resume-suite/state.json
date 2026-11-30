@@ -252,8 +252,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T10:47:55.366269+08:00",
-      "next_check_at": "2026-11-30T11:07:55.366269+08:00",
+      "last_checked_at": "2026-11-30T11:07:59.234867+08:00",
+      "next_check_at": "2026-11-30T11:27:59.234867+08:00",
       "start": "2026-11-30T01:26:47+08:00",
       "depends_on": "afcb41ad68ef38ce88122904c9258cbba021471e",
       "settings_evidence": {
@@ -415,7 +415,17 @@
       "b61_manifest": "8d95ff95a8ef884e43256a39f8312d6b4bb6bd65ca743d2df205cfb1bcb4edf5"
     },
     "next_pair_candidate": "f60f4a0539f02db7956e89e63da6a815bf5e30bd",
-    "next_pair_normal_attempt": "formal-f60f4a0-E2-20261130T025823183897603Z-001"
+    "next_pair_normal_attempt": "formal-f60f4a0-E2-20261130T025823183897603Z-001",
+    "n64_priority_resource_budget": {
+      "index_cap_gib_per_arm": 48,
+      "estimated_index_gib_per_arm": 36,
+      "physical_disk_gib_per_arm": 96,
+      "wall_limit_h_per_arm": 30,
+      "max_events": 10000000,
+      "pair_start_free_gib": 352,
+      "runtime_free_floor_gib": 128,
+      "formal_launch": "pending E2 pair, budget binding and reviewed card"
+    }
   },
   "release_history": [
     {
