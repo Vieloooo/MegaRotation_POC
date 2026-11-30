@@ -104,8 +104,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T10:33:03.786614+08:00",
-      "next_check_at": "2026-11-30T10:53:03.786614+08:00",
+      "last_checked_at": "2026-11-30T10:53:06.403159+08:00",
+      "next_check_at": "2026-11-30T11:13:06.403159+08:00",
       "start": "2026-11-30T01:11:57+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -140,8 +140,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T10:33:03.786614+08:00",
-      "next_check_at": "2026-11-30T10:53:03.786614+08:00",
+      "last_checked_at": "2026-11-30T10:53:06.403159+08:00",
+      "next_check_at": "2026-11-30T11:13:06.403159+08:00",
       "start": "2026-11-30T01:11:53+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -413,7 +413,8 @@
       "total": 8,
       "deferred": 26,
       "b61_manifest": "8d95ff95a8ef884e43256a39f8312d6b4bb6bd65ca743d2df205cfb1bcb4edf5"
-    }
+    },
+    "next_pair_candidate": "f60f4a0539f02db7956e89e63da6a815bf5e30bd"
   },
   "release_history": [
     {
