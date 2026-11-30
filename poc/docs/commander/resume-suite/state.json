@@ -28,7 +28,10 @@
   },
   "heavy_slot": {
     "lock": "/tmp/megaroation-poc-heavy.lock",
-    "holder": null
+    "holder": null,
+    "short_test_concurrency": 4,
+    "priority_file": "poc/docs/commander/resume-suite/四路短测排程.md",
+    "scope": "N28 short tests; includes B1; prior serial supervisor must hand over before duplicate dispatch"
   },
   "jobs": {
     "RS01": {
