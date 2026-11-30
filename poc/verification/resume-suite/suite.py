@@ -9,7 +9,7 @@ from pair_evidence import STREAMS, verify_pause, verify_streams
 from p1_evidence import force_window, publisher_path
 from prefixes import hex_value
 from release_entry import installed_anchor
-from rules import DRIVER_READER, SIGNERS, issue, recovery_reason
+from rules import DRIVER_READER, SECOND, SIGNERS, issue, recovery_reason
 
 SHORT_NO_CONTROL = {
     "E1": 2, "E1-freeze-theta": 2, "E3a": 4, "B1-batcher-b30": 3, "B1-batcher-b31": 3,
@@ -444,8 +444,14 @@ def directed_t11(archive, manifest, scenario, case, events, profile):
 
 def window(case, start, end, resume):
     facts = case.results
-    late_slot = case.manifest.get("case_id") == "E2-first-slot-miss"
+    name = case.manifest.get("case_id")
+    late_slot = name == "E2-first-slot-miss"
+    fourth_enter = name == "E2-fourth-enter"
     first_physical = start + int(late_slot)
+    if fourth_enter:
+        first_physical = first_recovered_physical(facts, start, end)
+        case.check(True if first_physical is not None else None, "case/fourth-enter-physical", "g",
+                   "first original physical block in the restored window", (start,end), first_physical)
     for h in range(start, end + 1):
         rows = [facts.g_verified.get((reader, h)) for reader in ("gfr_a", "gfr_b")]
         if any(row is None for row in rows):
@@ -470,17 +476,21 @@ def window(case, start, end, resume):
         if h == start and late_slot:
             case.check(not rows[0]["physical"] and not rows[0]["kept"], "case/first-slot-padding", "g",
                        "intentionally missed first slot is deterministic padding", "padding", rows[0]["physical"])
+        if fourth_enter and first_physical is not None and h <= first_physical:
+            case.check(all(row["physical"] == (h == first_physical) for row in rows)
+                       and (h == first_physical or all(not row["kept"] for row in rows)),
+                       "case/fourth-enter-prefix", "g", "both public readers bind the same padding and physical start",
+                       h == first_physical, [row["physical"] for row in rows], tick=rows[0]["tick_us"])
         if h == first_physical and resume is not None:
             successful = bool(rows[0]["kept"]) and all(row["cause"][0] == "batch" for row in copies)
             case.check(successful, "case/first-ordinary", "d", "first recovered block executes actual batch",
                        True, successful, tick=rows[0]["tick_us"])
             if not late_slot:
                 slot = (10+h) * 1_000_000
-                name = case.manifest.get("case_id", "")
                 timed = all(slot <= row["tick_us"] <= slot + 2_000_000 for row in rows)
                 case.check(timed, "case/first-G-budget", "g", "ordinary first block enters both G readers within 2s",
                            (slot, slot+2_000_000), [row["tick_us"] for row in rows])
-                if successful and not name.startswith("B1-recovery-b"):
+                if successful and not (name or "").startswith("B1-recovery-b"):
                     included = copies[0]["cause"][1][0] * 2_000_000
                     case.check(rows[0]["tick_us"] <= included <= rows[0]["tick_us"] + 6_000_000,
                                "case/first-batch-budget", "l1", "actual first ordinary batch included within 6s",
@@ -494,6 +504,62 @@ def window(case, start, end, resume):
 
 def first_batch(facts, height):
     return next((batch for batch in facts.batches if any(row["height"] == height for row in batch.records)), None)
+
+
+def first_recovered_physical(facts, start, end):
+    return next((h for h in range(start,end+1) if facts.g_verified.get(("gfr_a",h),{}).get("physical")),None)
+
+
+def fourth_enter_coverage(case, resume, hits, archive, events, scenario):
+    """The delayed quorum arm uses the actual first legal physical height."""
+    from late_fourth import proposal_slot
+
+    facts = case.results
+    start = resume.target+1 if resume is not None else None
+    height = first_recovered_physical(facts,start,start+9) if start is not None else None
+    if height is None:
+        return
+    selected = facts.g_verified["gfr_a",height]
+    cid = selected["cid"]
+    entries = facts.native_enter.get(cid,{})
+    participants = sorted((dict(pid=pid,**row) for pid,row in entries.items()),key=lambda row:row["seq"])
+    final = facts.native_finals.get((cid,selected["physical_hash"]))
+    release = facts.releases.get(resume.tx_hash)
+    restriction, restore = hits.get(3),hits.get(4)
+    if (final is None or release is None or restriction is None or restore is None
+            or len(participants) < 4 or any(k not in row for row in participants
+                                            for k in ("genesis_digest","native_config_hash","epoch"))):
+        case.check(None,"case/fourth-enter-quorum","regional","actual restricted quorum and original Final",
+                   "four distinct Starts, verified Final, and committed restriction/restore",participants)
+        return
+    fourth = participants[3]
+    signer_pids = {x["pid"] for x in final["signers"]}
+    states = {(row["genesis_digest"],row["native_config_hash"],row["epoch"]) for row in participants}
+    applied = next((row for row in facts.g_history["gfr_a"]
+                    if row.position==(resume.act_us,"resume",resume.position)),None)
+    causal = (len(participants)==4 and {p["pid"] for p in participants}==signer_pids=={10,11,12,13}
+              and fourth["pid"]==13 and len(states)==1 and selected["region"]==2
+              and release["tick_us"] < restriction < participants[0]["tick_us"]
+              and all(row["tick_us"] < restore for row in participants[:3]) and restore<=fourth["tick_us"]
+              and all(entries[x["pid"]]["seq"] < x["sign_seq"] < final["seq"] for x in final["signers"])
+              and all(other["seq"] >= final["seq"] for (engine,_),other in facts.native_finals.items() if engine==cid))
+    case.check(None if applied is None else causal and applied.seq < participants[0]["seq"],
+               "case/fourth-enter-quorum","regional","three Starts then fourth same-CID participant before first Final",
+               "only four named R2 participants and no earlier Final",participants,final["source"],final["tick_us"])
+    proof = proposal_slot(events,final,height,participants[0])
+    slot = (10+height)*SECOND
+    profile = decode(archive.ref(scenario["profile"]).raw)
+    expire = (10+start)*SECOND+profile["expire_us"]
+    case.check((proof["cid"]==cid and slot <= proof["local_time_us"] < slot+SECOND and selected["position"][0] < expire)
+               if proof is not None else None,"case/fourth-enter-slot","regional",
+               "first original proposal in its local slot, public append before first uncovered Expire",
+               {"slot":[slot,slot+SECOND],"expire_us":expire},proof,final["source"],final["tick_us"])
+    ticks = [p["tick_us"] for p in participants]
+    case.results.recovery_enter = {"cid":cid,"act_us":resume.act_us,"applied_tick_us":applied and applied.tick_us,
+        "entries":participants,"native_active_counts":[(t,sum(x<=t for x in ticks)) for t in sorted(set(ticks))],
+        "hub_tick_deltas_us":[b-a for a,b in zip(ticks,ticks[1:])],"first_final":final,
+        "first_physical_height":height,"first_slot_padding_heights":list(range(start,height)),
+        "first_uncovered_expire_us":expire,"public_first_complete_us":selected["position"][0],"proposal":proof}
 
 
 def recovered_enter_coverage(case, resume):
@@ -556,6 +622,8 @@ def scenario_boundary(archive, manifest, scenario, events, public, case, hits):
     da = facts.d_frontiers.get("d_a")
     receipts = None if da is None else da.resumes
     eq = case.check
+    if name == "E2-fourth-enter":
+        fourth_enter_coverage(case,receipts[0] if receipts and len(receipts)==1 else None,hits,archive,events,scenario)
     if name in {"E2", "P1"}:
         resume = receipts[0] if receipts and len(receipts) == 1 else None
         recovered_enter_coverage(case, resume)
