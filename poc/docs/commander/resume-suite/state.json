@@ -41,8 +41,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T08:56:17.108770+08:00",
-      "next_check_at": "2026-11-30T09:16:17.108770+08:00",
+      "last_checked_at": "2026-11-30T09:16:20.590031+08:00",
+      "next_check_at": "2026-11-30T09:36:20.590031+08:00",
       "start": "2026-11-30T00:55:19+08:00",
       "created_via": "codex exec --worktree; persisted thread.started and turn.started",
       "settings_evidence": {
@@ -93,7 +93,9 @@
       "cold_hot_worker_evidence": ".build/commander-jobs/resume-suite-20261130/rs01/b1-drain/candidate-95fc82d/N64-worker-verified.json",
       "b1_h70_receipt_prefix": ".build/commander-jobs/resume-suite-20261130/coordinator/95fc82d-B1-through-b33.json",
       "b1_native_window_evidence": ".build/commander-jobs/resume-suite-20261130/coordinator/95fc82d-B1-through-h81.json",
-      "b1_independent_pass": ".build/commander-jobs/resume-suite-20261130/rs05/b1-95fc82d-native/case-report.json"
+      "b1_independent_pass": ".build/commander-jobs/resume-suite-20261130/rs05/b1-95fc82d-native/case-report.json",
+      "fourth_enter_candidate": "b348c8e1a98d82481bf048db51cd183af446a87d",
+      "fourth_enter_gate": "Await targeted test, same-input rerun and independent verdict"
     },
     "RS02": {
       "state": "codec_vectors_and_capacity_report_accepted",
