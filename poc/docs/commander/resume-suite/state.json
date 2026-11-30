@@ -104,8 +104,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T10:12:59.808972+08:00",
-      "next_check_at": "2026-11-30T10:32:59.808972+08:00",
+      "last_checked_at": "2026-11-30T10:33:03.786614+08:00",
+      "next_check_at": "2026-11-30T10:53:03.786614+08:00",
       "start": "2026-11-30T01:11:57+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -140,8 +140,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T10:12:59.808972+08:00",
-      "next_check_at": "2026-11-30T10:32:59.808972+08:00",
+      "last_checked_at": "2026-11-30T10:33:03.786614+08:00",
+      "next_check_at": "2026-11-30T10:53:03.786614+08:00",
       "start": "2026-11-30T01:11:53+08:00",
       "depends_on": "14ee0fd71fb82bf1bf6d256780cebb4b4e93e91a",
       "settings_evidence": {
@@ -398,7 +398,9 @@
         "B1-recovery-b61"
       ]
     },
-    "b_first_input_commit": "32d4c02528c0e1e46adf39ec114cb4763b2b2987"
+    "b_first_input_commit": "32d4c02528c0e1e46adf39ec114cb4763b2b2987",
+    "b_first_rerun_verdict": "f57c2a2 dual PASS and timing audit PASS",
+    "b61_followup": "Native completed, original 1 GiB envelope truncated. RS06 assigned 2 GiB case-specific evidence recovery; 206855 runtime index entries independently rehashed."
   },
   "release_history": [
     {
