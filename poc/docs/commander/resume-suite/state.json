@@ -41,8 +41,8 @@
       "requested_model": "gpt-6.2-sol",
       "effort": "ultra",
       "service_tier": "default",
-      "last_checked_at": "2026-11-30T10:16:31.205424+08:00",
-      "next_check_at": "2026-11-30T10:36:31.205424+08:00",
+      "last_checked_at": "2026-11-30T10:36:32.757889+08:00",
+      "next_check_at": "2026-11-30T10:56:32.757889+08:00",
       "start": "2026-11-30T00:55:19+08:00",
       "created_via": "codex exec --worktree; persisted thread.started and turn.started",
       "settings_evidence": {
@@ -400,7 +400,14 @@
     },
     "b_first_input_commit": "32d4c02528c0e1e46adf39ec114cb4763b2b2987",
     "b_first_rerun_verdict": "f57c2a2 dual PASS and timing audit PASS",
-    "b61_followup": "Native completed, original 1 GiB envelope truncated. RS06 assigned 2 GiB case-specific evidence recovery; 206855 runtime index entries independently rehashed."
+    "b61_followup": "Native completed, original 1 GiB envelope truncated. RS06 assigned 2 GiB case-specific evidence recovery; 206855 runtime index entries independently rehashed.",
+    "main_integration": {
+      "revision": "f52a7f9",
+      "runtime": "f57c2a2",
+      "verifier": "fdf49ce",
+      "runner_unit_tests": 22,
+      "verifier_unit_tests": 29
+    }
   },
   "release_history": [
     {
