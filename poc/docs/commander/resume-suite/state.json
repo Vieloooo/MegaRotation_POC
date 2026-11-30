@@ -424,12 +424,14 @@
       "max_events": 10000000,
       "pair_start_free_gib": 352,
       "runtime_free_floor_gib": 128,
-      "formal_launch": "pending E2 pair, budget binding and reviewed card"
+      "formal_launch": "normal arm started 11:28:21 Asia/Shanghai",
+      "normal_attempt": "formal-f60f4a0-N64-normal-20261130T032821285029989Z-001",
+      "coverage": "REDUCED_PRIORITY8"
     },
     "next_pair_status": {
       "normal": "dual end_to_end PASS",
       "pause_observed_us": 650811,
-      "paired_verdict": "pending"
+      "paired_verdict": "MATCH, all six streams, both arms end_to_end PASS"
     }
   },
   "release_history": [
