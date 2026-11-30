@@ -529,6 +529,39 @@ class CheckerTest(unittest.TestCase):
                 coverage = {row["check_id"]: row["status"] for row in self.report("case")["coverage"]}
                 self.assertEqual(coverage["case/zero-signatures"], expected)
 
+    def e1_named_signature_capture(self, *, drop_member=False, due_at_end=False, wait_at_end=False):
+        self.e1_signature_capture(3, 0)
+        end = self.rows[-1]
+        durable = decode((self.root / end["raw_ref"]["path"]).read_bytes())
+        state = durable["state"]
+        state["last_tick"] = 15_000_000
+        state["requests"].update(last_request_id=0, last_control_seq=0)
+        state["sign_at"] = [None, None, end["delivery"]["delivered_tick_us"] if due_at_end else None]
+        for member, row in enumerate(self.rows[1:-1]):
+            reader = f"signer{member}"
+            delivery = {**row["delivery"], "event_id": 20_000 + member, "producer_seq": 20_000 + member}
+            raw = self.put(f"live-{reader}.json", {"kind":"live_signer_observation", "reader":reader,
+                           "trace_seq":100+member, "delivery":delivery, "input_receipts":[]})
+            observation = state["signers"][member]["observation"]
+            terminal_outcome = "WAIT" if wait_at_end and member == 2 else "COMMITTED"
+            observation["delivered_event"].update(source="live-signer", kind="SignerObservation", outcome=terminal_outcome,
+                                                 raw_ref=raw, seq=100+member, event_id=20_000+member,
+                                                 source_seq=20_000+member, produced_us=15_000_000)
+            evidence = self.put(f"decision-{reader}.json", {"kind":"signer_decision",
+                                "decision":{"observation":observation}})
+            row.update(producer="committee", recipient="hub", kind="governance_evidence", raw_ref=evidence)
+        (self.root / "rs04-governance").mkdir(exist_ok=True)
+        end["raw_ref"] = self.put("rs04-governance/checkpoint.json", durable)
+        if drop_member:
+            del self.rows[-2]
+
+    def test_e1_live_signer_decisions_close_the_durable_frontier(self):
+        for gaps in ({}, {"drop_member":True}, {"due_at_end":True}, {"wait_at_end":True}):
+            with self.subTest(**gaps):
+                self.e1_named_signature_capture(**gaps)
+                coverage = {row["check_id"]:row["status"] for row in self.report("case")["coverage"]}
+                self.assertEqual(coverage["case/zero-signatures"], "INCONCLUSIVE" if gaps else "PASS")
+
     def frozen_sample(self, mutation=None):
         def pc(key, q):
             return (b"\x00\x01" + key.to_bytes(8, "big") + b"\x04" + q.to_bytes(8, "big")).hex()

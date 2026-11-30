@@ -116,8 +116,10 @@ def observe(job, scope):
     state, state_ref = source_json(queue_root / "state.json")
     plan, plan_ref = source_json(queue_root / "queue.json")
     owner = plan["independent_checker"]
+    checker_checkout = Path(owner["checkout"])
     if (plan_ref != scope["active_split_queue"] or state["candidate_commit"] != plan["candidate_commit"]
-            or fingerprint() != owner["module_sha256"]):
+            or git(checker_checkout,"rev-parse","HEAD").decode().strip() != owner["revision"]
+            or fingerprint(checker_checkout / "poc/verification/resume-suite/check.py") != owner["module_sha256"]):
         raise ValueError("active queue, candidate or independent checker changed")
     current = state["current"] or {}
     cases = {}

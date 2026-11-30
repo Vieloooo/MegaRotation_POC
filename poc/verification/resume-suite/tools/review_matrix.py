@@ -38,8 +38,8 @@ def timestamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def fingerprint():
-    files = {p.name:digest(p.read_bytes()) for p in CHECKER.parent.glob("*.py") if not p.name.startswith("test_")}
+def fingerprint(checker=CHECKER):
+    files = {p.name:digest(p.read_bytes()) for p in checker.parent.glob("*.py") if not p.name.startswith("test_")}
     return digest(json.dumps(files,sort_keys=True,separators=(",",":")).encode())
 
 
