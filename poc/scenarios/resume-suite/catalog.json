@@ -170,8 +170,10 @@
       "input_status": "PREPARED",
       "execution": "NOT_RUN",
       "layer": "end_to_end",
-      "required_adapters": [],
-      "check": "下游先恢复。G 等真实公开水位宣布 HALT，随后观察三次连续推进。"
+      "required_adapters": [
+        "RS01 E2-B-first 恢复积压延迟与首个真实空心跳"
+      ],
+      "check": "下游先恢复。首个恢复空心跳先最终确认，63.752 秒起按已验证公开截止复核旧积压。"
     },
     "E2-late-control": {
       "scenario": "cases/E2-late-control.json",

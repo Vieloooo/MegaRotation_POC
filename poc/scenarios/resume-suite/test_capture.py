@@ -62,6 +62,32 @@ class CaptureTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "runtime dependency changed"):
             run.verify_runtime_tools(manifest)
 
+    def test_resume_backlog_input_is_pinned_only_for_batcher_first(self):
+        expected = {"E2-B-first": 152_000, "E2-E-first": None}
+        for case, delay in expected.items():
+            root = self.root / case
+            root.mkdir()
+            archive = force.Archive(root)
+            scenario_ref, scenario, profile = bundle.copy_inputs(archive, run.HERE, run.HERE / f"cases/{case}.json")
+            entry = bundle.bind_corpus(archive, scenario, run.HERE)
+            manifest = {"case_id": case, "run_id": scenario["run_id"], "scenario": scenario_ref, "attempt_id": case,
+                        "wall_pause": None, "materials": profile["materials"], "limits": profile["limits"],
+                        "binary_sha256": {}}
+            run.bind_sources(archive)
+            wire = run.write_native_invocation(SimpleNamespace(candidate="b" * 40, omit_projection=False),
+                                               archive, manifest, {})
+            invocation = run.load_json(bundle.checked_ref(root, wire))
+            self.assertEqual(invocation["scenario"], scenario_ref)
+            self.assertEqual(invocation.get("resume_backlog_delay_us"), delay)
+            self.assertEqual(manifest.get("resume_backlog_delay_us"), delay)
+            self.assertEqual(run.B_FIRST_BACKLOG_ADAPTER in entry["required_adapters"], delay is not None)
+            self.assertNotIn("boundary_plan_ref", invocation)
+            if delay is not None:
+                plan = run.bound_port_plan(archive)
+                plan["resume_backlog_delay_us"][case] = 150_000
+                with self.assertRaisesRegex(run.InputError, "frozen 152000"):
+                    run.bind_resume_backlog_delay(archive, manifest, plan)
+
 
     def test_positioned_followup_cases_preserve_original_inputs(self):
         matrix = run.load_json(run.HERE / "boundary-matrix-serial.json")

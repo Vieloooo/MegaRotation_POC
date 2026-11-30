@@ -1,6 +1,9 @@
 {
   "version": 1,
   "status": "RS06_TYPED_ROUTING_V1",
+  "resume_backlog_delay_us": {
+    "E2-B-first": 152000
+  },
   "old_batch_drain": {
     "B1": {"reopen_batch_id": 2, "service": "batcher"},
     "B1-certifier-b32": {"reopen_batch_id": 2, "service": "certifier"},

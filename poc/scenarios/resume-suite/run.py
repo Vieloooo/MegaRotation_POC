@@ -21,7 +21,7 @@ from bundle import (
 from capture import AUTHORITY, native_resume
 from force_tools import runner as force
 from inputs import InputError, HERE, load_json
-from prepare_inputs import OLD_BATCH_DRAIN_ADAPTER, POSITIONED_END_TO_END, STATE_MACHINE_CASES
+from prepare_inputs import B_FIRST_BACKLOG_ADAPTER, OLD_BATCH_DRAIN_ADAPTER, POSITIONED_END_TO_END, STATE_MACHINE_CASES
 from schedule import SCHEDULE
 
 LOCK = Path("/tmp/megaroation-poc-heavy.lock")
@@ -248,6 +248,29 @@ def bound_port_plan(archive):
     return load_json(checked_ref(archive.root, source) if source else plan_file)
 
 
+def bind_resume_backlog_delay(archive, manifest, plan):
+    case_id = manifest["case_id"]
+    delays = plan.get("resume_backlog_delay_us", {})
+    if not isinstance(delays, dict) or set(delays) - {"E2-B-first"}:
+        raise InputError("resume backlog delay is scoped to E2-B-first")
+    if case_id != "E2-B-first":
+        return None
+    delay = delays.get(case_id)
+    if type(delay) is not int or delay != 152_000:
+        raise InputError("E2-B-first requires the frozen 152000 us resume backlog delay")
+    scenario = load_json(checked_ref(archive.root, manifest["scenario"]))
+    profile = load_json(checked_ref(archive.root, scenario["profile"]))
+    ordering_edges = [(batch["trigger"], op["mode"]) for batch in scenario["fault_batches"]
+                      for op in batch["operations"] if op["op"] == "espresso"]
+    if (scenario["case_id"] != case_id or scenario["run_id"] != manifest["run_id"]
+            or profile["sequence_window_blocks"] != 28 or manifest.get("verification_scope", "case") != "case"
+            or ordering_edges != [({"kind": "tick", "tick_us": 11_250_000}, "stop_finalized"),
+                                  ({"kind": "tick", "tick_us": 63_600_000}, "running")]):
+        raise InputError("E2-B-first resume backlog delay does not match the original N28 restoration")
+    manifest["resume_backlog_delay_us"] = delay
+    return delay
+
+
 def bind_boundary_plan(archive, manifest, plan):
     case_id = manifest["case_id"]
     rule = plan["routing"].get(case_id)
@@ -292,6 +315,9 @@ def write_native_invocation(args, archive, manifest, tools):
     ref = bind_boundary_plan(archive, manifest, plan)
     if ref is not None:
         invocation["boundary_plan_ref"] = ref
+    delay = bind_resume_backlog_delay(archive, manifest, plan)
+    if delay is not None:
+        invocation["resume_backlog_delay_us"] = delay
     directed = manifest.get("directed_resume")
     if directed is not None:
         invocation["directed_resume"] = directed
@@ -481,6 +507,8 @@ def check_native(args, archive, manifest, binary):
                 "scenario_sha256": manifest["scenario"]["sha256"], "config_ref": manifest["config_ref"],
                 "public_config": manifest["materials"]["public_config"], "genesis": archive.files["genesis"],
                 "public_config_projection": None if args.omit_projection else archive.files.get("public_config_projection")}
+    if "resume_backlog_delay_us" in manifest:
+        expected["resume_backlog_delay_us"] = manifest["resume_backlog_delay_us"]
     if any(value.get(key) != field for key, field in expected.items()):
         raise InputError("native material receipt disagrees with invocation")
 
@@ -666,8 +694,11 @@ def capture(args):
                     directed = companion
             bind_directed_input(directed, archive, manifest)
         bind_sources(archive)
-        if args.command == "prepare" and OLD_BATCH_DRAIN_ADAPTER in manifest["requested_adapters"]:
-            bind_boundary_plan(archive, manifest, bound_port_plan(archive))
+        if args.command == "prepare":
+            if OLD_BATCH_DRAIN_ADAPTER in manifest["requested_adapters"]:
+                bind_boundary_plan(archive, manifest, bound_port_plan(archive))
+            if B_FIRST_BACKLOG_ADAPTER in manifest["requested_adapters"]:
+                bind_resume_backlog_delay(archive, manifest, bound_port_plan(archive))
         archive.verify()
         if args.command in ("preflight", "native-preflight", "develop", "execute"):
             binary = bind_binary(args, archive, manifest)
