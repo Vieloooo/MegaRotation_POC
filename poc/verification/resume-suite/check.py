@@ -183,6 +183,8 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
             case.check(None, "suite/capture-original", "schedule", "raw required capture inputs",
                        "usable original terminal capture", str(error), manifest_blob.loc())
         public = public_inputs(events, results)
+        seal_tick = manifest.get("last_tick_us") if reached or manifest["termination"] == "complete" else None
+        close_signing = scenario["case_id"] in {"E1", "E1-freeze-theta"}
         stages = (
             ("schedule", lambda: archived_component(archive, manifest, results)
              if manifest.get("execution") == "ARCHIVED_EXISTING" else None),
@@ -194,8 +196,7 @@ def check(bundle, scope, argv, helper=None, expected_manifest_sha=None):
             ("g", lambda: compare_g_anchors(events, results, archive)),
             ("g", lambda: verify_g(events, results, public, archive, profile, materials, manifest)),
             ("governance", lambda: verify_releases(events, results, archive, public, profile, materials,
-                                                   manifest.get("last_tick_us") if reached or manifest["termination"] == "complete"
-                                                   else None)
+                                                   seal_tick, close_signing=close_signing)
              if not directed else None),
         )
         for stream, run in stages:

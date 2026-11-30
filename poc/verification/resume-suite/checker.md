@@ -63,3 +63,9 @@ python -B "$verify/check.py" --bundle "$data/rs06/capture-E2-002" \
 八个 RS02 臂 `e1,e1-frozen,e2-stopped,e2-frozen,e3a,e3b,p1,p1-signer-path-h69` 的上游组件检查通过。原生 N4 探针复算 b9 → h20、28 个 G 实体块及 10,861 对原生 Grant/Ack，恢复后覆盖 R2 h21–30 和 R0 h31。其范围是预设控制的 N4 原生运行。RS06 早期 E2 封包的三个原始索引/水位检查通过，整包在 v1 具名交付流处缺项，标记 INCONCLUSIVE/truncated。E2 与 N64 的 preflight 为 NOT_RUN。
 
 生产运行的完整签署资格、恢复窗口、正式暂停配对和长跑仍需以新集成包验收。对照运行应保存两套原始证据。旧组件包只提供属于自身阶段的覆盖。
+
+## 现行短案范围
+
+采用协调者提交 `f3c24466d3acac4604cad4be0f773b2106717d17` 的 catalog 和有效签卡。`E2-one-signer` 和 `E2-one-offline` 仅用于有固定旧基线的封包重放，排除出现行逐包验收、覆盖分母与 N64 短案集合。短案剩余 37 个，独立队列 19 个，B1 依赖暂停 18 个。
+
+独立工具读取变更前后两份队列、原始与有效签卡及正式 N64 preflight 来源，输出当前名单和原始 SHA，并以封存 manifest 和 checker SHA 绑定逐包进展。N64 仍要求其 25 个短案、同版 E2 暂停配对和正式准入。E1 的零签署检查、T04 与 X04 的实际组件证据、两名不同成员对同一 EIP-712 摘要的真实签署及发送前复查保持适用。 [范围和逐包检查](tools/reconcile_short_scope.py) · [定向边界统计](boundary-results.md)

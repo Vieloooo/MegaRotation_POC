@@ -23,7 +23,7 @@ from prefixes import projection
 from regular_stop import capture_pc, chain_coordinates, terminal_slot, verify_stop
 from replay import WIRE, g_cut_projection, pelg
 from rules import GState, Results, motion, recovery_reason, target_height
-from suite import Case, FREEZE_US, cross_progress, directed_t11, frozen_g
+from suite import Case, FREEZE_US, cross_progress, directed_t11, fourth_enter_coverage, frozen_g
 from suite import long_coverage, long_schedule, recovered_enter_coverage, recovery_stop_case, terminal, wall_pair, window
 
 SAMPLES = REPO / "poc/docs/resume-suite/rs01/interface-samples"
@@ -198,6 +198,49 @@ class CheckerTest(unittest.TestCase):
         facts.d_history["d_b"].clear()
         with self.assertRaisesRegex(FileNotFoundError,"d_b independently executed"):
             chain_coordinates(events,facts,resume,case)
+
+    def test_delayed_fourth_checks_ordinary_on_actual_first_physical(self):
+        for padding in (False,True):
+            with self.subTest(padding=padding):
+                _,_,resume,facts = self.regular_inputs()
+                for reader in ("gfr_a","gfr_b"):
+                    for h in range(69,80):
+                        facts.g_verified[reader,h].update(tick_us=(10+h)*1_000_000+1_000,
+                            physical=h!=69 or not padding,kept=[] if h==69 else ["ordinary"])
+                for reader in ("d_a","d_b"):
+                    facts.d_frontiers[reader] = SimpleNamespace(by_height={h:{**facts.g_verified["gfr_a",h],
+                        "cause":("batch",(41,0,0))} for h in range(69,80)})
+                window(Case(facts,{"case_id":"E2-fourth-enter"}),69,79,resume)
+                self.assertFalse(facts.gaps)
+                if padding:
+                    self.assertFalse(facts.differences)
+                    self.assertIn("case/first-ordinary",facts.passed)
+                else:
+                    self.assertEqual([row["check_id"] for row in facts.differences],["case/first-ordinary"])
+
+    def test_delayed_fourth_binds_first_final_to_actual_four_member_history(self):
+        archive,events,resume,facts = self.regular_inputs()
+        facts.g_verified["gfr_a",69]["physical"] = False
+        first = facts.g_verified["gfr_a",70]
+        first.update(region=2,position=(80_936_500,"espresso",(241,)))
+        facts.releases["tx"] = {"tick_us":63_530_000}
+        resume.tx_hash = "tx"
+        for pid,tick in enumerate((74_002_500,74_005_500,74_008_500,79_400_500),10):
+            facts.native_enter[first["cid"]][pid] = {"seq":300+pid,"tick_us":tick,"epoch":1,
+                                                      "genesis_digest":"genesis","native_config_hash":"config"}
+        facts.native_finals[first["cid"],first["physical_hash"]] = {
+            "seq":500,"tick_us":80_931_500,"source":{"artifact":"h70","record":"whole file"},
+            "signers":[{"pid":pid,"sign_seq":400+pid} for pid in range(10,14)],
+        }
+        case = Case(facts,{})
+        scenario = {"profile":self.put("late-profile.json",{"expire_us":12_000_000})}
+        with patch("late_fourth.proposal_slot",return_value={"cid":first["cid"],"local_time_us":80_909_000}):
+            fourth_enter_coverage(case,resume,{3:63_541_000,4:79_400_000},archive,events,scenario)
+            self.assertFalse(facts.differences or facts.gaps)
+            self.assertEqual(facts.recovery_enter["first_slot_padding_heights"],[69])
+            facts.native_finals[first["cid"],"earlier"] = {"seq":312}
+            fourth_enter_coverage(case,resume,{3:63_541_000,4:79_400_000},archive,events,scenario)
+            self.assertEqual([d["check_id"] for d in facts.differences],["case/fourth-enter-quorum"])
 
     def test_regular_stop_does_not_trust_reported_last_tick_or_hub_flag(self):
         archive, events, resume, facts = self.regular_inputs()
@@ -528,6 +571,39 @@ class CheckerTest(unittest.TestCase):
                 self.e1_signature_capture(signers, 0)
                 coverage = {row["check_id"]: row["status"] for row in self.report("case")["coverage"]}
                 self.assertEqual(coverage["case/zero-signatures"], expected)
+
+    def e1_named_signature_capture(self, *, drop_member=False, due_at_end=False, wait_at_end=False):
+        self.e1_signature_capture(3, 0)
+        end = self.rows[-1]
+        durable = decode((self.root / end["raw_ref"]["path"]).read_bytes())
+        state = durable["state"]
+        state["last_tick"] = 15_000_000
+        state["requests"].update(last_request_id=0, last_control_seq=0)
+        state["sign_at"] = [None, None, end["delivery"]["delivered_tick_us"] if due_at_end else None]
+        for member, row in enumerate(self.rows[1:-1]):
+            reader = f"signer{member}"
+            delivery = {**row["delivery"], "event_id": 20_000 + member, "producer_seq": 20_000 + member}
+            raw = self.put(f"live-{reader}.json", {"kind":"live_signer_observation", "reader":reader,
+                           "trace_seq":100+member, "delivery":delivery, "input_receipts":[]})
+            observation = state["signers"][member]["observation"]
+            terminal_outcome = "WAIT" if wait_at_end and member == 2 else "COMMITTED"
+            observation["delivered_event"].update(source="live-signer", kind="SignerObservation", outcome=terminal_outcome,
+                                                 raw_ref=raw, seq=100+member, event_id=20_000+member,
+                                                 source_seq=20_000+member, produced_us=15_000_000)
+            evidence = self.put(f"decision-{reader}.json", {"kind":"signer_decision",
+                                "decision":{"observation":observation}})
+            row.update(producer="committee", recipient="hub", kind="governance_evidence", raw_ref=evidence)
+        (self.root / "rs04-governance").mkdir(exist_ok=True)
+        end["raw_ref"] = self.put("rs04-governance/checkpoint.json", durable)
+        if drop_member:
+            del self.rows[-2]
+
+    def test_e1_live_signer_decisions_close_the_durable_frontier(self):
+        for gaps in ({}, {"drop_member":True}, {"due_at_end":True}, {"wait_at_end":True}):
+            with self.subTest(**gaps):
+                self.e1_named_signature_capture(**gaps)
+                coverage = {row["check_id"]:row["status"] for row in self.report("case")["coverage"]}
+                self.assertEqual(coverage["case/zero-signatures"], "INCONCLUSIVE" if gaps else "PASS")
 
     def frozen_sample(self, mutation=None):
         def pc(key, q):

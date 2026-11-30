@@ -11,7 +11,7 @@ from live_evidence import original_observation
 from native_probe import load_old_oracles
 from prefixes import hex_value, projection
 from replay import WIRE, NATIVE
-from rules import motion, recovery_reason, target_height
+from rules import DRIVER_READER, motion, recovery_reason, target_height
 
 
 def hex_bytes(value):
@@ -186,7 +186,7 @@ def note_signature(results, event, request, proof, source, member=None, tick=Non
                                           "tick_us": tick, "original": source}
 
 
-def signing_history(checkpoint, history, event, observations, results):
+def signing_history(archive, checkpoint, history, event, observations, live_observations, results, sealed_end):
     """A closed shared checkpoint must retain all proofs, including abandoned requests."""
     complete = True
     for item in history.values():
@@ -198,19 +198,28 @@ def signing_history(checkpoint, history, event, observations, results):
             if hex_value(proof["digest"]) != hex_value(item["digest"]):
                 raise ValueError("persisted signature digest differs from its request")
             note_signature(results, event, item["payload"], proof, event.raw.loc(), member=member)
-    if not complete or event.row["kind"] != "governance_frontier":
+    if not complete or event.row["kind"] != "governance_frontier" or sealed_end != event.tick:
         return
-    signers = checkpoint["state"].get("signers")
+    state = checkpoint["state"]
+    signers = state.get("signers")
     if not isinstance(signers, list) or len(signers) != 3:
         return
-    for signer, state in enumerate(signers):
-        observation = state.get("observation")
+    has_live = False
+    for signer, entry in enumerate(signers):
+        observation = entry.get("observation")
         if observation is None or observation.get("signer_id") != signer:
             return
         reference = observation.get("delivered_event")
         if not isinstance(reference, dict):
             return
         reader = f"signer{signer}"
+        if reference.get("source") == "live-signer":
+            has_live = True
+            actual = live_observations.get(reader)
+            if (actual is None or observation != actual[0] or actual[1].row["seq"] >= event.row["seq"]
+                    or reference["outcome"] != "COMMITTED" or reference["delivered_us"] > state["last_tick"]):
+                return
+            continue
         original = observations.get(reader)
         if (original is None or original.row["seq"] >= event.row["seq"]
                 or reference.get("run_id") != event.row["run_id"]
@@ -218,6 +227,18 @@ def signing_history(checkpoint, history, event, observations, results):
                 or reference.get("raw_ref") != original.row["raw_ref"]
                 or reference.get("event_id") != original.row["delivery"]["event_id"]
                 or reference.get("delivered_us") != original.tick or reference.get("delivered_us") > event.tick):
+            return
+    if has_live:
+        persisted = archive.read("rs04-governance/checkpoint.json")
+        if persisted.raw != event.raw.raw:
+            raise ValueError("sealed governance frontier differs from original durable checkpoint")
+        due = state.get("sign_at")
+        slot = state["requests"]
+        if (not isinstance(due, list) or len(due) != 3
+                or any(tick is not None and (not uint(tick) or tick <= event.tick) for tick in due)
+                or (not results.control_signatures and state.get("sign_refs") != [None, None, None])
+                or slot.get("last_request_id") != max((item["payload"]["request_id"] for item in history.values()), default=0)
+                or slot.get("last_control_seq") != max((item["payload"]["control_seq"] for item in history.values()), default=0)):
             return
     results.signing_frontier = event.tick
 
@@ -421,14 +442,15 @@ def reconcile_submission(archive, event, observed, original, command, reply, pre
     return current
 
 
-def verify_releases(events, results, archive, publications, profile, materials, sealed_end=None):
+def verify_releases(events, results, archive, publications, profile, materials, sealed_end=None, *, close_signing=False):
     delivered = defaultdict(dict)
-    observations = {}
+    observations, live_observations = {}, {}
     owners = {}
     submissions = {}
     keys = None
     prior_slot = None
     observation_refs = set()
+    live_delivery = {}
     for event in events:
         if event.row["outcome"] != "COMMITTED" or event.raw is None:
             continue
@@ -458,10 +480,28 @@ def verify_releases(events, results, archive, publications, profile, materials, 
                     original = observation["delivered_event"]
                     identity = original["raw_ref"]["sha256"]
                     if original.get("source") == "live-signer" and identity not in observation_refs:
-                        (reader, _), material = original_observation(archive, observation, event)
+                        (reader, wrapper), material = original_observation(archive, observation, event)
                         for _, receipt in material:
                             delivered[reader].setdefault(receipt.raw.sha256, receipt)
                         observation_refs.add(identity)
+                        if close_signing:
+                            live_delivery[identity] = reader, wrapper["trace_seq"], wrapper["delivery"]
+                    if close_signing and record.get("kind") == "signer_decision" and original.get("source") == "live-signer":
+                        reader, trace_seq, delivery = live_delivery[identity]
+                        seq = original["seq"]
+                        if (not uint(seq) or seq != trace_seq
+                                or reader != f"signer{observation['signer_id']}"
+                                or original["kind"] != "SignerObservation" or original["outcome"] not in {"COMMITTED", "WAIT"}
+                                or original["run_id"] != event.row["run_id"] or original["recipient"] != DRIVER_READER[reader]
+                                or (original["event_id"], original["source_seq"], original["produced_us"], original["delivered_us"])
+                                != (delivery["event_id"], delivery["producer_seq"], delivery["produced_tick_us"],
+                                    delivery["delivered_tick_us"]) or original["delivered_us"] > event.tick):
+                            raise ValueError("nested signer observation delivery differs from original bytes")
+                        previous = live_observations.get(reader)
+                        if previous is None or seq > previous[0]["delivered_event"]["seq"]:
+                            live_observations[reader] = observation, event
+                        elif seq == previous[0]["delivered_event"]["seq"] and observation != previous[0]:
+                            raise ValueError("same signer observation sequence has different contents")
                 if record.get("kind") == "signature":
                     birth = record["delivery"]["delivered_tick_us"]
                     if not uint(birth) or birth != event.row["delivery"]["produced_tick_us"]:
@@ -478,7 +518,8 @@ def verify_releases(events, results, archive, publications, profile, materials, 
                     raise ValueError("checkpoint commit is after its observed delivery")
                 prior_slot, persisted_releases = request_slot(original, event.row["run_id"], profile["config_ref"],
                                                               tick, prior_slot)
-                signing_history(original, prior_slot, event, observations, results)
+                signing_history(archive, original, prior_slot, event, observations, live_observations, results,
+                                sealed_end if close_signing else None)
                 results.ok(event, "governance/shared-slot", "governance")
                 if kind == "governance_frontier":
                     if set(persisted_releases) != set(owners):
