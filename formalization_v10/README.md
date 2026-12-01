@@ -15,6 +15,8 @@
    - [05 Batcher](05_batcher_zh_v0_1.md)、[06 Certifier](06_certifier_zh_v0_1.md)、[07 Batch Inbox](07_batch_inbox_zh_v0_1.md)、[08 DA](08_da_zh_v0_1.md) — 不读时钟，内容同 v9
 3. [09 最终性规则](09_finality_rules_zh_v0_1.md)：SessionEnd 的说明；公告、发布余量与原生窗口三项预算；Espresso 假设不成立时的说明。
 4. [10 端到端流程](10_pipelines_zh_v0_1.md)：参数表加入 $\delta_G$、$\delta_{\rm L1}$ 与时钟的部署前提；§2.3 的约束与余量；交接与窗口末高度条件。各流程的高度与时刻同 v9。
+5. [11 全局链的安全性与活性](11_global_chain_safety_liveness_zh_v0_1.md) 说明公共重放何时得到相同的全局链，以及各类交接在什么条件下能恢复生产。
+6. [12 排序器轮换的容错与恢复](12_fault_tolerance_zh_v0_1.md) 按故障情形说明治理委员会、副本和两条链如何处理 Force 与 RESUME，并给出单机十五节点实验的实测时间线。
 
 数值复算：v9 的 [checks/calibrate_261027.py](../formalization_v9/checks/calibrate_261027.py) 检查流程中的时间与高度；本版的 [checks/clock_margins.py](checks/clock_margins.py) 检查 10 §2.3 中计入时钟偏差的余量。
 
