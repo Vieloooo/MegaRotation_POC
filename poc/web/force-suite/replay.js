@@ -72,8 +72,11 @@ function showRow(row) {
     "Trace artifact": row.file.artifact,
     "Trace locator": row.file.locator,
     "Trace artifact SHA-256": row.file.sha256,
+    ...(row.file.bytes!=null ? {"Trace artifact bytes": row.file.bytes} : {}),
+    ...(row.originalSeq!=null ? {"Original source seq": row.originalSeq} : {}),
     ...(row.lineSha256 ? {"Trace line SHA-256 (including LF)": row.lineSha256} : {}),
-    ...(row.rawRef ? {"Raw frame": row.rawRef.path,"Referenced SHA-256": row.rawRef.sha256} : {}),
+    ...(row.rawRef ? {"Raw frame": row.rawRef.path,"Referenced SHA-256": row.rawRef.sha256,
+      ...(row.rawRef.bytes!=null ? {"Referenced bytes":row.rawRef.bytes} : {})} : {}),
     ...(!actual ? {"Frame codec": "Unknown in pinned FS04"} : {}),
   }, node("dl", null, selected));
   if (Object.keys(row.fixtureIds).length) {
@@ -87,6 +90,10 @@ function showRow(row) {
     });
   }
   node("pre", row.raw, selected);
+  if(model.resume && !model.suite.localInput){
+    originalLink(row.file.artifact,selected);
+    for(const ref of row.externalRefs??[])referenceButton(ref,selected);
+  }
   if (!row.rawRef) return;
   originalLink(row.rawRef.path, selected);
   const details = node("details", null, selected);
@@ -112,12 +119,13 @@ function inspect(ref) {
     definitionList({
       "SHA-256": ref.sha256,
       "Locator": ref.locator || "Whole file",
-      "Artifact bytes": artifact ? artifact.size : "Unknown",
+      "Artifact bytes": ref.bytes ?? artifact?.size ?? "Unknown",
       ...(ref.trace_seq ? {"Original trace sequence": ref.trace_seq} : {}),
       ...(ref.traceAssociation ? {"Trace association": ref.traceAssociation} : {}),
     }, node("dl", null, selected));
     if (ref.locator && !location) {
       node("p", "No preview for this exact locator.", selected);
+      if(model.resume)originalLink(ref.artifact,selected);
     } else {
       preview(location || artifact, selected);
       originalLink(ref.artifact, selected);
@@ -349,7 +357,7 @@ function showReport() {
   text("difference", model.firstDifferenceValue);
   text("summary", model.summary);
   if (actual) {
-    text("report-label", "Exact companion report text");
+    text("report-label", model.resume ? "封存报告" : "Exact companion report text");
     text("gaps-label", "Missing facts");
     byId("coverage-panel").hidden = true;
     const reportPanel = byId("report-panel");
@@ -388,10 +396,16 @@ function showProvenance() {
   verdict(byId("verdict"), model.verdict);
   let statuses;
   if (actual) {
-    text("result-label", model.suite?.localInput ? "本地 trace" : model.suite ? "FS04 正式 gate" : "FS04 scoped verdict");
-    byId("axes").setAttribute("aria-label", "FS04 companion statuses");
-    statuses = {"Whole F1 suite": actual.suiteVerdict, "Evidence integrity": actual.evidenceIntegrity};
-    if (model.suite) statuses = {"Whole F1 suite": actual.suiteVerdict, "Companion report": model.suite.reportVerdict, "Local case": model.suite.local, "Evidence integrity": actual.evidenceIntegrity};
+    if(model.resume){
+      text("result-label",model.suite.localInput?"本地 trace":"封存独立报告");
+      byId("axes").setAttribute("aria-label","RESUME 归档来源");
+      statuses={"封存独立报告":model.suite.reportVerdict,"证据完整性":actual.evidenceIntegrity};
+    }else{
+      text("result-label", model.suite?.localInput ? "本地 trace" : model.suite ? "FS04 正式 gate" : "FS04 scoped verdict");
+      byId("axes").setAttribute("aria-label", "FS04 companion statuses");
+      statuses = {"Whole F1 suite": actual.suiteVerdict, "Evidence integrity": actual.evidenceIntegrity};
+      if (model.suite) statuses = {"Whole F1 suite": actual.suiteVerdict, "Companion report": model.suite.reportVerdict, "Local case": model.suite.local, "Evidence integrity": actual.evidenceIntegrity};
+    }
     text("attribution", actual.codeAttribution);
     byId("attribution-panel").hidden = false;
     byId("scope-panel").hidden = true;
@@ -410,7 +424,7 @@ function showProvenance() {
     node("span", label, card);
     verdict(node("strong", null, card), value);
   });
-  if (model.suite?.localInput) byId("attribution-panel").hidden=true;
+  if (model.suite?.localInput || model.resume) byId("attribution-panel").hidden=true;
   definitionList({
     ...model.binding,
     "Archive provenance": model.provenance,

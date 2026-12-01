@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RESUME 封存回放总览</title>
+<link rel="stylesheet" href="overview.css">
+<script src="data.js" defer></script>
+<script src="overview.js" defer></script>
+</head>
+<body>
+<main>
+<header><a href="../index.html">实验回放</a><span id="rev"></span></header>
+<h1>RESUME 封存回放</h1>
+<nav id="cases" aria-label="选择封存运行"></nav>
+<section class="heading" aria-labelledby="name">
+  <div><h2 id="name"></h2><p id="summary"></p><p id="pair" hidden></p></div>
+  <div class="actions"><strong id="status"></strong><a id="detail" href="../resume-replay.html">打开详细回放</a></div>
+</section>
+<section class="panel" aria-labelledby="height-heading">
+  <div class="top">
+    <h3 id="height-heading">读者链高度</h3>
+    <div id="legend" aria-label="读者图例"></div>
+  </div>
+  <canvas id="chart" aria-label="四个读者随虚拟时间记录的链高度。彩色竖线对应下方封存阶段。"></canvas>
+  <div class="scrub">
+    <label for="time">虚拟时间</label><input type="range" id="time" min="0" step="1">
+    <label for="clock">虚拟秒</label><input id="clock" type="number" min="0" step="0.000001" aria-label="输入虚拟秒">
+  </div>
+  <section id="phase-markers" aria-labelledby="phase-heading">
+    <h4 id="phase-heading">封存整场阶段时间</h4>
+    <p class="note">实线标记实际记录的虚拟时刻。绿色虚线标记公共激活键，各读者何时应用见下方记录。</p>
+    <p id="phase-empty" hidden>本次封存没有记录这些 RESUME 阶段。</p>
+    <div id="phase-grid"></div>
+  </section>
+  <div id="values" aria-live="polite"></div>
+  <p id="endpoint"></p>
+  <p id="zero-control" hidden></p>
+  <p class="note">滑块展示截至所选虚拟刻度结束的记录。同一刻度内的先后可在详细回放查看。曲线只展示已记录的高度。</p>
+</section>
+<section class="panel" aria-labelledby="events-heading">
+  <div class="top"><h3 id="events-heading">恢复事件</h3>
+    <label for="filter">事件筛选</label>
+    <select id="filter">
+      <option value="all">全部</option><option value="fault">故障与暂停</option><option value="route">路由回执</option>
+      <option value="governance">治理与签署</option><option value="control">L1 控制</option><option value="cut">切面与激活</option>
+      <option value="state">会话与区块</option><option value="delivery">L1 批次</option><option value="endpoint">恢复终点</option>
+    </select>
+  </div>
+  <table><thead><tr><th scope="col">虚拟秒</th><th scope="col">事件</th><th scope="col">原始位置</th></tr></thead><tbody id="rows"></tbody></table>
+</section>
+<footer class="panel">
+  <details id="sources"><summary>封存报告、来源与限制</summary><div id="source-contents"></div></details>
+  <a id="source-index" href="../resume-replay-provenance.json">完整来源清单</a>
+</footer>
+</main>
+</body>
+</html>

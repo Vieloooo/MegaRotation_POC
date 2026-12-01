@@ -1,0 +1,11 @@
+#resume-panel h3 { margin-top: 1.3rem; }
+#resume-panel .state-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); }
+#resume-panel .state-card { min-width: 0; overflow-wrap: anywhere; }
+#resume-panel .state-card button { margin-block: .35rem; margin-right: .35rem; }
+#resume-panel .state-card details { margin-top: .35rem; }
+#resume-panel .resume-note { color: var(--muted, #adbbcb); }
+#resume-panel #resume-height { width: 12em; }
+#resume-comparison td, #resume-streams td, #resume-pair td { overflow-wrap: anywhere; white-space: normal; }
+#resume-comparison th { white-space: nowrap; }
+#resume-streams, #resume-pair { margin-top: .85rem; }
+#resume-pair a, #resume-streams > a { display: inline-block; margin: .6em .85em .15em 0; }

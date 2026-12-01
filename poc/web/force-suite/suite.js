@@ -79,10 +79,14 @@ function mountSuiteControls(model, inspect, goTo) {
   const extras=suiteNode("details",null,live);suiteNode("summary","当前游标的状态字段与来源",extras);
   const rawState=suiteNode("pre","",extras);
   const fieldNames=[...new Set([...Object.keys(s.initialState??{}),...byField.keys()])];
+  const updateResume=model.resume && typeof ResumeReplay!=="undefined" ? ResumeReplay.mount(model,inspect,goTo) : null;
+  if(updateResume)live.hidden=true;
   function updateState(row){
+    if(updateResume)updateResume(row);
     if(!row){position.textContent="无匹配事件";cards.replaceChildren();chains.replaceChildren();rawState.textContent="";return;}
     current=atSeq(row.seq);section.style.setProperty("--playhead",pct(row.delivered_us)+"%");
     position.textContent="τ "+seconds(row.delivered_us)+" · seq "+row.seq;
+    if(updateResume)return;
     const state=Object.fromEntries(fieldNames.map(k=>[k,fieldAt(k,current)]));
     const val=k=>state[k]?.value;
     function card(name,value,field){
@@ -136,11 +140,12 @@ function mountSuiteControls(model, inspect, goTo) {
     b.onclick=()=>{stop();inspect(model.rows[m.index].file);};b.dataset.seq=m.seq;suiteNode("span",m.label,item);
   }
   const links=suiteNode("div",null,section);links.className="controls";
-  for(const [label,id] of [["原始事件表","trace-section"],["治理与链证据","observations-heading"],["独立判定","judgments"]]){
+  const evidence=model.resume&&updateResume?"resume-panel":"observations-heading";
+  for(const [label,id] of [["原始事件表","trace-section"],["治理与链证据",evidence],["独立判定","judgments"]]){
     const a=suiteNode("a",label,links);a.href="#"+id;
   }
   const requested=new URLSearchParams(location.search).get("seq");
-  if(!s.localInput && seqIndex.has(requested))queueMicrotask(()=>inspect(model.rows[atSeq(requested)].file));
+  if(!s.localInput && seqIndex.has(requested))queueMicrotask(()=>model.resume?goTo(requested):inspect(model.rows[atSeq(requested)].file));
 }
 
 function pairView(data) {
@@ -182,9 +187,11 @@ function pairView(data) {
 }
 
 const pristine=document.querySelector("main").innerHTML;
+if(location.pathname.endsWith("/resume-replay.html") && byId("replay-home"))byId("replay-home").href="index.html";
 let generation=0;
 function resetView(){
-  window.stopReplay?.();window.stopReplay=null;window.updateSuiteCursor=null;window.stopKeyPlay=null;
+  window.stopKeyPlay?.();window.stopKeyPlay=null;
+  window.stopReplay?.();window.stopReplay=null;window.updateSuiteCursor=null;
   document.querySelector("main").innerHTML=pristine;document.querySelector("main").hidden=false;
 }
 byId("open-trace").addEventListener("change",async ev=>{
@@ -214,9 +221,14 @@ async function openSuite() {
   byId("run").textContent="正在读取 "+activeCase+"…";
   document.querySelectorAll("#suite-nav [aria-current]").forEach(el=>el.removeAttribute("aria-current"));
   navLink.setAttribute("aria-current","page");
-  const encoded=byId("data-"+activeCase).textContent;
+  const blob=byId("data-"+activeCase), encoded=blob.textContent;
   performance.mark("suite-decode-start");
   const raw=Uint8Array.fromBase64 ? Uint8Array.fromBase64(encoded) : decodeBase64(encoded);
+  if(blob.dataset.sha256){
+    const actual=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",raw)),v=>v.toString(16).padStart(2,"0")).join("");
+    if(actual!==blob.dataset.sha256)throw new Error("导出包 SHA-256 不符");
+    if(token!==generation)return;
+  }
   performance.mark("suite-inflate-start");
   // Feed the inflater from small in-memory views. Large browser Blobs may
   // spill to a backing file, delaying offline navigation under memory pressure.
@@ -233,6 +245,11 @@ async function openSuite() {
   performance.mark("suite-inflated");
   if(token!==generation)return;
   if(obj.pair){pairView(obj);return;}
+  if(obj.version==="resume-replay-v1"){
+    const pair=JSON.parse(byId("resume-pair-data").textContent);
+    performance.mark("suite-mount-start");mountReplay(ResumeReplay.build(obj,pair));performance.mark("suite-mounted");
+    return;
+  }
   let offset=0;
   obj.rows=obj.tape.map(([line,lineSha256])=>{
     // Archived controlled JSONL is ASCII in the sealed suite. Offsets include LF.

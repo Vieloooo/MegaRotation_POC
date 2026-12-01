@@ -1,5 +1,7 @@
 # MegaETH Sequencer Rotation PoC v2
 
+**2026-12-01 · RESUME 封存回放、总览与阶段时间标记已上线。** [私有 HTTPS 站点](https://sequencer-rotation-replay-20261130.vielooo.chatgpt.site) · [RESUME 总览](https://sequencer-rotation-replay-20261130.vielooo.chatgpt.site/resume-overview/index.html?case=E2) · [本地入口](poc/web/index.html)
+
 **2026-11-29 · Force 四个短场景和 K2 墙钟暂停对照已通过独立验收。** [中文测试报告](poc/docs/milestones/results/Force四个短场景测试报告.md) · [Force 交互总览](poc/web/force-overview/index.html)
 
 > **2026-11-17 · `main` 已合入 M1–M5 主场景和离线回放。** [架构与实验报告](poc/docs/PoC架构与阶段工作报告.md) · [回放入口](poc/web/index.html) · [打开方式](poc/web/README.md)
@@ -19,6 +21,23 @@
 | M5 排序停滞后自动 RESUME | finalized 暂停和公开时间键冻结两条路径均由治理选出 h30，R2 的 h31 于 41.084 s 进入 G。 | [自动 RESUME](poc/web/m1-gfr-replay/auto-resume.html) |
 
 在浏览器打开 `poc/web/index.html` 即可回放封存轨迹。时间轴上的实心点标记新增或替换区块，M4、M5 还可按高度对照 G、G′、D，并沿 physical parent 查看区域 Final。回放和远程浏览说明见 [Web README](poc/web/README.md)。
+
+## RESUME 短测与回放
+
+RESUME 入口先打开总览，再按场景或原始事件序号进入详细回放。封存目录包含 14 个用例和 E2 墙钟暂停臂，共 15 个运行；六条主线为 E1、E2、E3a、E3b、P1、B1，另有八个优先变体。[运行来源与报告](poc/docs/resume-replay/independent-expectations.md) · [投影和浏览器验收](poc/docs/resume-replay/validation.md)
+
+总览分别展示 G-A、G-B、D-A、D-B 的实际观测高度，支持时间滑块、数值输入和事件筛选。彩色阶段线与时间卡标出 RESUME 广播、L1 收录、Finalized、公共激活键和两读者的实际应用；点击时间可定位游标，点击序号可核对详细记录。公共键与实际应用时刻分开，未到游标的阶段保留为淡色参考，未记录的读者高度不补成 h0。[总览说明](poc/docs/resume-replay/overview-delivery.md) · [阶段标记与时间语义](poc/docs/resume-replay/milestone-markers-delivery.md)
+
+在线站点保持私有，用同一账号登录即可从其他设备访问，无需 SSH。它包含 Force、RESUME、M1–M5 的回放和可下载的完整来源索引；完整原始档案仍留在归档服务器。本地详细 HTML/JSON 通过符号链接指向 `.build/commander-jobs/resume-replay-20261130/`，新 clone 不携带这些大文件，异机离线使用须复制链接目标或从封存材料重新导出。[打开方式](poc/web/README.md) · [导出命令](poc/verification/resume-replay/README.md) · [托管维护](poc/hosting/replay-site/README.md)
+
+```sh
+python3 -B poc/verification/resume-replay/project_overview.py --check
+python3 -B -m unittest discover -s poc/verification/resume-replay -p 'test_*.py'
+node poc/verification/force-suite/replay/test_trace_input.js
+python3 -B poc/hosting/replay-site/build.py --verify
+```
+
+上述依赖本机封存导出或已生成托管目录；Python 使用 3.11+ 标准库。回放的独立来源核对和浏览器检查已通过，协议结论沿用各自封存报告，本次没有重跑仿真或扩大 N64/I1 验收。E2 两臂各自绑定报告；第四人晚到保留 h69 补位和 h70 首实体；b61 仅 h71 进入 b61，h72 随下一批 `[72,73]` 进入 b62，未覆盖两高度同批进入 b61。[证据限制](poc/docs/resume-replay/independent-review.md)
 
 ## 验收范围
 

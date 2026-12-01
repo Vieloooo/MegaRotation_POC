@@ -31,6 +31,8 @@
 
 标准解析器按记录的 GFR Append/SessionAssigned、Hub 状态、探测交付、Inbox 和 D 执行更新面板。其他协议可将已记录的状态转移映射为 `lane/label/state`。例如将某个已归档的 RESUME 切面、职责或 G 高度作为状态值传入。回放器不会仅由事件名称推算 RESUME 成功、重放治理规则或给本地轨迹颁发 FS04 判定。未提供的事实保持未知。对更大的新输入，容量取决于浏览器内存；正式封包的实测规模记录在验收报告。
 
+原始 RESUME `runtime/trace.jsonl` 也支持通用导入。播放器使用相同的已记录事件映射展示公共 HALT、历史切面、激活、Enter、实体与补位。仅选中一个 runtime 文件时，位置日志及独立报告仍需打开归档原件。[RESUME 封存播放器说明](../../verification/resume-replay/README.md)
+
 若已有 trace 依赖 `raw_ref` 指向的封包原件，可以先把这些有摘要的 JSON 原件装入可携文件：
 
 ```sh
