@@ -4,6 +4,7 @@ use super::types::FileRef;
 use batch_services::{
     accepted_view::{ReadError, ResumeRequirement},
     crypto::hex,
+    frame::{fitting_prefix_len, range_record_count},
     source::{BatchSource, FixtureSnapshot, SourceQuery},
 };
 use poc_core::{
@@ -390,27 +391,33 @@ impl CommittedGSource {
         Ok(evidence)
     }
 
-    pub(crate) fn next_range(&self, after: u64) -> Result<Option<(&[u8], u64, u64)>, ReadError> {
+    pub(crate) fn next_range(
+        &self,
+        after: u64,
+        max_records: usize,
+    ) -> Result<Option<(&[u8], u64, u64)>, ReadError> {
         let base = self.genesis.anchor.block.height;
-        let head = base
-            .checked_add(self.entries.len() as u64)
-            .ok_or_else(|| invalid("G head overflow"))?;
-        if after < base {
-            return Err(invalid("cursor before committed genesis"));
-        }
-        if head <= after {
+        let offset = after
+            .checked_sub(base)
+            .ok_or_else(|| invalid("cursor before committed genesis"))?;
+        if offset >= self.entries.len() as u64 {
             return Ok(None);
         }
+        let entries = &self.entries[offset as usize..];
+        let count = fitting_prefix_len(
+            entries
+                .iter()
+                .take(max_records)
+                .map(|entry| entry.block.native_block.kept.len()),
+        )
+        .map_err(invalid)?;
         let first = after
             .checked_add(1)
             .ok_or_else(|| invalid("next batch height overflow"))?;
-        let last = if head > first {
-            first
-                .checked_add(1)
-                .ok_or_else(|| invalid("batch terminal height overflow"))?
-        } else {
-            first
-        };
+        let last = after
+            .checked_add(count as u64)
+            .filter(|last| *last >= first)
+            .ok_or_else(|| invalid("invalid batch terminal height"))?;
         Ok(Some((
             self.latest
                 .as_deref()
@@ -426,7 +433,7 @@ impl CommittedGSource {
             return Err(invalid("noncanonical GFR position"));
         }
         let base = self.genesis.anchor.block.height;
-        if !matches!(query.last.checked_sub(query.first), Some(0 | 1)) || query.first <= base {
+        if range_record_count(query.first, query.last).is_none() || query.first <= base {
             return Err(invalid("invalid source range"));
         }
         let capture = self

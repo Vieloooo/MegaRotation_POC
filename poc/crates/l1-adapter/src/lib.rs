@@ -2,7 +2,7 @@ mod abi;
 mod history;
 pub mod rpc;
 
-pub use abi::{BatchWire, CursorWire, PolicyWire};
+pub use abi::{BatchWire, CursorWire, MAX_BATCH_RECORDS, PolicyWire, batch_range_record_count};
 pub use history::{BlockWire, CursorWrite, EventRecord, EventWire, LogWire};
 
 use history::{bytes_hex, quantity};

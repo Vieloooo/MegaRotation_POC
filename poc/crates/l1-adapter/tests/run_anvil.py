@@ -443,7 +443,7 @@ class Scenario:
             ("source-opaque-mismatch", {"gpos": b"other"}), ("wrong-da-signer", {"da_signer": "governance"}),
             ("wrong-certifier-signer", {"certifier": "governance"}),
         ]:
-            candidate = global_cursor(7, b"new") if label == "range-too-wide" else next
+            candidate = global_cursor(prev[0] + 257, b"new") if label == "range-too-wide" else next
             invalid, _, _ = self.batch_args(prev, candidate, **changes)
             self.tx("batch-" + label, self.inbox, self.batch(10, invalid), ok=False, logs=0)
         origin_future, _, _ = self.batch_args(prev, global_cursor(4, b"future", origin=4))

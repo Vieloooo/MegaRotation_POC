@@ -70,7 +70,7 @@ def audit(args):
             and proof["input_sha256"] == scenario_digest and proof["binary_sha256"] == manifest["binary_sha256"],
             "RS05 case report binds the same original manifest, candidate and inputs", str(args.case_report))
     load_old_oracles()
-    from frame_vectors import decode as decode_batch
+    from catchup_frame import decode as decode_batch
     from independent_codec import keccak256
     from receipt_checker import decode_call, decode_event
 

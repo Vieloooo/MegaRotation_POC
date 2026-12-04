@@ -9,6 +9,20 @@ from common import hex_bytes, need, read
 SUITE = Path(__file__).resolve().parent.parent
 
 
+def _catchup_helper(package, name):
+    path = SUITE.parent / package / f"{name}.py"
+    spec = spec_from_file_location(f"_fs04_delivery_{name}", path)
+    helper = module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+def decode_frame(frame, raw):
+    if raw[4:6] == b"\0\2":
+        return _catchup_helper("batch-services", "catchup_frame").decode(raw)
+    return frame.decode(raw)
+
+
 def _helpers(pins):
     modules, sources = {}, []
     for item in pins["shared_delivery_helpers"]:
@@ -190,7 +204,11 @@ def _batch(archive, indexes, events, headers, record, config, helpers, *, previo
     block, tx_index = proof["block_tx"]
     timestamp = int(headers[block][0]["timestamp"], 16)
     signature_checker = abi.Checker({"config": config})
-    signature_checker.batch_args(args, sender)
+    if last - first > 1:
+        catchup = _catchup_helper("anvil-l1", "catchup_receipts")
+        catchup.verify_batch_args(signature_checker, args, sender)
+    else:
+        signature_checker.batch_args(args, sender)
     logs = receipt["logs"]
     need(kind == "submitBatch" and tx["to"] == config["inbox"] and chain == config["chainId"]
          and len(logs) == 1 and logs[0]["address"] == config["inbox"]
@@ -201,7 +219,7 @@ def _batch(archive, indexes, events, headers, record, config, helpers, *, previo
         need(prev == [0, origin, bytes(32), 0, b""] and nxt == [1, origin, bytes(32), 1, gpos] and first == last == 1,
              "original h1 Inbox cursor/range", loc)
     else:
-        need(prev == previous_cursor and first == prev[0] + 1 and last == nxt[0] and 1 <= last - first + 1 <= 2,
+        need(prev == previous_cursor and first == prev[0] + 1 and last == nxt[0] and 0 <= last - first < 256,
              "original Inbox cursor chain and batch range", loc)
     keys = ("height", "origin", "frames_digest", "source_kind", "source")
     submission = abi.jsonable({"request_id": rid, "prev": dict(zip(keys, prev)), "next": dict(zip(keys, nxt)), "commitment": commitment,

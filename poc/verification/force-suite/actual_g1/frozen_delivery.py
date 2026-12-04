@@ -345,7 +345,7 @@ def _derived_rows(reader, batches, stages, views, events, cfg, genesis, public, 
         need(helpers[0].keccak256(raw_frame) == batch["commitment"] == hex_bytes(da["commitment"], 32)
              and da["attestation"] == submission and da["position"] == pos and visible <= de["tick_us"],
              "own reader DA bytes do not open accepted Inbox commitment", da_blob)
-        records = frame.decode(raw_frame)
+        records = _local_decoder("delivery").decode_frame(frame, raw_frame)
         need([record["height"] for record in records] == list(range(submission["first_height"], submission["last_height"] + 1))
              and records[-1]["origin"] == submission["next"]["origin"]
              and da["frame"] == {"channel_id": list(raw_frame[6:22]), "records": [

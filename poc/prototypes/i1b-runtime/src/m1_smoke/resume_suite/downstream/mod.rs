@@ -27,10 +27,11 @@ use batch_services::{
     accepted_view::{CurrentCursor, ReadError, VerifiedDaObject},
     batcher::JobTerminal,
     crypto::{SigningKey, hex},
+    frame::MAX_BATCH_RECORDS,
     transaction::LegacyTerms,
 };
 use l1_adapter::Config;
-use live::old_batch_drain::OldBatchDrain;
+use live::old_batch_drain::{MAX_OLD_BATCH_RECORDS, OldBatchDrain};
 use live::{BatcherBoundary, BatcherBoundaryPhase, BatcherBoundaryTarget};
 use poc_core::fixture::ValidatedDepFixture;
 use poc_derivation::{Derivation, DerivationConfig, VerifiedInputs};
@@ -885,6 +886,11 @@ impl BatchPort {
             &sources[&self.certifier_g].source,
             terms,
             target,
+            if old_selected {
+                MAX_OLD_BATCH_RECORDS
+            } else {
+                MAX_BATCH_RECORDS
+            },
         ) {
             Ok(BatchPreparation::Boundary(evidence)) => {
                 let hit = self.reach_boundary(at, evidence, store)?;

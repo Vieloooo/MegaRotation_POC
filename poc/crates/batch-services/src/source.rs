@@ -4,7 +4,7 @@ use crate::{
     ServiceConfig,
     accepted_view::{CurrentCursor, ReadError, ResumeRequirement},
     crypto::CursorWire,
-    frame::{BlockRecord, commitment},
+    frame::{BlockRecord, commitment, range_record_count},
     storage::{json_bytes, reject, wait},
 };
 use poc_core::{
@@ -153,10 +153,9 @@ pub(crate) fn replay_range(
     let SourceQuery {
         gpos, first, last, ..
     } = *query;
-    if !(1..=1024).contains(&gpos.len())
-        || !matches!(last.checked_sub(first), Some(0 | 1))
-        || prev.height.checked_add(1) != Some(first)
-    {
+    let count = range_record_count(first, last)
+        .ok_or_else(|| reject("invalid source request range or gpos"))?;
+    if !(1..=1024).contains(&gpos.len()) || prev.height.checked_add(1) != Some(first) {
         return Err(reject("invalid source request range or gpos"));
     }
     let resume_anchor = query
@@ -202,7 +201,6 @@ pub(crate) fn replay_range(
     }
     let dep = ValidatedDepFixture::load(&source.config, source.dep.clone())
         .map_err(|e| reject(&format!("source DEP fixture: {e:?}")))?;
-    let count = (last - first + 1) as usize;
     let through = usize::try_from(last - parent_height)
         .map_err(|_| wait("source lacks requested virtual heights"))?;
     if source.blocks.len() < through {

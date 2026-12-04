@@ -352,11 +352,11 @@ impl AcceptedRecord {
         let first = frame
             .records
             .first()
-            .expect("decode ensures one or two records");
+            .expect("decode ensures at least one record");
         let last = frame
             .records
             .last()
-            .expect("decode ensures one or two records");
+            .expect("decode ensures at least one record");
         if first.block_number != self.submission.first_height
             || last.block_number != self.submission.last_height
             || last.epoch_num != self.submission.next.origin

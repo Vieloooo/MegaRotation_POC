@@ -8,7 +8,7 @@ use batch_services::{
     certifier::Certifier,
     crypto::{BatchWire, SigningKey, hex},
     da::DaStore,
-    frame::{commitment, verify_payload},
+    frame::{MAX_BATCH_RECORDS, commitment, verify_payload},
     source::SourceQuery,
     transaction::{LegacyTerms, PreparedTransaction},
 };
@@ -539,6 +539,7 @@ impl Delivery {
             cert_source,
             terms,
             None,
+            MAX_BATCH_RECORDS,
         )? {
             BatchPreparation::Progress(batch) => Ok(batch),
             BatchPreparation::Boundary(_) => unreachable!("ordinary preparation has no boundary"),
@@ -556,6 +557,7 @@ impl Delivery {
         cert_source: &CommittedGSource,
         terms: LegacyTerms,
         target: Option<BatcherBoundaryTarget>,
+        max_records: usize,
     ) -> Result<BatchPreparation, ReadError> {
         use BatcherBoundaryPhase::*;
         self.check_reader(batch_cursor, &self.batcher_reader)?;
@@ -564,7 +566,7 @@ impl Delivery {
         }
         if self.plan.is_none() {
             let Some((gpos, first, last)) =
-                batch_source.next_range(batch_cursor.cursor().height)?
+                batch_source.next_range(batch_cursor.cursor().height, max_records)?
             else {
                 return Ok(BatchPreparation::Progress(None));
             };

@@ -7,16 +7,20 @@ from archive import digest
 
 def authenticate(bundle, authority_artifact):
     from authority import decode_deployment
+    from catchup_receipts import verify_batch_args
     from verified_inputs import ResumeReceiptChecker
 
+    class CatchupReceiptChecker(ResumeReceiptChecker):
+        batch_args = verify_batch_args
+
     committee = decode_deployment(bundle, authority_artifact)
-    decoder = ResumeReceiptChecker(bundle, committee)
+    decoder = CatchupReceiptChecker(bundle, committee)
     return committee, decoder, decoder.run()
 
 
 def read_events(bundle, authority_artifact, da_index, archive, verified=None):
     """Reuse independent ABI and frame codecs without imposing a whole-block DA shortcut."""
-    from frame_vectors import decode as decode_frame
+    from catchup_frame import decode as decode_frame
     import independent_codec as crypto
     import receipt_checker as l1
     from verified_inputs import Batch, Resume

@@ -4,8 +4,8 @@ use batch_services::{
         recover_signer, validate_submission, verify_batch,
     },
     frame::{
-        BlockRecord, CodecError, MAX_PAYLOAD, commitment, decode_closed, encode_closed,
-        verify_payload,
+        BlockRecord, CodecError, MAX_BATCH_RECORDS, MAX_PAYLOAD, commitment, decode_closed,
+        encode_closed, fitting_prefix_len, range_record_count, verify_payload,
     },
 };
 use poc_types::domain::{Hash32, Transfer};
@@ -97,9 +97,8 @@ fn independent_closed_frame_vectors() {
         })
         .collect::<Vec<_>>();
     let payload = encode_closed(&records).unwrap();
-    assert_eq!(payload.len(), MAX_PAYLOAD);
     assert_eq!(
-        MAX_PAYLOAD as u64,
+        payload.len() as u64,
         integer(&data["boundary"]["payload_length"])
     );
     let expected_d = Hash32::new(fixed(&data["boundary"]["commitment"]));
@@ -107,6 +106,61 @@ fn independent_closed_frame_vectors() {
         verify_payload(expected_d, &payload).unwrap().records,
         records
     );
+}
+
+#[test]
+fn catch_up_frame_keeps_block_boundaries_and_enforces_caps() {
+    let transfer = Transfer {
+        from: 0,
+        to: 1,
+        nonce: 0,
+        amount: 1,
+    }
+    .encode_raw();
+    let mut records = (10..266)
+        .map(|block_number| BlockRecord {
+            block_number,
+            epoch_num: block_number / 2,
+            transactions: (block_number % 3 == 0)
+                .then(|| transfer.clone())
+                .into_iter()
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    let payload = encode_closed(&records).unwrap();
+    assert_eq!(&payload[4..6], &[0, 2]);
+    assert_eq!(decode_closed(&payload).unwrap().records, records);
+    assert_eq!(range_record_count(10, 265), Some(MAX_BATCH_RECORDS));
+    assert_eq!(range_record_count(10, 266), None);
+    assert_eq!(fitting_prefix_len([0; 300]), Ok(MAX_BATCH_RECORDS));
+
+    let mut legacy_version = payload.clone();
+    legacy_version[5] = 1;
+    assert!(decode_closed(&legacy_version).is_err());
+    let mut undersized_v2 = encode_closed(&records[..2]).unwrap();
+    undersized_v2[5] = 2;
+    assert!(decode_closed(&undersized_v2).is_err());
+
+    records[1].block_number += 1;
+    assert!(encode_closed(&records).is_err());
+    let full = BlockRecord {
+        block_number: 1,
+        epoch_num: 0,
+        transactions: vec![transfer; 1024],
+    };
+    let records = (1..=45)
+        .map(|block_number| BlockRecord {
+            block_number,
+            ..full.clone()
+        })
+        .collect::<Vec<_>>();
+    let fitting =
+        fitting_prefix_len(records.iter().map(|record| record.transactions.len())).unwrap();
+    assert_eq!(fitting, 44);
+    let payload = encode_closed(&records[..fitting]).unwrap();
+    assert!(payload.len() <= MAX_PAYLOAD);
+    assert_eq!(decode_closed(&payload).unwrap().records, records[..fitting]);
+    assert_eq!(encode_closed(&records), Err(CodecError::LimitExceeded));
 }
 
 fn cursor(data: &Value) -> CursorWire {

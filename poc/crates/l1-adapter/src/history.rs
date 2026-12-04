@@ -181,7 +181,7 @@ impl Decoder {
                     || batch.next.source != batch.gpos
                     || prev.height.checked_add(1)? != batch.first_height
                     || next.height != batch.last_height
-                    || batch.last_height.checked_sub(batch.first_height)? > 1
+                    || abi::batch_range_record_count(batch.first_height, batch.last_height).is_none()
                     || next.origin > block
                 {
                     return None;

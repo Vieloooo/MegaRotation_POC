@@ -44,6 +44,8 @@ enum OldBatchDrainService {
     Certifier,
 }
 
+pub(crate) const MAX_OLD_BATCH_RECORDS: usize = 2;
+
 pub(crate) struct OldBatchDrain {
     authorization_ref: FileRef,
     binding: FileRef,
@@ -293,7 +295,7 @@ impl OldBatchDrain {
         {
             return Ok(Err("old_batch_drain_prior_work_not_reconciled"));
         }
-        match batcher.source.next_range(cursor.cursor().height)? {
+        match batcher.source.next_range(cursor.cursor().height, MAX_OLD_BATCH_RECORDS)? {
             Some(_) => Ok(Ok(true)),
             _ => Ok(Err("old_batch_drain_authorized_fifo_range_missing")),
         }
@@ -337,7 +339,7 @@ impl OldBatchDrain {
             branch == self.branch
                 && prepared.prev_written_at == self.prev.written_at()
                 && self.prev.cursor().height.checked_add(1) == Some(first)
-                && last.checked_sub(first).is_some_and(|width| width <= 1)
+                && last.checked_sub(first).is_some_and(|width| width < MAX_OLD_BATCH_RECORDS as u64)
                 && witness["job"]["prev"] == json!(self.prev.cursor())
                 && job.id() == prepared.job_id
                 && commitment(&raw) == prepared.tx_hash

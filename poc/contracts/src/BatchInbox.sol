@@ -30,6 +30,7 @@ contract BatchInbox is IBatchInbox {
     }
 
     Cursor private cursor;
+    uint64 private constant MAX_BATCH_RECORDS = 256;
     mapping(address => mapping(bytes32 => Accepted)) private requests;
 
     constructor(
@@ -103,7 +104,7 @@ contract BatchInbox is IBatchInbox {
         if (
             uint256(submission.firstHeight) != uint256(prev.height) + 1
                 || submission.lastHeight != next.height || submission.lastHeight < submission.firstHeight
-                || submission.lastHeight - submission.firstHeight > 1
+                || submission.lastHeight - submission.firstHeight >= MAX_BATCH_RECORDS
         ) revert InvalidRange();
         if (next.origin > block.number) revert InvalidOrigin();
 

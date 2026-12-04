@@ -98,15 +98,23 @@ def _rpc_rows(archive):
     return receipt, blocks, sends
 
 
+MAX_BATCH_RECORDS = 256
+
+
 def frame(raw, commitment, codec, loc=None):
+    need(len(raw) >= 31 and raw[:4] == b"P0B1" and raw[22:24] == b"\0\0", "closed frame header", loc)
+    version = int.from_bytes(raw[4:6], "big")
+    need(version in (1, 2), "closed frame version", loc)
+    max_payload = 47_175 if version == 1 else 1_048_576
+    need(len(raw) <= max_payload, "closed frame payload bound", loc)
     need(codec.keccak256(raw) == commitment, "DA bytes fail accepted commitment opening", loc)
-    need(len(raw) >= 31 and raw[:6] == b"P0B1\0\1" and raw[22:24] == b"\0\0", "closed frame header", loc)
     data_size = int.from_bytes(raw[24:28], "big")
     data = raw[28:-1]
     need(len(data) == data_size and raw[-1] == 1 and codec.keccak256(data)[:16] == raw[6:22],
          "closed frame extent/trailer/channel commitment", loc)
     count = int.from_bytes(data[:2], "big")
-    need(count in (1, 2), "closed frame range length", loc)
+    need(count in (1, 2) if version == 1 else 3 <= count <= MAX_BATCH_RECORDS,
+         "closed frame range length", loc)
     at, rows, spans = 2, [], []
     for _ in range(count):
         start = at
@@ -184,7 +192,7 @@ def _acceptance(stage, row, blob, index_loc, archive, rpc, prior, cfg, codecs):
     caller, req_log, prev_log, next_log, commitment_log = decoded_event[1]
     need((caller, req_log, prev_log, next_log, commitment_log) == (hex_bytes(submitter, 20), request, prev, nxt, commitment),
          "Inbox calldata/log disagreement", locator)
-    need((stage["first"], stage["last"]) == (first, last) and last - first in (0, 1)
+    need((stage["first"], stage["last"]) == (first, last) and 0 <= last - first < MAX_BATCH_RECORDS
          and first == prior[0] + 1 and prev == prior and nxt[0] == last and nxt[2:] == [bytes(32), 1, snapshot],
          "accepted Inbox range or cursor continuity", locator)
     snapshot_gpos = gpos(snapshot, locator)

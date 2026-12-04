@@ -4,6 +4,13 @@ use sha3::{Digest, Keccak256};
 const CURSOR_WORDS: usize = 5;
 const BATCH_WORDS: usize = 8;
 
+pub const MAX_BATCH_RECORDS: usize = 256;
+
+pub fn batch_range_record_count(first: u64, last: u64) -> Option<usize> {
+    let span = last.checked_sub(first)?;
+    (span < MAX_BATCH_RECORDS as u64).then(|| span as usize + 1)
+}
+
 pub fn hash(bytes: &[u8]) -> [u8; 32] {
     Keccak256::digest(bytes).into()
 }

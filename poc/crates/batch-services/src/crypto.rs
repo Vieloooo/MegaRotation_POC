@@ -8,7 +8,7 @@ use secp256k1::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::frame::keccak;
+use crate::frame::{keccak, range_record_count};
 
 pub type Address = [u8; 20];
 pub type Signature = [u8; 65];
@@ -223,10 +223,7 @@ pub fn validate_submission(batch: &BatchWire) -> Result<(), CryptoError> {
     }
     if batch.prev.height.checked_add(1) != Some(batch.first_height)
         || batch.last_height != batch.next.height
-        || !matches!(
-            batch.last_height.checked_sub(batch.first_height),
-            Some(0 | 1)
-        )
+        || range_record_count(batch.first_height, batch.last_height).is_none()
     {
         return Err(CryptoError::InvalidRange);
     }
