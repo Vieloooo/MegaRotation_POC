@@ -1,5 +1,7 @@
 # MegaETH Sequencer Rotation PoC v2
 
+**2026-12-05 · 批次追赶修复完成 20 个 Force 与 RESUME 短测运行臂的新旧对照。** [复测报告与回放入口](poc/docs/milestones/results/Force与RESUME批次积压报告.md)
+
 **2026-12-01 · RESUME 封存回放、总览与阶段时间标记已上线。** [私有 HTTPS 站点](https://sequencer-rotation-replay-20261130.vielooo.chatgpt.site) · [RESUME 总览](https://sequencer-rotation-replay-20261130.vielooo.chatgpt.site/resume-overview/index.html?case=E2) · [本地入口](poc/web/index.html)
 
 **2026-11-29 · Force 四个短场景和 K2 墙钟暂停对照已通过独立验收。** [中文测试报告](poc/docs/milestones/results/Force四个短场景测试报告.md) · [Force 交互总览](poc/web/force-overview/index.html)
