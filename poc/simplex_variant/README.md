@@ -2,7 +2,7 @@
 
 [Measured results](REPORT.md) · [中文实验报告](REPORT_zh.md) · [Protocol](../../formalization_v11/confirmation/06_optimized_simplex_en.md) · [Frozen experiment scope](CONTRACT.md)
 
-[RTT and earlier confirmation](../../formalization_v11/confirmation/07_rtt_en.md) · [中文分析](../../formalization_v11/confirmation/07_rtt_zh.md) · [Analytical checks](verification/rtt_checks.py). The note separates archived measurements from a proposed lookahead window K and smaller client receipts. Both extensions are theoretical.
+[K=2 measurements](LOOKAHEAD_RESULTS.md) · [K=2 中文实验结果](LOOKAHEAD_RESULTS_zh.md) · [RTT analysis](../../formalization_v11/confirmation/07_rtt_en.md) · [中文分析](../../formalization_v11/confirmation/07_rtt_zh.md). The original report and archived suites use K=1. This checkout adds opt-in K=2 to the OS-1 adapter. Smaller client receipts remain theoretical.
 
 This folder is a standalone Rust 1.95.0 crate. It runs a single lease of the proposed header-first protocol and matched full and coded controls. It also runs the released Commonware Simplex engine through the existing Regional BFT benchmark. OS-1 changes the view transition and therefore has its own voter state machine. The pinned submodule is a read-only dependency.
 
@@ -15,7 +15,7 @@ Start in `poc/simplex_variant/` with the pinned `regional_BFT_sim` submodule pre
 ./run.sh build --locked --release --offline
 ./run.sh run --locked --release --offline -- \
   --mode os-coded --topology r2 --bytes 131072 --blocks 16 \
-  --window 2 --pace-us 16000 --exec-us 250 |
+  --lookahead 2 --window 2 --pace-us 10000 --exec-us 250 |
   python3 check_results.py -
 ```
 
@@ -47,11 +47,22 @@ Commands for a withheld body and a size burst follow. Standard output is one JSO
 
 In coded OS-1, A disperses a 5-of-15 codeword. Followers echo their own shard to the designated witness group. LINK signers reconstruct five distinct checked shards, re-encode and check the stream binding. A performs that check on its generated data too. Nine nearby witnesses permit four silent identities. The extra link quorum is a concrete, more bandwidth-intensive way of implementing the structural evidence requirement without a new polynomial proof system. This cost is included. Peers outside the group can finalize without a full body. An AC does not guarantee that a specific reader received the data before a deadline.
 
+## Reproduce the lookahead experiment
+
+After the release build, run the checker regression tests and verify the saved matrix. To collect fresh results, supply a new directory. The runner serializes the 27 cases and stores a manifest, compressed raw traces and a CSV summary. The [analysis](LOOKAHEAD_RESULTS.md) defines the metrics and archival comparison.
+
+```bash
+python3 -B -m unittest test_lookahead
+python3 -B lookahead.py lookahead_results
+python3 -B lookahead.py --run ../../.build/lookahead-fresh
+```
+
 ## Operating knobs
 
 - `--topology r1|r2`, `--leader 0..14`, `--mbps`. R1 is 15 in one area. R2 splits even and odd identities 8+7. One fixed leader per run. The committee uses f=4, q=11, matching Commonware N3f1. The OS-1 paper-style q=10 is not exercised.
 - `--blocks`, `--lease`, `--seed`, `--bytes`, `--burst-bytes`. The middle third can change size. A lease defaults to 500 views and accepts 1000. A retry consumes another view. No second leader takes over after the lease. The byte limit per input is 2,000,000.
 - `--pace-us` controls open-loop input releases, `--grid-us` the time grid, both normally 10000. Actual time is in nanoseconds. All clocks have zero offset, using the specification's slack bands. Saturated diagnostics use 0 pacing and 1000 µs grid. `--exec-us` is serial virtual work per block using a hash-chain state placeholder. `--encode-us` and `--decode-us` inject additional modeled codec work. Real crypto, encoding, disk and execution wall times do not advance the virtual clock.
+- `--lookahead 1|2` controls the maximum count of signed headers beyond the leader's contiguous notarized prefix. K=1 is the default. In OS modes K=2 permits one executed parent whose NC is still pending. Every N vote still needs the local matching parent NC. K=2 has a distinct signing domain. [Contract](LOOKAHEAD.md).
 - `--window 0..8` includes the proposed position. W=0 performs pre-dispersal with a distinct offer and samples the real proposal after AC. W=1 requires available ancestors. `--tail` tapers the hard cap in remaining views. `--byte-limit` bounds the suffix after the first gap. The independent cursor lookahead is 8 views.
 - `--adaptive` enables a local allowance based on profile work, service time, feedback and a byte cap. It can reduce the actual W below the configured upper limit. `auto` uses predicted full-versus-coded serialization and propagation. These are test heuristics. They do not use a successor or external controller. Gaps already in flight survive a decrease. See [config.rs](src/config.rs) and [the window policy](src/protocol.rs).
 - `--ac-delay-us` injects a delay after the AC threshold is first reached. `--silent 0..4` disables the highest numbered members. `--withhold-view` omits the producer's dispersal in one selected view. `--timeout-us` defaults to 500000, `--cutoff-ms` to 120000.
