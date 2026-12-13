@@ -90,6 +90,8 @@ struct Journal {
     signed: BTreeMap<(u64, u8), Hash>,
     largest: u64,
     longest: Vec<Hash>,
+    // An issued header can precede our N vote. Retain its stream across retries.
+    offered: Vec<Hash>,
 }
 impl Journal {
     fn permits(&self, v: u64, tag: u8) -> bool {
@@ -112,14 +114,15 @@ impl Journal {
     // Each fixture block appends one leaf, so a voter already has the leaf
     // hashes of the parent path. Generate the comparison from those hashes.
     fn extend_lock(&mut self, items: &[Hash]) -> bool {
-        let n = self.longest.len().min(items.len());
-        if self.longest[..n] != items[..n] {
-            return false;
+        Self::retain_prefix(&mut self.longest, items)
+    }
+    fn retain_prefix(lock: &mut Vec<Hash>, items: &[Hash]) -> bool {
+        if items.starts_with(lock) {
+            lock.extend_from_slice(&items[lock.len()..]);
+            true
+        } else {
+            lock.starts_with(items)
         }
-        if items.len() > self.longest.len() {
-            self.longest = items.to_vec()
-        }
-        true
     }
 }
 
@@ -536,8 +539,11 @@ impl Node {
         if self.allowed(v) {
             let items = self.path(v);
             if self.log.extend_lock(&items) {
-                if self.me == 0 {
-                    self.trace.lock().unwrap().views.get_mut(&v).unwrap().vote = Some(self.now);
+                {
+                    let mut trace = self.trace.lock().unwrap();
+                    let row = trace.views.get_mut(&v).unwrap();
+                    row.vote[self.me] = Some(self.now);
+                    row.first_receipt[self.me] = Some(self.rounds[&v].received);
                 }
                 self.sign(v, NOTAR)
             }
@@ -627,6 +633,10 @@ impl Node {
             if !self.rounds.contains_key(&v) {
                 continue;
             }
+            if self.rounds[&v].votes(DUMMY).has(Q) {
+                self.trace.lock().unwrap().local_dc.entry(v).or_default()[self.me]
+                    .get_or_insert(self.now);
+            }
             self.qualify(v);
             if self.cursor == v {
                 if self.rounds[&v].qualified {
@@ -682,7 +692,19 @@ impl Node {
             self.resolved
         } else {
             let r = &self.rounds[&self.issued];
-            if !r.notarized || (!self.cfg.mode.optimized() && !r.qualified) {
+            if !self.cfg.mode.optimized() && !r.qualified {
+                return None;
+            }
+            // Only the proposer can overlap the previous NC. A valid round
+            // already passed admit(), including all gap DCs and its parent NC.
+            // Never treat an unsigned placeholder or prestore as a parent.
+            if !r.notarized
+                && !(self.cfg.lookahead == 2
+                    && r.valid
+                    && !r.preparing
+                    && !r.proposal_sig.is_empty()
+                    && self.rounds[&r.header().parent].notarized)
+            {
                 return None;
             }
             if self.log.signed.contains_key(&(self.cursor, DUMMY)) {
@@ -697,6 +719,9 @@ impl Node {
             return None;
         }
         let w = self.window(v, j);
+        if w == 0 && !p.qualified {
+            return None;
+        }
         let (n, b, oldest) = self.debt(parent);
         if n > 0
             && (n >= w || oldest < self.cursor || b + self.cfg.size(j) as u64 > self.cfg.byte_limit)
@@ -758,6 +783,7 @@ impl Node {
         let leaf = payload::leaf(self.domain, j - 1, &body);
         leaves.push(leaf);
         assert!(self.log.longest.starts_with(&leaves) || leaves.starts_with(&self.log.longest));
+        assert!(Journal::retain_prefix(&mut self.log.offered, &leaves));
         let coded = self.cfg.coded(j);
         let (data, parts) = if coded {
             payload::encode(&body)
