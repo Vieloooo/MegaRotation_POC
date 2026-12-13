@@ -1,0 +1,25 @@
+{
+  "binary": "/mnt/reth/jy/megaroation_poc/.build/simplex_variant/target/release/simplex-variant",
+  "binary_sha256": "2af7a20f98b012247c10e71515a76c07c4849d63540f2dc84b1e10da78c8afaa",
+  "revision": "b6f2e5e6964baf79926568eda276aa6f4687182a",
+  "status": "?? poc/simplex_variant/",
+  "regional_revision": "f5eb72437edbec19c5702e3c440b22da58a681d3",
+  "sources": {
+    "poc/simplex_variant/Cargo.toml": "b881a70d760e272567aa4bc15c4baeada5a70b83258e57333df70e0f0f0fccc4",
+    "poc/simplex_variant/Cargo.lock": "af319ca58dd3d0020485df1ea9547fb91892de2c877631f9a324f89457083cd3",
+    "poc/simplex_variant/CONTRACT.md": "50e6efa1b1fb33c0fb5043a0433fc6a422a7c1e359041fb807d682fffd604188",
+    "poc/simplex_variant/evaluate.py": "1a074d7a87316b5492525eea020f9d267d77808f44c4a8a56a23b538129386cb",
+    "poc/simplex_variant/src/bin/native.rs": "767e2bcccd4122d7b65591990e32e8aa5a3853f14afa7e47a19bb87eb015792a",
+    "poc/simplex_variant/src/config.rs": "ee090c20d34851be20ed78947fec52f2f3c85ad53fbc9eefc44276d8ba727033",
+    "poc/simplex_variant/src/crypto.rs": "f94cb4c8575cc6d4f39ce3e38e9f2e5ff32a08f54a6b1bebb88c649022ab1744",
+    "poc/simplex_variant/src/lib.rs": "46be7f2d3c91ae8d6768c2a9729c84f051a70747ce2159fb377e70355a661c4f",
+    "poc/simplex_variant/src/main.rs": "2206c89a6fff3b207848b37e43538836c885940a8c884439debf08dd4db8b18d",
+    "poc/simplex_variant/src/metrics.rs": "6350255802cbc50ba36051a932bd867e97fe8ab75f3accc91552c2442cadc217",
+    "poc/simplex_variant/src/network.rs": "70809332f80c5eb7cb7d5600b59e023afb32369b15067536319e0f9a670c4257",
+    "poc/simplex_variant/src/payload.rs": "0021e6f6c9c00233607fb547f8626fd0f2483cb48d01aa9fcc8940629ec9ec96",
+    "poc/simplex_variant/src/protocol/tests.rs": "b595cbc62c7bcacc08558edebfc21ceb69d89830bf378c1a9d662d3293d63c7e",
+    "poc/simplex_variant/src/protocol.rs": "934f2754a880f1106969c94da4da227c676c1da8415c921676f66a07d0ba5a7c",
+    "poc/simplex_variant/src/wire.rs": "0e170c2318f6e2f48d81337ba1232144547b90657553d833deffdcb4a00d63c0",
+    "formalization_v11/confirmation/06_optimized_simplex_en.md": "c91affbfc56a030bc4047b816ff6352ee6ea2c2c14f659fb73f482a3b2118743"
+  }
+}

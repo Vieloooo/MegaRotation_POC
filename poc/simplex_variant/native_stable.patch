@@ -1,0 +1,109 @@
+--- a/src/artifact.rs
++++ b/src/artifact.rs
+@@ -13,7 +13,8 @@
+ pub const BODY_SIZE: usize = 1024;
+ pub const BLOCK_HEADER_SIZE: usize = 32 + 32 + 8 + 8;
+ pub const BLOCK_SIZE: usize = BLOCK_HEADER_SIZE + BODY_SIZE;
+-pub const BENCHMARK_BODY_SIZES: [usize; 4] = [BODY_SIZE, 1_000_000, 5_000_000, 10_000_000];
++pub const BENCHMARK_BODY_SIZES: [usize; 6] =
++    [BODY_SIZE, 1_000_000, 5_000_000, 10_000_000, 4_096, 131_072];
+ pub const BENCHMARK_MAX_HEIGHT: u64 = 100;
+ pub const BENCHMARK_CUTOFF_NS: u64 = 120_000_000_000;
+ pub const BODY_FRAME_HEADER: usize = 1 + 32;
+@@ -125,7 +126,7 @@
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+ pub enum LeaderPolicy {
+-    RoundRobinPerView,
++    FixedZeroPerView,
+ }
+ 
+ impl Profile {
+@@ -134,7 +135,7 @@
+         fault_bound: 4,
+         quorum: FINALIZE_QUORUM,
+         epoch: 0,
+-        leader_policy: LeaderPolicy::RoundRobinPerView,
++        leader_policy: LeaderPolicy::FixedZeroPerView,
+         skip: false,
+         forward: false,
+         optimistic_lookahead: false,
+--- a/src/backends/simplex.rs
++++ b/src/backends/simplex.rs
+@@ -26,16 +26,17 @@
+ };
+ use commonware_codec::Encode;
+ use commonware_consensus::{
+-    simplex::{Engine, config, elector::RoundRobin, max_payload_size, scheme::Scheme},
+-    types::{Epoch, ViewDelta},
++    simplex::{Engine, config, elector, max_payload_size, scheme::Scheme},
++    types::{Epoch, Participant, Round, ViewDelta},
+ };
+ use commonware_cryptography::{
+-    Sha256, Signer,
++    Signer,
+     bls12381::primitives::{
+         group::Private,
+         ops::{compute_public, sign_proof_of_possession},
+         variant::MinSig,
+     },
++    certificate::Scheme as CertificateScheme,
+     ed25519::{PrivateKey, PublicKey},
+     sha256::Digest,
+ };
+@@ -55,6 +56,31 @@
+     sync::{Arc, Mutex, OnceLock, Weak},
+     time::{Duration, SystemTime},
+ };
++
++// The scheduled participant is constant. Protocol terms still last one view.
++#[derive(Clone, Debug)]
++struct FixedZero;
++
++impl<S: CertificateScheme> elector::Config<S> for FixedZero {
++    type Elector = Self;
++
++    fn build(self, participants: &commonware_utils::ordered::Set<S::PublicKey>) -> Self {
++        assert_eq!(participants.len(), usize::from(COMMITTEE_SIZE));
++        self
++    }
++}
++
++impl<S: CertificateScheme> elector::Elector<S> for FixedZero {
++    type Mode = elector::Scheduled;
++
++    fn terms(&self) -> elector::Terms {
++        elector::Terms::rotating()
++    }
++
++    fn elect(&self, _: Round, _: ()) -> Participant {
++        Participant::new(0)
++    }
++}
+ 
+ pub type RunError = Invalid;
+ 
+@@ -902,7 +928,7 @@
+                 node.child("engine"),
+                 config::Config {
+                     scheme,
+-                    elector: RoundRobin::<Sha256>::default(),
++                    elector: FixedZero,
+                     blocker: control,
+                     automaton: app.clone(),
+                     relay: app,
+--- a/src/experiment.rs
++++ b/src/experiment.rs
+@@ -247,9 +247,9 @@
+         self.descriptor.native_anchor
+     }
+ }
+-/// Matches pinned unshuffled Commonware RoundRobin, epoch zero, rotating terms.
+-pub fn leader(view: u64) -> Replica {
+-    (view % 15) as Replica
++/// Fixed scheduled leader for the Simplex cross-check, one view per term.
++pub fn leader(_view: u64) -> Replica {
++    0
+ }
+ /// Reproducible test material; never serialized into an experiment artifact.
+ pub fn test_committee() -> (Vec<CommitteeMember>, Vec<Private>) {
