@@ -54,6 +54,13 @@ class LookaheadChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "AC gap"):
             check(d)
 
+    def test_remote_votes_need_time_to_reach_the_observer(self):
+        d = deepcopy(self.clean)
+        r = d["rows"][0]
+        r["nc_by_node_ns"][4] = max(r["vote_by_node_ns"])
+        with self.assertRaisesRegex(ValueError, "premature NC at 4"):
+            check(d)
+
     def test_bound_and_execution(self):
         d = deepcopy(self.clean)
         d["config"]["lookahead"] = 1

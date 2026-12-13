@@ -45,6 +45,13 @@ def vector(row, stage):
     return row[stage + "_by_node_ns"]
 
 
+def propagation(c, sender, receiver):
+    """Pinned AWS-QUICK propagation floor, excluding any NIC contention."""
+    if c["topology"] == "r2" and sender % 2 != receiver % 2:
+        return (7 + sender % 2) * MS
+    return 0 if sender == receiver else 2 * MS
+
+
 def check_issuance(c, attempts, dc, local_dc, active, leader, limit):
     """Audit new-format attempts, including abandoned proposals, in view order."""
     k = uint(c["lookahead"], "lookahead", 2)
@@ -99,9 +106,7 @@ def check_issuance(c, attempts, dc, local_dc, active, leader, limit):
             require((when is None) == (receipt is None), f"v{v} receipt at {i}")
             if when is not None:
                 require(by(when, issued, receipt) and when >= latest[i], f"v{v} vote order at {i}")
-                cross = c["topology"] == "r2" and leader % 2 != i % 2
-                transit_ms = (7 + leader % 2) if cross else (0 if leader == i else 2)
-                require(issued + transit_ms * MS <= receipt <= issued + 120 * MS,
+                require(issued + propagation(c, leader, i) <= receipt <= issued + 120 * MS,
                         f"v{v} proposal receipt at {i}")
                 slot = r["slot"] * c["grid_us"] * 1000
                 require(receipt - 150 * MS <= slot <= receipt + 120 * MS, f"v{v} slot at {i}")
@@ -112,7 +117,9 @@ def check_issuance(c, attempts, dc, local_dc, active, leader, limit):
                     require(by(when, vector(prev, "nc")[i]), f"v{v} premature vote at {i}")
             observed = vector(r, "nc")[i]
             if observed is not None:
-                require(sum(by(observed, t) for t in votes) >= Q, f"v{v} premature NC at {i}")
+                possible = sum(t is not None and t + propagation(c, sender, i) <= observed
+                               for sender, t in enumerate(votes))
+                require(possible >= Q, f"v{v} premature NC at {i}")
             done = vector(r, "executed")[i]
             if done is not None:
                 begin = done - c["exec_us"] * 1000
@@ -385,7 +392,7 @@ def check_row(c, r, attempts, kept, dc, active, leader, os1):
         when = vector(r, "vote")[i] if "lookahead" in c else (vote if i == 0 else None)
         if masks[0] & (1 << i):
             if "lookahead" in c:
-                require(by(nc[0], when), f"NC signer {i} missing or late")
+                require(by(nc[0] - propagation(c, i, 0), when), f"NC signer {i} missing or late")
             when = nc[0] if when is None else when
         if when is None:
             continue
