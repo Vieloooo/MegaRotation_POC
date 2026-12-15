@@ -2,7 +2,7 @@
 
 2026-12-14 · 协议研究与实验
 
-**第 07 篇研究如何让同一 leader 并行推进多个 Kudzu v2 实例。** 见 [OK-1 中文稿](07_overlapping_kudzu_zh.md)、[English specification](07_overlapping_kudzu_en.md) 和 [Commonware 实验](../../poc/kudzu_variant/README.md)。这里的 TC 只关闭一次投票尝试。后续实例仍可决定包含该位置的完整前缀。
+**OK-1 研究如何让同一 leader 并行推进多个 Kudzu v2 实例。** 见 [OK-1 中文稿](07_overlapping_kudzu_zh.md)、[English specification](07_overlapping_kudzu_en.md) 和 [Commonware 实验](../../poc/kudzu_variant/README.md)。这里的 TC 只关闭一次投票尝试。后续实例仍可决定包含该位置的完整前缀。
 
 **Simplex 协议提案见第 06 篇 Optimized Simplex，提供[中文稿](06_optimized_simplex_zh.md)和 [English specification](06_optimized_simplex_en.md)。** 前五篇记录定义、推导和备选设计。第 06 篇固定采用 Scheme C 与租期内的交易流位置承诺。§§1–5 给出协议规则，§6 给出安全性与条件进展论证，§§7–8 分析 MegaETH 交接与性能边界。
 
@@ -19,7 +19,8 @@
 | 04　[长任期 Simplex · 中文](04_long_leader_simplex_zh.md) · [English](04_long_leader_simplex_en.md) | 每位 leader 连续 500 或 1000 个 view。先对 header 公证，再凭可用性证据接父和最终化。分析 prefix retry、事后追责、动态分发和 Rotation Gap |
 | 05　[Scheme C · 中文](05_windowed_simplex_zh.md) · [English](05_windowed_simplex_en.md) | 允许在 NC 父块上提前提议。推导动态窗口 W、超时恢复，以及无需正文的 Prefix Retry 与交易流位置证明 |
 | 06　[Optimized Simplex · 中文](06_optimized_simplex_zh.md) · [English](06_optimized_simplex_en.md) | 单一协议规范。明确签名、状态转换、决议证明、Prefix Retry、失效恢复，以及 Regular、Force、RESUME 的公共切换规则 |
-| 07　[OK-1 · 中文](07_overlapping_kudzu_zh.md) · [English](07_overlapping_kudzu_en.md) | 并行的 Kudzu v2 实例。区分有条件的位置确认与区域决定，证明递归交接与 TC 后缀的安全条件 |
+| 07 · Kudzu　[OK-1 · 中文](07_overlapping_kudzu_zh.md) · [English](07_overlapping_kudzu_en.md) | 并行的 Kudzu v2 实例。区分有条件的位置确认与区域决定，证明递归交接与 TC 后缀的安全条件 |
+| 07 · Simplex　[RTT 与更早的确认 · 中文](07_rtt_zh.md) · [English](07_rtt_en.md) | 区分 leader、远端观察者与客户端的等待。推导 13 人中取 9 票的条件回执，验证提前发送 header 的 K 窗口与可用性窗口 W 的关系。[复算结果](../../poc/simplex_variant/verification/rtt_results.txt) |
 
 下文以投票前已有 AC 为例。第 04 篇（Scheme B）把 AC 检查推迟到接父或签 finalize 之前。第 05 篇（Scheme C）允许有界地提前接父，仍要求 finalize 前整个实际前缀都有可用性证据。两篇都要求生产者在提议前已执行所选父链上的全部实际块。第 05 篇的 W 计入当前块，W=1 对应 Scheme B，W=0 仅允许排空或数据已预先取证的提议。
 

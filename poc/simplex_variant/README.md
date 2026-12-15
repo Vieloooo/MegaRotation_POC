@@ -2,6 +2,8 @@
 
 [Measured results](REPORT.md) · [中文实验报告](REPORT_zh.md) · [Protocol](../../formalization_v11/confirmation/06_optimized_simplex_en.md) · [Frozen experiment scope](CONTRACT.md)
 
+[RTT and earlier confirmation](../../formalization_v11/confirmation/07_rtt_en.md) · [中文分析](../../formalization_v11/confirmation/07_rtt_zh.md) · [Analytical checks](verification/rtt_checks.py). The note separates archived measurements from a proposed lookahead window K and smaller client receipts. Both extensions are theoretical.
+
 This folder is a standalone Rust 1.95.0 crate. It runs a single lease of the proposed header-first protocol and matched full and coded controls. It also runs the released Commonware Simplex engine through the existing Regional BFT benchmark. OS-1 changes the view transition and therefore has its own voter state machine. The pinned submodule is a read-only dependency.
 
 ## Run one case
