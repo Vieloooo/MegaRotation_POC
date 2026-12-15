@@ -1,0 +1,712 @@
+{
+  "build": [
+    "f5eb72437edbec19c5702e3c440b22da58a681d3",
+    "rustc 1.95.0 (59807616e 2026-04-14)",
+    "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+    "d6b4ef8226723f611c92cdb6ab2406d3c739ea886ef18558d6377cf4f8ef3854  fixed.patch",
+    "6423ab2227f6a250ded2732d55765e95a067bb7692ffb1293f83ba3c68cef683  build.sh",
+    "eb36c8d73827c6d512bd1ad68588548f6471de13d018afcb6c6fb52491e09684  Cargo.lock",
+    "7fa8498d2c79a630895d1c6e6a1bce59c0fb090c9c7e5bb308cb1759227b4836  Cargo.toml",
+    "a3e3a66b2858bdef59bac16562f7fe9799552c42a66c9e0ad69ba9cbd8cba32f  src/artifact.rs",
+    "32a7e3432e560de8ad7db11a6df818154879f9fdb1b1a4e21bc8298c3285de1e  src/experiment.rs",
+    "7c7d176de0d789916e5e408e867a512f7d519d93d4800ed8d2d527b766f311c8  kudzu-fixed-bench"
+  ],
+  "cases": {
+    "r2-4096-coded": {
+      "commands": {
+        "run": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-run",
+            "kudzu",
+            "coded",
+            "healthy",
+            "east1-8_east2-7",
+            "4096",
+            "42",
+            "16",
+            "120000000000",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 19.132
+        },
+        "check": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-check",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 3.295
+        }
+      },
+      "run": {
+        "common_delivered": 16,
+        "engine_seed": 6925310392110159259,
+        "evidence_schema_version": 2,
+        "network_seed": 18225309610042032783,
+        "offered_heights": 16,
+        "profile_digest": "9cde04cec5981010a082b4b7e6f61b4be8ee4a42ee3750be5ab022cfdd926cd1",
+        "profile_input_sha256": "97a21b5bf5f5387664d2ec94115bfcdf9b1b41bae1d025323e79b767665e2e71",
+        "stop_reason": "target",
+        "target_met": true,
+        "trace_digest": "393c321c5e20da972d476f97ca081033c3ef8a396b316fc0c4a29d98af85dc9b",
+        "virtual_elapsed_ns": 244734238,
+        "workload_seed": 42
+      },
+      "checked": {
+        "complete": true,
+        "common_delivered": 16,
+        "context": "e8249c24d610f2087213b90e19fcf4cec0e3bdcc889d3603ad136929642d5b40",
+        "coding": {
+          "canonical_bytes": 4176,
+          "k": 6,
+          "n": 15,
+          "scheme": "commonware_reed_solomon_sha256",
+          "version": 1
+        },
+        "profile": "kudzu_v2_coded15",
+        "target_met": true,
+        "trace_digest": "393c321c5e20da972d476f97ca081033c3ef8a396b316fc0c4a29d98af85dc9b",
+        "transport": {
+          "bound_status": "pending",
+          "channels": [
+            {
+              "accepted_frames": 16814,
+              "accepted_payload_bytes": 5918366,
+              "accepted_transport_bytes": 6405972,
+              "attempted_frames": 16814,
+              "backpressure_events": 0,
+              "channel": 0,
+              "held_frames": 0,
+              "label": "kudzu-native",
+              "received_frames": 16310,
+              "received_payload_bytes": 5834870,
+              "received_transport_bytes": 6307860,
+              "submitted_frames": 16814
+            }
+          ],
+          "late_frames": 0,
+          "max_fresh_delay_ns": 8119956,
+          "max_held_delay_ns": 0,
+          "overdue_frames": 0,
+          "pending_frames": 504,
+          "ready_ns": 540
+        }
+      },
+      "hashes": {
+        "check.json": "c5a32333c364c02fa25680ff9139219a27712011c1a7c5fc8cb5651236464f73",
+        "evidence/seal.json": "92629b48b4d94638466103ca396f553dc4fbef8366e7c35300d75979072152cc",
+        "evidence/objects.bin": "8986bf6729403465a4c5a79129f6bf9772712c3d05812898403981b1d6cd9ff9"
+      }
+    },
+    "r2-4096-full_block": {
+      "commands": {
+        "run": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-run",
+            "kudzu",
+            "full_block",
+            "healthy",
+            "east1-8_east2-7",
+            "4096",
+            "42",
+            "16",
+            "120000000000",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 19.71
+        },
+        "check": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-check",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 3.84
+        }
+      },
+      "run": {
+        "common_delivered": 16,
+        "engine_seed": 6925310392110159259,
+        "evidence_schema_version": 2,
+        "network_seed": 18225309610042032783,
+        "offered_heights": 16,
+        "profile_digest": "9cde04cec5981010a082b4b7e6f61b4be8ee4a42ee3750be5ab022cfdd926cd1",
+        "profile_input_sha256": "97a21b5bf5f5387664d2ec94115bfcdf9b1b41bae1d025323e79b767665e2e71",
+        "stop_reason": "target",
+        "target_met": true,
+        "trace_digest": "0cd35fcda9371c5208a652c82d5c25518de1533bba96b8acbc513781a872a09b",
+        "virtual_elapsed_ns": 249944030,
+        "workload_seed": 42
+      },
+      "checked": {
+        "complete": true,
+        "common_delivered": 16,
+        "context": "95dc2433b54915a01ecd88d09c9cce871585b9adc0a315ce66cada4084d1f0d0",
+        "coding": null,
+        "profile": "kudzu_v2_full_block15",
+        "target_met": true,
+        "trace_digest": "0cd35fcda9371c5208a652c82d5c25518de1533bba96b8acbc513781a872a09b",
+        "transport": {
+          "bound_status": "pending",
+          "channels": [
+            {
+              "accepted_frames": 17038,
+              "accepted_payload_bytes": 3961398,
+              "accepted_transport_bytes": 4455500,
+              "attempted_frames": 17038,
+              "backpressure_events": 0,
+              "channel": 0,
+              "held_frames": 0,
+              "label": "kudzu-native",
+              "received_frames": 16534,
+              "received_payload_bytes": 3875886,
+              "received_transport_bytes": 4355372,
+              "submitted_frames": 17038
+            }
+          ],
+          "late_frames": 0,
+          "max_fresh_delay_ns": 8066756,
+          "max_held_delay_ns": 0,
+          "overdue_frames": 0,
+          "pending_frames": 504,
+          "ready_ns": 540
+        }
+      },
+      "hashes": {
+        "check.json": "88b87385ccb96204607e5d93660e8f3ef32ddf67436f018b12e714700102e091",
+        "evidence/seal.json": "133773b25e7603b3dfe8f2ce9c8c945593349ed3c1ebbd6d50a15a72ad43123a",
+        "evidence/objects.bin": "747c024931e65608090047efc9dbc7b60ae67b177ace083912d00268ed41dacc"
+      }
+    },
+    "r2-131072-coded": {
+      "commands": {
+        "run": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-run",
+            "kudzu",
+            "coded",
+            "healthy",
+            "east1-8_east2-7",
+            "131072",
+            "42",
+            "16",
+            "120000000000",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 24.189
+        },
+        "check": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-check",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 4.352
+        }
+      },
+      "run": {
+        "common_delivered": 16,
+        "engine_seed": 6925310392110159259,
+        "evidence_schema_version": 2,
+        "network_seed": 18225309610042032783,
+        "offered_heights": 16,
+        "profile_digest": "9cde04cec5981010a082b4b7e6f61b4be8ee4a42ee3750be5ab022cfdd926cd1",
+        "profile_input_sha256": "97a21b5bf5f5387664d2ec94115bfcdf9b1b41bae1d025323e79b767665e2e71",
+        "stop_reason": "target",
+        "target_met": true,
+        "trace_digest": "3e9df38208ee8f0d949fba9824827669248bf2e444d08a939a8d107d550061c2",
+        "virtual_elapsed_ns": 320582430,
+        "workload_seed": 42
+      },
+      "checked": {
+        "complete": true,
+        "common_delivered": 16,
+        "context": "df30e2ce9737dcf90b77fa2de14ea8bbc1e5e7cf1c482571078ef941c71fcd52",
+        "coding": {
+          "canonical_bytes": 131152,
+          "k": 6,
+          "n": 15,
+          "scheme": "commonware_reed_solomon_sha256",
+          "version": 1
+        },
+        "profile": "kudzu_v2_coded15",
+        "target_met": true,
+        "trace_digest": "3e9df38208ee8f0d949fba9824827669248bf2e444d08a939a8d107d550061c2",
+        "transport": {
+          "bound_status": "pending",
+          "channels": [
+            {
+              "accepted_frames": 16814,
+              "accepted_payload_bytes": 81766558,
+              "accepted_transport_bytes": 82254164,
+              "attempted_frames": 16814,
+              "backpressure_events": 0,
+              "channel": 0,
+              "held_frames": 0,
+              "label": "kudzu-native",
+              "received_frames": 16310,
+              "received_payload_bytes": 81683062,
+              "received_transport_bytes": 82156052,
+              "submitted_frames": 16814
+            }
+          ],
+          "late_frames": 0,
+          "max_fresh_delay_ns": 12040452,
+          "max_held_delay_ns": 0,
+          "overdue_frames": 0,
+          "pending_frames": 504,
+          "ready_ns": 540
+        }
+      },
+      "hashes": {
+        "check.json": "a09e88b9c162ae5a2841acd4848e3ddb01e31116bdc1c58818c3995950a6739a",
+        "evidence/seal.json": "b368c3b193a60bbd4930c2ff18df430094c2225fede74babab0653e6cd8cf263",
+        "evidence/objects.bin": "605e7ce9a2bebf72182d868bf5a4462690bd6a6be7fc8720aad9ad287ba25ea5"
+      }
+    },
+    "r2-131072-full_block": {
+      "commands": {
+        "run": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-run",
+            "kudzu",
+            "full_block",
+            "healthy",
+            "east1-8_east2-7",
+            "131072",
+            "42",
+            "16",
+            "120000000000",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 21.396
+        },
+        "check": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-check",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 3.703
+        }
+      },
+      "run": {
+        "common_delivered": 16,
+        "engine_seed": 6925310392110159259,
+        "evidence_schema_version": 2,
+        "network_seed": 18225309610042032783,
+        "offered_heights": 16,
+        "profile_digest": "9cde04cec5981010a082b4b7e6f61b4be8ee4a42ee3750be5ab022cfdd926cd1",
+        "profile_input_sha256": "97a21b5bf5f5387664d2ec94115bfcdf9b1b41bae1d025323e79b767665e2e71",
+        "stop_reason": "target",
+        "target_met": true,
+        "trace_digest": "0f2fc410b99e6f80bd6c535e395d5ce077b474d386e861e3751c28590666abb5",
+        "virtual_elapsed_ns": 477485022,
+        "workload_seed": 42
+      },
+      "checked": {
+        "complete": true,
+        "common_delivered": 16,
+        "context": "edceda259d6e4c7112f4bf27ccccadc31a6c642fb26a8fedce84a75a9210b21a",
+        "coding": null,
+        "profile": "kudzu_v2_full_block15",
+        "target_met": true,
+        "trace_digest": "0f2fc410b99e6f80bd6c535e395d5ce077b474d386e861e3751c28590666abb5",
+        "transport": {
+          "bound_status": "pending",
+          "channels": [
+            {
+              "accepted_frames": 17038,
+              "accepted_payload_bytes": 32404022,
+              "accepted_transport_bytes": 32898124,
+              "attempted_frames": 17038,
+              "backpressure_events": 0,
+              "channel": 0,
+              "held_frames": 0,
+              "label": "kudzu-native",
+              "received_frames": 16534,
+              "received_payload_bytes": 32318510,
+              "received_transport_bytes": 32797996,
+              "submitted_frames": 17038
+            }
+          ],
+          "late_frames": 0,
+          "max_fresh_delay_ns": 21820068,
+          "max_held_delay_ns": 0,
+          "overdue_frames": 0,
+          "pending_frames": 504,
+          "ready_ns": 540
+        }
+      },
+      "hashes": {
+        "check.json": "723b2bfd0c014df6bc744d709e284add013353ea9238f96a8740d4ac92818d7e",
+        "evidence/seal.json": "331ac9f526a1d4deb25719f0979e504377fbb7a2a88bb5068e8f7b3ab996ca26",
+        "evidence/objects.bin": "8fe2b7fee335140493bac648a7b558f33722289da57e0f4bdc82d7607e9451b1"
+      }
+    },
+    "r1-4096-coded": {
+      "commands": {
+        "run": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-run",
+            "kudzu",
+            "coded",
+            "healthy",
+            "east1-15",
+            "4096",
+            "42",
+            "16",
+            "120000000000",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 23.372
+        },
+        "check": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-check",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 3.996
+        }
+      },
+      "run": {
+        "common_delivered": 16,
+        "engine_seed": 6925310392110159259,
+        "evidence_schema_version": 2,
+        "network_seed": 18225309610042032783,
+        "offered_heights": 16,
+        "profile_digest": "4ae17b06af9a022ae6326f3becf3dc6df610c765c52aa5099786be24249a5683",
+        "profile_input_sha256": "e15cc158d66731f8040998f353cce86749e4d82f66bc209ba2d87127150b5f92",
+        "stop_reason": "target",
+        "target_met": true,
+        "trace_digest": "88281522df5acfaa9ee2b0bb192a70017bed6c5c4a16c8eeb293e935dba34f82",
+        "virtual_elapsed_ns": 68734238,
+        "workload_seed": 42
+      },
+      "checked": {
+        "complete": true,
+        "common_delivered": 16,
+        "context": "e8249c24d610f2087213b90e19fcf4cec0e3bdcc889d3603ad136929642d5b40",
+        "coding": {
+          "canonical_bytes": 4176,
+          "k": 6,
+          "n": 15,
+          "scheme": "commonware_reed_solomon_sha256",
+          "version": 1
+        },
+        "profile": "kudzu_v2_coded15",
+        "target_met": true,
+        "trace_digest": "88281522df5acfaa9ee2b0bb192a70017bed6c5c4a16c8eeb293e935dba34f82",
+        "transport": {
+          "bound_status": "pending",
+          "channels": [
+            {
+              "accepted_frames": 16814,
+              "accepted_payload_bytes": 5918366,
+              "accepted_transport_bytes": 6405972,
+              "attempted_frames": 16814,
+              "backpressure_events": 0,
+              "channel": 0,
+              "held_frames": 0,
+              "label": "kudzu-native",
+              "received_frames": 16184,
+              "received_payload_bytes": 5813996,
+              "received_transport_bytes": 6283332,
+              "submitted_frames": 16814
+            }
+          ],
+          "late_frames": 0,
+          "max_fresh_delay_ns": 2299684,
+          "max_held_delay_ns": 0,
+          "overdue_frames": 0,
+          "pending_frames": 630,
+          "ready_ns": 540
+        }
+      },
+      "hashes": {
+        "check.json": "f7c77327d84b8ff3c8744e21d5a33abc54b4c415c811b499ecab42c4c8f90002",
+        "evidence/seal.json": "b1c74ce7f97366ac11b4ea965047b0e392e5f47dc177312442f3172623bf157e",
+        "evidence/objects.bin": "6e9216af3dbb1593d45022c9a94b1cb2fbabffabccf770a67ead7b8144f19af7"
+      }
+    },
+    "r1-4096-full_block": {
+      "commands": {
+        "run": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-run",
+            "kudzu",
+            "full_block",
+            "healthy",
+            "east1-15",
+            "4096",
+            "42",
+            "16",
+            "120000000000",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 25.545
+        },
+        "check": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-check",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 3.567
+        }
+      },
+      "run": {
+        "common_delivered": 16,
+        "engine_seed": 6925310392110159259,
+        "evidence_schema_version": 2,
+        "network_seed": 18225309610042032783,
+        "offered_heights": 16,
+        "profile_digest": "4ae17b06af9a022ae6326f3becf3dc6df610c765c52aa5099786be24249a5683",
+        "profile_input_sha256": "e15cc158d66731f8040998f353cce86749e4d82f66bc209ba2d87127150b5f92",
+        "stop_reason": "target",
+        "target_met": true,
+        "trace_digest": "6c44779b011e7e96ea98d9b2132b3c4e83ed15c7566fec31ad2e5a9d1fa1accb",
+        "virtual_elapsed_ns": 73944030,
+        "workload_seed": 42
+      },
+      "checked": {
+        "complete": true,
+        "common_delivered": 16,
+        "context": "95dc2433b54915a01ecd88d09c9cce871585b9adc0a315ce66cada4084d1f0d0",
+        "coding": null,
+        "profile": "kudzu_v2_full_block15",
+        "target_met": true,
+        "trace_digest": "6c44779b011e7e96ea98d9b2132b3c4e83ed15c7566fec31ad2e5a9d1fa1accb",
+        "transport": {
+          "bound_status": "pending",
+          "channels": [
+            {
+              "accepted_frames": 17038,
+              "accepted_payload_bytes": 3961398,
+              "accepted_transport_bytes": 4455500,
+              "attempted_frames": 17038,
+              "backpressure_events": 0,
+              "channel": 0,
+              "held_frames": 0,
+              "label": "kudzu-native",
+              "received_frames": 16408,
+              "received_payload_bytes": 3854508,
+              "received_transport_bytes": 4330340,
+              "submitted_frames": 17038
+            }
+          ],
+          "late_frames": 0,
+          "max_fresh_delay_ns": 2598756,
+          "max_held_delay_ns": 0,
+          "overdue_frames": 0,
+          "pending_frames": 630,
+          "ready_ns": 540
+        }
+      },
+      "hashes": {
+        "check.json": "07a2fdeded44e607d6f1a42ae4e64561caa4436513df15db1459bbe1fe24050b",
+        "evidence/seal.json": "aa043586c283d00ac4846c1503664157c2273da77989a6f6885201759f339cd0",
+        "evidence/objects.bin": "acfd1f8c6b06a599cbe25c11016d4f7365ce01b40e7aebd448a64135c4c80d50"
+      }
+    },
+    "r1-131072-coded": {
+      "commands": {
+        "run": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-run",
+            "kudzu",
+            "coded",
+            "healthy",
+            "east1-15",
+            "131072",
+            "42",
+            "16",
+            "120000000000",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 25.407
+        },
+        "check": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-check",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 4.293
+        }
+      },
+      "run": {
+        "common_delivered": 16,
+        "engine_seed": 6925310392110159259,
+        "evidence_schema_version": 2,
+        "network_seed": 18225309610042032783,
+        "offered_heights": 16,
+        "profile_digest": "4ae17b06af9a022ae6326f3becf3dc6df610c765c52aa5099786be24249a5683",
+        "profile_input_sha256": "e15cc158d66731f8040998f353cce86749e4d82f66bc209ba2d87127150b5f92",
+        "stop_reason": "target",
+        "target_met": true,
+        "trace_digest": "a9db79920275a562da69191a1e1e0f5b193aa9421e5d4c37b6b143742fe893c2",
+        "virtual_elapsed_ns": 144582430,
+        "workload_seed": 42
+      },
+      "checked": {
+        "complete": true,
+        "common_delivered": 16,
+        "context": "df30e2ce9737dcf90b77fa2de14ea8bbc1e5e7cf1c482571078ef941c71fcd52",
+        "coding": {
+          "canonical_bytes": 131152,
+          "k": 6,
+          "n": 15,
+          "scheme": "commonware_reed_solomon_sha256",
+          "version": 1
+        },
+        "profile": "kudzu_v2_coded15",
+        "target_met": true,
+        "trace_digest": "a9db79920275a562da69191a1e1e0f5b193aa9421e5d4c37b6b143742fe893c2",
+        "transport": {
+          "bound_status": "pending",
+          "channels": [
+            {
+              "accepted_frames": 16814,
+              "accepted_payload_bytes": 81766558,
+              "accepted_transport_bytes": 82254164,
+              "attempted_frames": 16814,
+              "backpressure_events": 0,
+              "channel": 0,
+              "held_frames": 0,
+              "label": "kudzu-native",
+              "received_frames": 16184,
+              "received_payload_bytes": 81662188,
+              "received_transport_bytes": 82131524,
+              "submitted_frames": 16814
+            }
+          ],
+          "late_frames": 0,
+          "max_fresh_delay_ns": 7040452,
+          "max_held_delay_ns": 0,
+          "overdue_frames": 0,
+          "pending_frames": 630,
+          "ready_ns": 540
+        }
+      },
+      "hashes": {
+        "check.json": "db9d7dc61f7b163660fdbaae3045605fc624fe4b09b6ec08a1461df4b7b6ef57",
+        "evidence/seal.json": "5f07636a2a679d391130dd177f339433f1307c72f58d13fdf17fba13f3c9791e",
+        "evidence/objects.bin": "fb5c6b52bbfd247c2bd1bae483cc1e2c73f3466905aa982c0d7feaad933781b3"
+      }
+    },
+    "r1-131072-full_block": {
+      "commands": {
+        "run": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-run",
+            "kudzu",
+            "full_block",
+            "healthy",
+            "east1-15",
+            "131072",
+            "42",
+            "16",
+            "120000000000",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 25.698
+        },
+        "check": {
+          "argv": [
+            "../kudzu-fixed-bench",
+            "bench-check",
+            "evidence"
+          ],
+          "exit_code": 0,
+          "wall_s": 4.324
+        }
+      },
+      "run": {
+        "common_delivered": 16,
+        "engine_seed": 6925310392110159259,
+        "evidence_schema_version": 2,
+        "network_seed": 18225309610042032783,
+        "offered_heights": 16,
+        "profile_digest": "4ae17b06af9a022ae6326f3becf3dc6df610c765c52aa5099786be24249a5683",
+        "profile_input_sha256": "e15cc158d66731f8040998f353cce86749e4d82f66bc209ba2d87127150b5f92",
+        "stop_reason": "target",
+        "target_met": true,
+        "trace_digest": "92a6edbf78e9f3113692ad2a777be2271fa714cf169a99daac10bdc59966759e",
+        "virtual_elapsed_ns": 301485022,
+        "workload_seed": 42
+      },
+      "checked": {
+        "complete": true,
+        "common_delivered": 16,
+        "context": "edceda259d6e4c7112f4bf27ccccadc31a6c642fb26a8fedce84a75a9210b21a",
+        "coding": null,
+        "profile": "kudzu_v2_full_block15",
+        "target_met": true,
+        "trace_digest": "92a6edbf78e9f3113692ad2a777be2271fa714cf169a99daac10bdc59966759e",
+        "transport": {
+          "bound_status": "pending",
+          "channels": [
+            {
+              "accepted_frames": 17038,
+              "accepted_payload_bytes": 32404022,
+              "accepted_transport_bytes": 32898124,
+              "attempted_frames": 17038,
+              "backpressure_events": 0,
+              "channel": 0,
+              "held_frames": 0,
+              "label": "kudzu-native",
+              "received_frames": 16408,
+              "received_payload_bytes": 32297132,
+              "received_transport_bytes": 32772964,
+              "submitted_frames": 17038
+            }
+          ],
+          "late_frames": 0,
+          "max_fresh_delay_ns": 16820068,
+          "max_held_delay_ns": 0,
+          "overdue_frames": 0,
+          "pending_frames": 630,
+          "ready_ns": 540
+        }
+      },
+      "hashes": {
+        "check.json": "585762294430536009a870d536eeb2c61909e66123ae0ee281ceba85fa2ff8c9",
+        "evidence/seal.json": "9a07f1d03e390ca5ef9fd75c437374b93cbd6a076a327b03565bcf4f6cd04f52",
+        "evidence/objects.bin": "1c4684bf2701c8aeb7c1d69c97bba164439118ba1e7881e8da7350401e48fafa"
+      }
+    }
+  },
+  "hashes": {
+    "summary.csv": "478f93bce40ad4b732723a1778dc4d0d9802dfcf9a21eee2928d96e9d60b1f83",
+    "heights.csv": "877496c6e324610b8f457f0783c7b68799fef7aec4c87233a58c9eeec10a67ad"
+  },
+  "scripts": {
+    "run.py": "9386bf249ce341a15b9b92949fbb91ef70b38d9357d071f45d40fb15b732d987",
+    "export.py": "647adbf480cfc1631af873a50a279b9bc53a47f46ef245b1b20462be00ce9d8d"
+  }
+}

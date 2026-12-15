@@ -1,0 +1,49 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -5,6 +5,10 @@
+ rust-version = "1.95.0"
+ publish = false
+ 
++[[bin]]
++name = "kudzu-fixed-bench"
++path = "src/main.rs"
++
+ [dependencies]
+ bytes = "=1.12.1"
+ commonware-actor = "=2026.10.0"
+--- a/src/artifact.rs
++++ b/src/artifact.rs
+@@ -13,7 +13,8 @@
+ pub const BODY_SIZE: usize = 1024;
+ pub const BLOCK_HEADER_SIZE: usize = 32 + 32 + 8 + 8;
+ pub const BLOCK_SIZE: usize = BLOCK_HEADER_SIZE + BODY_SIZE;
+-pub const BENCHMARK_BODY_SIZES: [usize; 4] = [BODY_SIZE, 1_000_000, 5_000_000, 10_000_000];
++pub const BENCHMARK_BODY_SIZES: [usize; 6] =
++    [BODY_SIZE, 1_000_000, 5_000_000, 10_000_000, 4_096, 131_072];
+ pub const BENCHMARK_MAX_HEIGHT: u64 = 100;
+ pub const BENCHMARK_CUTOFF_NS: u64 = 120_000_000_000;
+ pub const BODY_FRAME_HEADER: usize = 1 + 32;
+--- a/src/experiment.rs
++++ b/src/experiment.rs
+@@ -163,7 +163,7 @@
+                 Sha256::hash(&[profile.domain(), b"/external-native-anchor/v1"]).0,
+             ),
+             workload_seed,
+-            leader_policy: "epoch0-unshuffled-view-mod-15/v1".into(),
++            leader_policy: "fixed-zero-per-slot/v1".into(),
+             max_record_bytes: MAX_RECORD_BYTES,
+             body_bytes: BODY_SIZE,
+             max_artifact_bytes: ARTIFACT_LIMIT,
+@@ -247,9 +247,9 @@
+         self.descriptor.native_anchor
+     }
+ }
+-/// Matches pinned unshuffled Commonware RoundRobin, epoch zero, rotating terms.
+-pub fn leader(view: u64) -> Replica {
+-    (view % 15) as Replica
++/// Fixed leader for healthy single-proposer Kudzu controls only.
++pub fn leader(_view: u64) -> Replica {
++    0
+ }
+ /// Reproducible test material; never serialized into an experiment artifact.
+ pub fn test_committee() -> (Vec<CommitteeMember>, Vec<Private>) {
