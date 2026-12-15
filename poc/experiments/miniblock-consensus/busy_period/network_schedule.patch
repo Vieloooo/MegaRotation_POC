@@ -1,0 +1,50 @@
+--- a/model_engine.cc
++++ b/model_engine.cc
+@@ -17,7 +17,7 @@
+ constexpr double epsilon = 1e-6;  // ns, only for floating-point event ties
+ enum Kind {
+     body, proposal, first, final_vote, notar_cert, first_cert, final_cert, request, reply,
+-    packet_kinds, seal, checked
++    packet_kinds, seal, checked, bandwidth_change
+ };
+ constexpr const char* names[] = {
+     "body", "proposal", "first", "final_vote", "notar_cert", "first_cert", "final_cert",
+@@ -86,7 +86,7 @@
+     std::uint64_t seed;
+     double now = 0;
+     std::uint64_t order = 0;
+-    std::vector<double> delays, cpu_free;
++    std::vector<double> delays, cpu_free, new_rates;
+     std::vector<int> delivered_through;
+     std::vector<Group> groups;
+     std::priority_queue<Event> events;
+@@ -112,6 +112,17 @@
+             if (open) schedule((static_cast<double>(i + 1) * k - 1) * interval, {seal, i, 0, 0});
+         }
+         require(!std::cin.fail(), "incomplete model arguments");
++        int changes;
++        require(static_cast<bool>(std::cin >> changes) && changes >= 0, "invalid bandwidth schedule");
++        double previous = -1;
++        for (int idx = 0; idx < changes; ++idx) {
++            double at, new_rate;
++            require(static_cast<bool>(std::cin >> at >> new_rate) && at >= 0 && at > previous
++                    && std::isfinite(at) && new_rate > 0 && std::isfinite(new_rate), "invalid rate event");
++            new_rates.push_back(new_rate);
++            schedule(at, {bandwidth_change, idx, 0, 0});
++            previous = at;
++        }
+     }
+ 
+     Bytes wire_size(Kind kind, int i) const {
+@@ -267,6 +278,11 @@
+     }
+ 
+     void handle(Message m) {
++        if (m.kind == bandwidth_change) {
++            rate = new_rates.at(m.index);
++            changed = true;  // Existing flows retain their remaining bytes.
++            return;
++        }
+         Group& g = groups[m.index];
+         Node& node = g.nodes[m.receiver];
+         switch (m.kind) {

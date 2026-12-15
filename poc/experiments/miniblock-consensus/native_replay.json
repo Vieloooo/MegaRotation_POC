@@ -1,0 +1,48 @@
+{
+  "case": "fixed-representative-R2-k1-kudzu",
+  "summary_match": true,
+  "trace_digest": "4a3894a98e594678714f3d054fac17b0bbbf33a641606c3e7c5304cbf67123d2",
+  "checker_pass_both": true,
+  "exact_files": {
+    "checked-timing.csv": {
+      "match": true,
+      "primary_sha256": "088df06d7f3a06fa3df6da0cac875a134ae8e3064f789c5610e70ebce4e51207",
+      "replay_sha256": "088df06d7f3a06fa3df6da0cac875a134ae8e3064f789c5610e70ebce4e51207"
+    },
+    "evidence/events.ndjson": {
+      "match": true,
+      "primary_sha256": "6591b14cea513f0f75fed5d127c8dad872ddcfb0557dcfb7458c88afde6b5073",
+      "replay_sha256": "6591b14cea513f0f75fed5d127c8dad872ddcfb0557dcfb7458c88afde6b5073"
+    },
+    "evidence/source-events.ndjson": {
+      "match": true,
+      "primary_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "replay_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "evidence/blocks.ndjson": {
+      "match": true,
+      "primary_sha256": "146c6288ef773f783e91111da5bbd65767b70c070679cfad10e92bdca8bc4f99",
+      "replay_sha256": "146c6288ef773f783e91111da5bbd65767b70c070679cfad10e92bdca8bc4f99"
+    },
+    "evidence/records.ndjson": {
+      "match": true,
+      "primary_sha256": "4b309442b2ef40a3d26cd45769c5bbcbb16d9bc7d8d13300e7e02a7a766a8a83",
+      "replay_sha256": "4b309442b2ef40a3d26cd45769c5bbcbb16d9bc7d8d13300e7e02a7a766a8a83"
+    },
+    "evidence/submissions.json": {
+      "match": true,
+      "primary_sha256": "f16e5438d403b4c08cb41c4de1860da1aeb45dec791a67ac2e409a649d045c90",
+      "replay_sha256": "f16e5438d403b4c08cb41c4de1860da1aeb45dec791a67ac2e409a649d045c90"
+    },
+    "evidence/objects.bin": {
+      "match": true,
+      "primary_sha256": "aff5bb3f895c3789dc24a240159cfe6a8f0a923d7a9b992745a5b1995de4b723",
+      "replay_sha256": "aff5bb3f895c3789dc24a240159cfe6a8f0a923d7a9b992745a5b1995de4b723"
+    },
+    "evidence/builds.json": {
+      "match": false,
+      "primary_sha256": "7be26badf129a0d7ea3694bfe81439e581d5433e59080208cc1565013cdae1df",
+      "replay_sha256": "c0978c4fd667a11547aefdb0423338a7f8db8f2a5c06c6e2aefa3f4099cb51e5"
+    }
+  }
+}

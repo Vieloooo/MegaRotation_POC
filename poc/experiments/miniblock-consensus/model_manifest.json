@@ -1,0 +1,17 @@
+{
+  "paired_cases": 268,
+  "seed": 42,
+  "elapsed_wall_s": 12.556153272977099,
+  "sources": {
+    "contract.md": "8d158f84709f7e1c9dd30b31056cf397e6e9a09ca2e885a761f9aceab3d02935",
+    "matrix.py": "746d9535938c167b9bb8b41f806550e571b5c453ba14d866554652694577f46c",
+    "mini_sizes.csv": "9d4afeb55d6c61192387cbe6608214bb06b85955f371dff0f1df0b61ff24e9a7",
+    "model.py": "dd7aa2c6eef0faddbee7baa7bc18d47b4748a94ac2b5d2e7c7e3d4c969a0acdd",
+    "model_engine.cc": "ec9b9afd788630f9e1690b4829cbb1c4915e7cba349b754410b56558d8dd6c91",
+    "run_matrix.py": "d0275894699d5b8efd15ad76cfbd897db0a4b62adfb531cf3fd466f04a322b46"
+  },
+  "files": {
+    "results.csv": "67ed90196adf39991c77ef79b33a829a47e632082b2d89e3d7f6ed9e63bf4a0b",
+    "runs.jsonl": "02a1a479497d8e54fc2a6a9ea5b5960d1b527dcf61c228018c158a66bbd79016"
+  }
+}
