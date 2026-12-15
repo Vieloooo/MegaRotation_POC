@@ -175,3 +175,141 @@ fn repeatable_virtual_times_and_no_hidden_full_body() {
     assert!(a["rows"][0]["body_by_node_ns"][14].is_null());
     assert!(a["rows"][0]["decision_by_node_ns"][14].is_number());
 }
+
+#[test]
+fn lookahead_is_opt_in_and_domain_separated() {
+    let config = |s: &str| Config::parse(s.split_whitespace().map(str::to_string));
+    for args in [
+        "--lookahead 0",
+        "--lookahead 3",
+        "--mode full --lookahead 2",
+        "--mode coded --lookahead 2",
+    ] {
+        assert!(config(args).is_err());
+    }
+    let one = config("--lookahead 1").unwrap();
+    assert_eq!(one.cid(), Config::default().cid());
+    assert!(
+        serde_json::to_value(&one)
+            .unwrap()
+            .get("lookahead")
+            .is_none()
+    );
+    let two = config("--lookahead 2").unwrap();
+    assert_ne!(one.cid(), two.cid());
+    let a = crypto::committee(&one.cid());
+    let b = crypto::committee(&two.cid());
+    let sig = a[1].sign(Kind::Dummy, 1, 0, ZERO);
+    assert!(!b[0].verify(1, Kind::Dummy, 1, 0, ZERO, &sig));
+}
+
+#[test]
+fn preview_waits_for_local_nc_and_retains_its_offer() {
+    let cfg = Config {
+        lookahead: 2,
+        blocks: 3,
+        window: 3,
+        ..Config::default()
+    };
+    let mut keys = crypto::committee(&cfg.cid());
+    let mut t = Node::new(cfg, 0, keys.remove(0), Default::default());
+    t.step(0, Input::Start);
+    t.step(0, Input::Timer(timer(1, BUILD)));
+    assert!(t.candidate().is_none()); // H1 has not executed.
+    t.step(MS / 4, Input::Timer(timer(1, EXECUTE)));
+    let deadline = t.deadline;
+    t.cfg.byte_limit = t.cfg.bytes as u64;
+    assert!(t.candidate().is_none());
+    t.cfg.byte_limit *= 3;
+    t.cfg.window = 1;
+    assert!(t.candidate().is_none());
+    t.cfg.window = 3;
+    t.step(10 * MS, Input::Timer(timer(2, BUILD)));
+    assert_eq!(t.issued, 2);
+    let offered = t.path(2);
+    assert_eq!(t.log.longest, offered[..1]);
+    assert_eq!(t.log.offered, offered);
+    let mut recovered = t.log.clone();
+    assert!(Journal::retain_prefix(
+        &mut recovered.offered,
+        &offered[..1]
+    ));
+    assert!(!Journal::retain_prefix(
+        &mut recovered.offered,
+        &[offered[0], ZERO]
+    ));
+    let id = t.rounds[&1].id;
+    let vote = |i: usize| {
+        Input::Receive(
+            i,
+            frame(NOTAR, 1, id, &keys[i - 1].sign(Kind::Notar, 1, 0, id)),
+        )
+    };
+    for i in 1..=9 {
+        t.step(14 * MS, vote(i));
+    }
+    t.step(14 * MS, vote(9)); // 10 distinct including the leader
+    assert!(!t.rounds[&1].notarized);
+    assert!(!t.rounds[&2].executing);
+    assert!(!t.log.signed.contains_key(&(2, NOTAR)));
+    assert!(!t.log.signed.contains_key(&(2, STORE)));
+    assert!(t.candidate().is_none());
+    // The 11th distinct vote alone wakes the buffered proposal.
+    t.step(15 * MS, vote(10));
+    assert!(t.rounds[&1].notarized);
+    assert!(t.rounds[&2].executing);
+    assert_eq!(t.trace.lock().unwrap().views[&2].vote[0], Some(15 * MS));
+    assert_eq!(t.rounds[&2].received, 10 * MS);
+    assert_eq!(t.deadline, deadline);
+    assert_eq!(t.log.longest, offered);
+    assert!(t.candidate().is_none()); // H2 still executing
+    t.step(15 * MS + MS / 4, Input::Timer(timer(2, EXECUTE)));
+    assert_eq!(t.candidate().unwrap().0, 3);
+}
+
+#[test]
+fn split_lease_overlaps_headers_but_never_notarize_votes() {
+    let args = "--topology r2 --mode os-coded --blocks 5 --window 2";
+    let base = run(args);
+    assert_eq!(base, run(&format!("{args} --lookahead 1")));
+    let input = format!("{args} --lookahead 2");
+    let preview = run(&input);
+    assert_eq!(preview, run(&input));
+    let rows = preview["rows"].as_array().unwrap();
+    assert!(rows[1]["proposal_ns"].as_u64().unwrap() < rows[0]["nc_ns"].as_u64().unwrap());
+    for pair in rows.windows(2) {
+        let (p, c) = (&pair[0], &pair[1]);
+        assert!(p["leader_executed_ns"].as_u64().unwrap() <= c["proposal_ns"].as_u64().unwrap());
+        for i in 0..N {
+            let nc = p["nc_by_node_ns"][i].as_u64().unwrap();
+            assert!(c["vote_by_node_ns"][i].as_u64().unwrap() >= nc);
+        }
+    }
+}
+
+#[test]
+fn withheld_preview_retries_after_both_dummies() {
+    let d = run(
+        "--mode os-full --topology r2 --blocks 4 --timeout-us 60000 --withhold-view 1 --lookahead 2 --window 2",
+    );
+    let lost = d["displaced"].as_array().unwrap();
+    assert_eq!(lost.len(), 2);
+    assert!(lost[1]["proposal_ns"].as_u64().unwrap() < lost[0]["nc_ns"].as_u64().unwrap());
+    assert!(lost[0]["ac_ns"].is_null() && lost[1]["ac_ns"].is_number());
+    for (i, r) in lost.iter().enumerate() {
+        assert!(
+            r["decision_by_node_ns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(Value::is_null)
+        );
+        assert_eq!(r["leaf"], d["rows"][i]["leaf"]);
+        assert!(
+            d["dummy_ns"][(i + 1).to_string()].as_u64().unwrap()
+                <= d["rows"][0]["proposal_ns"].as_u64().unwrap()
+        );
+    }
+    assert_eq!(d["rows"][0]["view"], 3);
+    assert_eq!(d["rows"][0]["parent_view"], 0);
+}

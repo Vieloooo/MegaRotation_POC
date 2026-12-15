@@ -1,0 +1,31 @@
+{
+  "binary": "/home/jy/.codex/worktrees/simplex-k2/megaroation_poc/.build/simplex_variant/target/release/simplex-variant",
+  "binary_sha256": "686528c073e1bf875ef4d60a64d10981cd2a0268ea4915c76272f285eeece21e",
+  "revision": "c63878a52255443cc8cd5e00304ea6ef8816ff34",
+  "status": "",
+  "regional_revision": "f5eb72437edbec19c5702e3c440b22da58a681d3",
+  "sources": {
+    "poc/simplex_variant/Cargo.toml": "b881a70d760e272567aa4bc15c4baeada5a70b83258e57333df70e0f0f0fccc4",
+    "poc/simplex_variant/Cargo.lock": "af319ca58dd3d0020485df1ea9547fb91892de2c877631f9a324f89457083cd3",
+    "poc/simplex_variant/CONTRACT.md": "50e6efa1b1fb33c0fb5043a0433fc6a422a7c1e359041fb807d682fffd604188",
+    "poc/simplex_variant/evaluate.py": "1a074d7a87316b5492525eea020f9d267d77808f44c4a8a56a23b538129386cb",
+    "poc/simplex_variant/src/bin/native.rs": "767e2bcccd4122d7b65591990e32e8aa5a3853f14afa7e47a19bb87eb015792a",
+    "poc/simplex_variant/src/config.rs": "347313132d76ec5a19891ab7a64ecddd7cdc509e4c977d1d8640e9437ab49f15",
+    "poc/simplex_variant/src/crypto.rs": "f94cb4c8575cc6d4f39ce3e38e9f2e5ff32a08f54a6b1bebb88c649022ab1744",
+    "poc/simplex_variant/src/lib.rs": "46be7f2d3c91ae8d6768c2a9729c84f051a70747ce2159fb377e70355a661c4f",
+    "poc/simplex_variant/src/main.rs": "2206c89a6fff3b207848b37e43538836c885940a8c884439debf08dd4db8b18d",
+    "poc/simplex_variant/src/metrics.rs": "4c444ba16bf1c276fdb608568fb6955f5cd0181e30b73145cb3eb51a0230c382",
+    "poc/simplex_variant/src/network.rs": "70809332f80c5eb7cb7d5600b59e023afb32369b15067536319e0f9a670c4257",
+    "poc/simplex_variant/src/payload.rs": "0021e6f6c9c00233607fb547f8626fd0f2483cb48d01aa9fcc8940629ec9ec96",
+    "poc/simplex_variant/src/protocol/tests.rs": "f0dc6a3143b4f5fec51d77e58d3a2a2a48420dc5d82087820c35212cef83058f",
+    "poc/simplex_variant/src/protocol.rs": "2d3b2d6aa894f6a36a8853c951db261aa06a0bb10ec11b3a3d00c9f323b60676",
+    "poc/simplex_variant/src/wire.rs": "0e170c2318f6e2f48d81337ba1232144547b90657553d833deffdcb4a00d63c0",
+    "formalization_v11/confirmation/06_optimized_simplex_en.md": "c91affbfc56a030bc4047b816ff6352ee6ea2c2c14f659fb73f482a3b2118743",
+    "poc/simplex_variant/LOOKAHEAD.md": "de380f9b8135ac8260402612da47dae0d4b84c41d4d422c6011c0f6df355de18",
+    "poc/simplex_variant/lookahead.py": "c9075584aac3f175ae16c1aa711000add8ad63433407701c199ae151708c5089",
+    "poc/simplex_variant/check_results.py": "aa0edd17df59c51f6fbaaa2db6344ece96759cd3bb370c361a9a79bb54bc9557",
+    "poc/simplex_variant/test_lookahead.py": "686c10e0b8dea54725a402c673c5ca1a7e0326295f674a7b4eadd92bef4333fc",
+    "poc/simplex_variant/report.py": "9773ede4cb386501ddcbde77f65940e0ecabafc49700ba5e58c4b40f81a81b1a",
+    "formalization_v11/confirmation/07_rtt_en.md": "321d9ced2fdaae15f3ee4441fda5e3ab83afbd723fe1ff07bde0cd20c40b9662"
+  }
+}

@@ -9,8 +9,8 @@ runs/*.json. Incomplete runs fail by default. --allow-incomplete only permits
 consistent virtual cutoffs. Failed processes and inconsistent evidence fail.
 
 Checks are bounded by the emitted rows. Masks cannot establish signatures,
-shard validity, or durable custody. The trace lacks every private cursor,
-receipt time, and signed vote, and abbreviated attempts omit some evidence.
+shard validity, or durable custody. The trace lacks private cursor and
+first-receipt state. Legacy K=1 records also omit most per-node vote times.
 Witness body timestamps bound readiness. Individual ACK arrival and coded
 shard storage times are unavailable, so only the recorded masks bind those.
 No progress beyond the recorded cutoff or after other faults is inferred.
@@ -43,6 +43,90 @@ def by(when, *prerequisites):
 
 def vector(row, stage):
     return row[stage + "_by_node_ns"]
+
+
+def propagation(c, sender, receiver):
+    """Pinned AWS-QUICK propagation floor, excluding any NIC contention."""
+    if c["topology"] == "r2" and sender % 2 != receiver % 2:
+        return (7 + sender % 2) * MS
+    return 0 if sender == receiver else 2 * MS
+
+
+def check_issuance(c, attempts, dc, local_dc, active, leader, limit):
+    """Audit new-format attempts, including abandoned proposals, in view order."""
+    k = uint(c["lookahead"], "lookahead", 2)
+    require(k == 1 or (k == 2 and c["mode"] in ("os-full", "os-coded", "auto")),
+            "bad lookahead for mode")
+    leaves = {}
+    latest = [0] * active
+    for key, stamps in local_dc.items():
+        require(len(stamps) == N and all(t is None for t in stamps[active:]),
+                f"v{key} DC receivers")
+        for t in stamps:
+            if t is not None:
+                require(uint(t, "DC time", limit) >= c["timeout_us"] * 1000, "premature DC")
+    for v, r in sorted(attempts.items()):
+        j, issued = r["index"], r["proposal_ns"]
+        start = r["prestore_ns"] if r["prestore_ns"] is not None else issued
+        parent = uint(r["parent_view"], "parent", v - 1)
+        prev = attempts.get(parent)
+        for key in ("leaf", "id", "parent_id"):
+            require(len(r[key]) == 64 and len(bytes.fromhex(r[key])) == 32, f"v{v} {key}")
+        require(leaves.setdefault(j, r["leaf"]) == r["leaf"], f"v{v} conflicting retry")
+        gaps = range(parent + 1, v)
+        require(all(x in dc and dc[x] <= start and str(x) in local_dc and
+                    by(start, local_dc[str(x)][leader]) for x in gaps), f"v{v} missing skip evidence")
+        if parent:
+            require(prev is not None and prev["proposal_ns"] is not None and
+                    prev["index"] + 1 == j and r["parent_id"] == prev["id"], f"v{v} ancestry")
+            require(by(start, prev["proposal_ns"], vector(prev, "executed")[leader]),
+                    f"v{v} build before parent execution")
+            if not by(start, vector(prev, "nc")[leader]):
+                require(k == 2 and parent + 1 == v and r["prestore_ns"] is None,
+                        f"v{v} no parent NC")
+                grand = prev["parent_view"]
+                require(not grand or by(start, vector(attempts[grand], "nc")[leader]),
+                        f"v{v} exceeded K")
+            if r["prestore_ns"] is not None:
+                require(by(start, vector(prev, "qualified")[leader]), f"v{v} early prestore")
+        else:
+            require(j == 1 and r["parent_id"] == "00" * 32, f"v{v} invalid anchor")
+
+        for stage in (*STAGES, "vote", "vote_receipt"):
+            stamps = vector(r, stage)
+            require(len(stamps) == N and all(t is None for t in stamps[active:]),
+                    f"v{v} {stage} senders")
+            for t in stamps:
+                if t is not None:
+                    uint(t, stage, limit)
+        votes = vector(r, "vote")
+        require(votes[0] == r["obs0_vote_ns"], f"v{v} vote alias")
+        for i, when in enumerate(votes[:active]):
+            receipt = vector(r, "vote_receipt")[i]
+            require((when is None) == (receipt is None), f"v{v} receipt at {i}")
+            if when is not None:
+                require(by(when, issued, receipt) and when >= latest[i], f"v{v} vote order at {i}")
+                require(issued + propagation(c, leader, i) <= receipt <= issued + 120 * MS,
+                        f"v{v} proposal receipt at {i}")
+                slot = r["slot"] * c["grid_us"] * 1000
+                require(receipt - 150 * MS <= slot <= receipt + 120 * MS, f"v{v} slot at {i}")
+                require(all(by(when, local_dc[str(x)][i]) for x in gaps),
+                        f"v{v} premature retry vote at {i}")
+                latest[i] = when
+                if parent:
+                    require(by(when, vector(prev, "nc")[i]), f"v{v} premature vote at {i}")
+            observed = vector(r, "nc")[i]
+            if observed is not None:
+                possible = sum(t is not None and t + propagation(c, sender, i) <= observed
+                               for sender, t in enumerate(votes))
+                require(possible >= Q, f"v{v} premature NC at {i}")
+            done = vector(r, "executed")[i]
+            if done is not None:
+                begin = done - c["exec_us"] * 1000
+                require(by(begin, issued, vector(r, "body")[i]), f"v{v} early execution at {i}")
+                if parent:
+                    require(by(begin, vector(prev, "nc")[i], vector(prev, "executed")[i]),
+                            f"v{v} unadmitted execution at {i}")
 
 
 def check(data):
@@ -102,6 +186,10 @@ def check(data):
         require(r["ac_ns"] is None or r["ac_ns"] >= start, f"v{v} early AC")
         for key in ("nc_ns", "final_ns"):
             require(r[key] is None or (p is not None and r[key] >= p), f"v{v} early {key}")
+    if "lookahead" in c:
+        check_issuance(c, attempts, dc, data["dummy_by_node_ns"], active, leader, limit)
+    else:
+        require(not any("vote_by_node_ns" in r for r in attempts.values()), "missing lookahead")
     ordered = sorted(v for v, r in attempts.items() if r["proposal_ns"] is not None)
     for i, v in enumerate(ordered):
         r = attempts[v]
@@ -111,6 +199,10 @@ def check(data):
             require(r["next_ns"] == nxt, f"v{v} next proposal")
     for r in data["displaced"]:
         require(r["final_ns"] is None, f"displaced v{r['view']} finalized")
+        if "lookahead" in c:
+            require(all(t is None for t in vector(r, "decision")), "displaced decision")
+            if r["proposal_ns"] is not None:
+                check_row(c, r, attempts, attempts, dc, active, leader, os1)
 
     kept = {r["view"]: r for r in rows}
     require(all(r["proposal_ns"] is not None for r in rows), "unissued selected row")
@@ -177,8 +269,9 @@ def check_row(c, r, attempts, kept, dc, active, leader, os1):
     require(p - 30 * MS <= slot * c["grid_us"] * 1000 <= p + 20 * MS, "slot outside band")
     if parent in kept:
         require(slot > prev["slot"], "slot did not advance")
-        require(by(p, vector(prev, "nc")[leader], prev["leader_executed_ns"]),
-                "proposed without parent NC and execution")
+        require(by(p, prev["leader_executed_ns"]), "proposed without parent execution")
+        if c.get("lookahead", 1) == 1:
+            require(by(p, vector(prev, "nc")[leader]), "proposed without parent NC")
         if not os1:
             require(by(p, vector(prev, "qualified")[leader]), "control extended unqualified parent")
 
@@ -206,7 +299,14 @@ def check_row(c, r, attempts, kept, dc, active, leader, os1):
                 require(t is None or t >= p, "charge starts on an available position")
             q = vector(a, "qualified")[leader]
             if len(suffix) == charge + 1 and a is not r:
-                require(by(p, q), "uncharged unqualified prefix")
+                # A speculative parent can already have its own AC while its
+                # NC is in flight. No earlier AC debt can be omitted.
+                if c.get("lookahead") == 2 and a is prev and not by(p, q):
+                    ancestor = attempts.get(a["parent_view"])
+                    require(by(p, t) and (ancestor is None or
+                            by(p, vector(ancestor, "qualified")[leader])), "uncharged AC gap")
+                else:
+                    require(by(p, q), "uncharged unqualified prefix")
                 break
             if q is not None and q < p:
                 require(charge < len(suffix), "charge includes qualified prefix")
@@ -289,8 +389,10 @@ def check_row(c, r, attempts, kept, dc, active, leader, os1):
     for i in range(active):
         if masks[3] & (1 << i):
             require(by(final[0], vector(kept[cover], "qualified")[i]), f"unqualified FC signer {i}")
-        when = vote if i == 0 else None
+        when = vector(r, "vote")[i] if "lookahead" in c else (vote if i == 0 else None)
         if masks[0] & (1 << i):
+            if "lookahead" in c:
+                require(by(nc[0] - propagation(c, i, 0), when), f"NC signer {i} missing or late")
             when = nc[0] if when is None else when
         if when is None:
             continue

@@ -23,6 +23,11 @@ impl Mode {
     }
 }
 
+// Omit K=1 from the signing preimage for byte-compatible legacy domains.
+fn legacy_lookahead(k: &u64) -> bool {
+    *k == 1
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Config {
     pub mode: Mode,
@@ -32,6 +37,8 @@ pub struct Config {
     pub seed: u64,
     pub leader: usize,
     pub lease: u64,
+    #[serde(skip_serializing_if = "legacy_lookahead")]
+    pub lookahead: u64,
     pub window: u64,
     pub tail: u64,
     pub byte_limit: u64,
@@ -59,6 +66,7 @@ impl Default for Config {
             seed: 42,
             leader: 0,
             lease: 500,
+            lookahead: 1,
             window: 2,
             tail: 0,
             byte_limit: 8_000_000,
@@ -79,7 +87,7 @@ impl Default for Config {
     }
 }
 impl Config {
-    pub const USAGE: &'static str = "simplex-variant --mode full|coded|os-full|os-coded|auto --topology r1|r2 [--blocks N --bytes N --seed N --leader 0..14 --lease N --window 0..8 --tail N --byte-limit N --adaptive --grid-us N --pace-us N --exec-us N --mbps N --timeout-us N --ac-delay-us N --withhold-view V --cutoff-ms N --silent 0..4 --burst-bytes N --encode-us N --decode-us N]";
+    pub const USAGE: &'static str = "simplex-variant --mode full|coded|os-full|os-coded|auto --topology r1|r2 [--blocks N --bytes N --seed N --leader 0..14 --lease N --lookahead 1|2 --window 0..8 --tail N --byte-limit N --adaptive --grid-us N --pace-us N --exec-us N --mbps N --timeout-us N --ac-delay-us N --withhold-view V --cutoff-ms N --silent 0..4 --burst-bytes N --encode-us N --decode-us N]";
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut cfg = Self::default();
         while let Some(key) = args.next() {
@@ -112,6 +120,7 @@ impl Config {
                 "--seed" => cfg.seed = n!(),
                 "--leader" => cfg.leader = n!(),
                 "--lease" => cfg.lease = n!(),
+                "--lookahead" => cfg.lookahead = n!(),
                 "--window" => cfg.window = n!(),
                 "--tail" => cfg.tail = n!(),
                 "--byte-limit" => cfg.byte_limit = n!(),
@@ -158,6 +167,9 @@ impl Config {
             .any(|t| *t > 120000000)
         {
             return Err("invalid range for single-lease committee".into());
+        }
+        if !(1..=2).contains(&cfg.lookahead) || (cfg.lookahead == 2 && !cfg.mode.optimized()) {
+            return Err("lookahead must be 1, or 2 for OS-1".into());
         }
         if !cfg.mode.optimized() && (cfg.ac_delay_us != 0 || cfg.adaptive) {
             return Err("AC delay and adaptive windows require OS-1".into());
