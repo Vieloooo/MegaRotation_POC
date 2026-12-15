@@ -1,0 +1,5 @@
+protocol,topology,next_leader_parent_ready_p50_ms,next_proposal_p50_ms,first_delivery_p50_ms,all_delivery_p50_ms
+simplex,local2,4.750192,5.000192,6.775728,6.775728
+simplex,split,10.750192,11.000192,17.775728,22.775728
+kudzu,local2,4.80888,5.05888,4.80888,4.80888
+kudzu,split,10.80888,11.05888,9.80888,15.80888
