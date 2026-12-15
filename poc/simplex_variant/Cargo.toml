@@ -1,0 +1,33 @@
+[package]
+name = "simplex-variant"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95.0"
+publish = false
+default-run = "simplex-variant"
+
+[workspace]
+
+[dependencies]
+regional-bft-sim = { path = "../../regional_BFT_sim" }
+bytes = "=1.12.1"
+commonware-actor = "=2026.10.0"
+commonware-codec = "=2026.10.0"
+commonware-coding = "=2026.10.0"
+commonware-consensus = { version = "=2026.10.0", features = ["mocks"] }
+commonware-cryptography = "=2026.10.0"
+commonware-math = "=2026.10.0"
+commonware-p2p = "=2026.10.0"
+commonware-parallel = "=2026.10.0"
+commonware-runtime = "=2026.10.0"
+commonware-storage = "=2026.10.0"
+commonware-utils = "=2026.10.0"
+futures = "=0.3.34"
+rand = "=0.10.3"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+ciborium = "=0.2.2"
+sha2 = "=0.11.1"
+
+[profile.release]
+overflow-checks = true
